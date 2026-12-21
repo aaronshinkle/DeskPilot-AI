@@ -1,0 +1,18 @@
+[package]
+name = "deskpilot_engine"
+version = "0.7.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+fixture = []
+
+[dependencies]
+deskdive = { path = ".." }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread","sync","time","macros"] }
+[profile.release]
+panic = "unwind"

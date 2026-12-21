@@ -532,7 +532,10 @@ impl Windows {
             if let Some(layer) = &self.passive {
                 ShowWindow(layer.hwnd, command);
             }
-            ShowWindow(self.pill.hwnd, command);
+            if !super::meter::embedded() || command==SW_HIDE ||
+               PENDING.with_borrow(|s|s.face==Some(FaceKind::Trusted)){
+                ShowWindow(self.pill.hwnd, command);
+            }
             if self.panel_visible {
                 ShowWindow(self.panel.hwnd, command);
             }
@@ -666,7 +669,10 @@ impl Surfaces for Windows {
         Ok(())
     }
 
-    fn draw_update(&mut self, u: DrawUpdate<'_>) -> ResultOf<()> {
+    fn draw_update(&mut self, mut u: DrawUpdate<'_>) -> ResultOf<()> {
+        let external = super::meter::embedded();
+        let trusted = u.face == FaceKind::Trusted;
+        if external && !trusted { u.pill_input=None; }
         let (pill, panel, face) = PENDING.with_borrow(|s| (s.region, s.panel_region, s.face));
         let pill_changed =
             pill != u.pill_input || face != Some(u.face) || self.pill.bounds != Some(u.pill_bounds);
@@ -682,9 +688,15 @@ impl Surfaces for Windows {
         if let Some(image) = u.canvas {
             self.canvas.draw(image, u.workspace, u.damage)?;
         }
-        if u.pill_dirty || pill_changed {
+        if external && !trusted && face==Some(FaceKind::Trusted) {
+            unsafe { ShowWindow(self.pill.hwnd, SW_HIDE); }
+        }
+        if (!external || trusted) && (u.pill_dirty || pill_changed) {
             self.pill
                 .chrome(u.pill, u.pill_bounds, u.pill_damage, u.pill_input)?;
+        }
+        if external && trusted && self.visible && face!=Some(FaceKind::Trusted) {
+            unsafe { ShowWindow(self.pill.hwnd, SW_SHOWNOACTIVATE); }
         }
         match u.panel {
             Some((image, bounds)) if u.panel_dirty || !self.panel_visible || panel_changed => {
@@ -723,7 +735,7 @@ impl Surfaces for Windows {
             } else {
                 self.exclusion
             },
-            Some((u.pill_bounds, u.pill)),
+            (!external || trusted).then_some((u.pill_bounds, u.pill)),
             u.panel.map(|(img, b)| (b, img)),
             u.panel.is_none(),
             u.canvas.map(|img| (u.workspace, img)),
@@ -806,6 +818,7 @@ impl Surfaces for Windows {
     }
 
     fn set_editing(&mut self, editing: bool) -> Result<(), OverlayError> {
+        if super::meter::embedded() {return Ok(());}
         if editing && self.target.is_none() {
             // The controller has now acknowledged BeginEdit by presenting
             // Editing. Earlier passive clicks never activate this window.

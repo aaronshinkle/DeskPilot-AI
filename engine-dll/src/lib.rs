@@ -1,0 +1,283 @@
+//! The host copies UTF-8 JSON from an owned queue. No callbacks into managed code.
+use deskdive::{
+    audio::{self, AudioBackend},
+    config::{AppConfig, EnvFileStore},
+    control::{ControlConfig, ControlHandle, DesktopClaim, SessionEvent, SessionState},
+    desktop::{self, DesktopBackend},
+    overlay::{self, Overlay, meter},
+    telemetry::JsonlLedger,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    ffi::{CStr, c_char},
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::{mpsc, watch};
+type Result<T> = std::result::Result<T, &'static str>;
+static NEXT: AtomicU64 = AtomicU64::new(1);
+static SLOT: Mutex<Option<Arc<Run>>> = Mutex::new(None);
+struct Run {
+    id: u64,
+    voice: bool,
+    done: AtomicBool,
+    inbox: mpsc::Sender<(i32, String)>,
+    cancel: watch::Sender<bool>,
+    events: Mutex<VecDeque<Vec<u8>>>,
+    desktop: Mutex<Option<Arc<dyn DesktopBackend>>>,
+}
+impl Run {
+    fn emit(&self, v: Value) {
+        let mut q = self.events.lock().unwrap_or_else(|p| p.into_inner());
+        if q.len() >= 2048 {
+            q.pop_front();
+        }
+        q.push_back(v.to_string().into_bytes());
+    }
+    fn finish(&self, result: &str) {
+        self.desktop
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        self.emit(json!({"event":"finished","result":result,"run":self.id}));
+        self.done.store(true, Ordering::Release);
+    }
+}
+fn lookup(id: u64) -> Option<Arc<Run>> {
+    SLOT.lock().ok()?.as_ref().filter(|r| r.id == id).cloned()
+}
+fn protect<T: Default>(f: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_default()
+}
+// Input strings must be NUL-terminated, valid for the call only.
+unsafe fn string(ptr: *const c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    unsafe { CStr::from_ptr(ptr) }
+        .to_str()
+        .ok()
+        .map(str::to_owned)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dp_start(path: *const c_char, prompt: *const c_char, voice: i32) -> u64 {
+    protect(|| {
+        let (Some(path), Some(text)) = (unsafe { string(path) }, unsafe { string(prompt) }) else {
+            return 0;
+        };
+        let mut slot = SLOT.lock().unwrap();
+        if slot
+            .as_ref()
+            .is_some_and(|r| !r.done.load(Ordering::Acquire))
+        {
+            return 0;
+        }
+        let (inbox, rx) = mpsc::channel(32);
+        let (cancel, stop) = watch::channel(false);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let run = Arc::new(Run {
+            id,
+            voice: voice != 0,
+            done: false.into(),
+            inbox,
+            cancel,
+            events: Mutex::default(),
+            desktop: Mutex::default(),
+        });
+        let r = run.clone();
+        if std::thread::Builder::new().name("DeskPilot session".into()).spawn(move||{
+ let result=catch_unwind(AssertUnwindSafe(||{
+ let _mode=meter::ModeLease::acquire(r.voice).ok_or("busy")?;
+ let rt=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|_|"runtime")?;
+ rt.block_on(session(&r,path.into(),text,rx,stop))
+ }));
+ match result {
+ Ok(Ok(outcome))=>r.finish(outcome),
+ other=>{r.emit(json!({"event":"error","reason":other.ok().and_then(|v|v.err()).unwrap_or("engine panic")}));r.finish("failed")}
+ }
+ }).is_err(){return 0}
+        *slot = Some(run);
+        id
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dp_send(id: u64, op: i32, text: *const c_char) -> i32 {
+    protect(|| {
+        let Some(r) = lookup(id) else { return 0 };
+        if r.done.load(Ordering::Acquire) || !(1..=7).contains(&op) {
+            return 0;
+        }
+        let s = if op == 1 {
+            let Some(s) = (unsafe { string(text) }) else {
+                return 0;
+            };
+            s
+        } else {
+            String::new()
+        };
+        r.inbox.try_send((op, s)).is_ok() as i32
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn dp_stop(id: u64) -> i32 {
+    protect(|| lookup(id).is_some_and(|r| r.cancel.send(true).is_ok()) as i32)
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn dp_done(id: u64) -> i32 {
+    protect(|| lookup(id).is_none_or(|r| r.done.load(Ordering::Acquire)) as i32)
+}
+// Positive = bytes copied, negative = required capacity. Zero means no events.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dp_poll(id: u64, buf: *mut u8, capacity: i32) -> i32 {
+    protect(|| {
+        let Some(r) = lookup(id) else { return 0 };
+        let mut q = r.events.lock().unwrap();
+        let Some(v) = q.front() else { return 0 };
+        let n = v.len() as i32;
+        if buf.is_null() || capacity < n {
+            return -n;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), buf, v.len()) }
+        q.pop_front();
+        n
+    })
+}
+async fn session(
+    r: &Run,
+    path: PathBuf,
+    text: String,
+    mut inbox: mpsc::Receiver<(i32, String)>,
+    mut stop: watch::Receiver<bool>,
+) -> Result<&'static str> {
+    let source = std::fs::read_to_string(&path).map_err(|_| "config unavailable")?;
+    let mut app = AppConfig::from_toml_str(&source).map_err(|_| "invalid config")?;
+    if !r.voice {
+        app.routing.speech = "disabled".into();
+    }
+    let root = path.parent().ok_or("config directory")?;
+    let _claim = DesktopClaim::try_acquire(&root.join("run")).map_err(|_| "desktop in use")?;
+    let ledger = Arc::new(JsonlLedger::new(root.join("telemetry")).map_err(|_| "telemetry")?);
+    let (models, runtime, _) =
+        deskdive::embedded::bind_runtime(&app, &EnvFileStore::new(root.join("env")), ledger)
+            .map_err(|_| "model configuration")?;
+    let ui = &app.ui;
+    let hud = overlay::HudOptions {
+        share_annotations: ui.share_annotations,
+        scale: ui.hud_scale,
+        anchor: ui.hud_anchor,
+        style: ui.hud_style,
+        skin: ui.skin.clone(),
+        monitor_id: app.control.monitor_id.clone(),
+        locale: ui
+            .locale
+            .as_deref()
+            .and_then(deskdive::i18n::Locale::from_tag)
+            .unwrap_or_else(deskdive::i18n::Locale::detect_system),
+        ..Default::default()
+    };
+    let desk: Arc<dyn DesktopBackend> = if cfg!(feature = "fixture") {
+        Arc::new(desktop::FakeDesktop::new())
+    } else {
+        desktop::platform_desktop().map_err(|_| "desktop unavailable")?
+    };
+    let view: Arc<dyn Overlay> = if cfg!(feature = "fixture") {
+        Arc::new(overlay::NoopOverlay::new())
+    } else {
+        overlay::platform_overlay_with_options(hud).map_err(|_| "overlay unavailable")?
+    };
+    let mic: Option<Arc<dyn AudioBackend>> = if !r.voice {
+        None
+    } else if cfg!(feature = "fixture") {
+        Some(Arc::new(audio::MockAudio::new()))
+    } else {
+        Some(audio::platform_audio().map_err(|_| "audio unavailable")?)
+    };
+    if *stop.borrow() {
+        return Ok("stopped");
+    }
+    *r.desktop.lock().unwrap() = Some(desk.clone());
+    let ctl = ControlHandle::start_with_runtime(
+        ControlConfig::from(&app),
+        desk.clone(),
+        view,
+        mic,
+        models,
+        runtime,
+    )
+    .await
+    .map_err(|_| "control startup")?;
+    let mut events = ctl.events().await.map_err(|_| "events")?;
+    let initial = ctl.status().await.map_err(|_| "initial state")?;
+    r.emit(json!({"event":"state","state":initial.state,"voice":r.voice,"muted":false}));
+    let mut clock = tokio::time::interval(Duration::from_millis(80));
+    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut muted = false;
+    let mut answer = String::new();
+    let mut count = 0;
+    let mut typed = !text.is_empty();
+    let mut running = false;
+    let mut outcome = "stopped";
+    if typed && !*stop.borrow() {
+        let task = if app.control.continuous_mode != Some(false) {
+            format!(
+                "{text}\nFor this task keep using tools until done. End a finished answer with TASK_COMPLETE. If blocked or you need the user, say NEEDS_INPUT and explain why. Only for an unfinished progress update needing another turn, end with a separate line CONTINUE_TASK."
+            )
+        } else {
+            text
+        };
+        ctl.command(task).await.map_err(|_| "command")?;
+    }
+    loop {
+        tokio::select! {biased;
+        _=stop.changed()=>break,
+        event=events.recv()=>match event.map_err(|_|"event channel")?{
+        SessionEvent::State(state)=>{
+        let pause=if state==SessionState::Paused{ctl.status().await.ok().and_then(|s|s.pause_cause).map(|s|format!("{s:?}"))}else{None};
+        r.emit(json!({"event":"state","state":state,"pause":pause}));
+        match state{
+        SessionState::Running=>running=true,
+        SessionState::Paused|SessionState::Editing=>{running=false;typed=false;},
+        SessionState::Terminated=>break,
+        SessionState::Ready|SessionState::Listening if running=>{
+        if typed && app.control.continuous_mode!=Some(false) && count<3 && answer.trim_end().lines().last()==Some("CONTINUE_TASK") && !answer.contains("NEEDS_INPUT") && !answer.contains("TASK_COMPLETE"){
+        count+=1;answer.clear();ctl.command("Continue the same unfinished task from the current screen. Stop if complete or blocked.".into()).await.map_err(|_|"continuation")?;
+        }else{
+        let result=if answer.contains("NEEDS_INPUT"){"needs_input"}else{"completed"};
+        r.emit(json!({"event":"turn","result":result}));
+        if !r.voice{outcome=result;break}
+        running=false;answer.clear();typed=false;
+        }
+        }
+        _=>{}
+        }
+        }
+        SessionEvent::Text(delta)=>{answer.push_str(&delta);r.emit(json!({"event":"answer","text":delta}));}
+        SessionEvent::Error(_)=>{r.emit(json!({"event":"error","reason":"engine reported an error"}));outcome="failed";}
+        },
+        Some((op,s))=inbox.recv()=>{
+        let result=match op{
+        1=>{answer.clear();count=0;typed=true;ctl.command(s).await},
+        2=>ctl.pause().await,3=>ctl.resume().await,
+        4|5 if r.voice=>ctl.set_muted(op==4).await,
+        6=>ctl.begin_edit().await,
+        7 if ctl.status().await.is_ok_and(|s|s.state==SessionState::Editing)=>ctl.pause().await,
+        _=>{r.emit(json!({"event":"rejected","op":op}));continue}
+        };
+        if result.is_err(){r.emit(json!({"event":"rejected","op":op}));}
+        else if op==4||op==5{muted=op==4;r.emit(json!({"event":"mute","muted":muted}));}
+        },
+        _=clock.tick(),if r.voice=>r.emit(json!({"event":"level","value":if muted{0}else{meter::bars()[6]}}))
+        }
+    }
+    let _ = ctl.stop().await;
+    desk.release_all_inputs()
+        .await
+        .map_err(|_| "release failed")?;
+    Ok(outcome)
+}

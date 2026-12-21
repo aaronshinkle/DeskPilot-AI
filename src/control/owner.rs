@@ -264,7 +264,7 @@ impl Owner {
             speech: None,
             playback: None,
             runtime,
-            muted: crate::overlay::meter::voice() && std::env::var_os("DESKPILOT_START_MUTED").as_deref() == Some(std::ffi::OsStr::new("1")),
+            muted: !crate::overlay::meter::embedded() && crate::overlay::meter::voice() && std::env::var_os("DESKPILOT_START_MUTED").as_deref() == Some(std::ffi::OsStr::new("1")),
             authority: authority::Authority::new(),
             voice_grant: None,
             memory_reload_task: None,

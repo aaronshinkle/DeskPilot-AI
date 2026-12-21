@@ -1,3 +1,4 @@
+use deskdive::embedded::bind_runtime;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
@@ -14,7 +15,7 @@ use deskdive::{
         print_result_localized,
     },
     config::{AppConfig, CredentialsStore, EnvFileStore, MemoryStore, default_config_dir},
-    control::{self, ControlHandle, ControlRuntime, DesktopClaim, ExecutionMode},
+    control::{self, ControlHandle, DesktopClaim, ExecutionMode},
     daemon::{
         DaemonIpc, DaemonServer, IpcRequest, IpcResponse, LocalIpcClient, default_ipc_endpoint,
         spawn_ipc_server, watch::Watcher,
@@ -24,7 +25,7 @@ use deskdive::{
     i18n::{I18nCatalog, Locale, MsgKey},
     mcp,
     models::{
-        BrainPlan, Catalog, DecisionPlan, ModelBundle, ModelError, RoutePlan, SessionMeter,
+        ModelBundle, ModelError,
         routing::RoutingConfig,
     },
     overlay::{self, Overlay},
@@ -131,24 +132,6 @@ fn run_dir() -> io::Result<PathBuf> {
         .join("run"))
 }
 
-fn sanitized_id(value: &str) -> String {
-    let mut out: String = value
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || "-_.:".contains(c) {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if out.is_empty() || !out.as_bytes()[0].is_ascii_alphanumeric() {
-        out.insert(0, 'x');
-    }
-    out.truncate(96);
-    out
-}
-
 fn desktop_claim(app: &AppConfig) -> Result<Option<DesktopClaim>, Error> {
     if app.control.execution_mode >= ExecutionMode::DryRun {
         return Ok(None);
@@ -204,38 +187,6 @@ fn configure_host_roles(
         app.routing.speech = "disabled".into();
     }
     Ok(())
-}
-
-fn bind_runtime(
-    app: &AppConfig,
-    store: &EnvFileStore,
-    ledger: Arc<JsonlLedger>,
-) -> Result<(ModelBundle, ControlRuntime, DecisionPlan), ModelError> {
-    let plan = RoutePlan::resolve(app, &Catalog::builtin())?;
-    let meter = SessionMeter::new(app.control.max_session_micro_usd);
-    meter.set_usage_sink(deskdive::telemetry::usage::auxiliary_usage_sink(
-        ledger.clone(),
-    ));
-    let mut models = plan.bind(app, store, Some(meter.clone()))?;
-    models.speech =
-        deskdive::models::speech::with_eot(models.speech, app.control.speech_eot.as_ref())?;
-    let (provider, model, tariff) = match &plan.brain {
-        BrainPlan::Remote(route) => (
-            route.engine.as_str(),
-            route.model.as_deref().unwrap_or("unknown"),
-            route.tariff,
-        ),
-        BrainPlan::Disabled => ("disabled", "unknown", None),
-    };
-    let runtime = ControlRuntime {
-        pricing: Some(Arc::new(move |usage| {
-            tariff.map(|rate| rate.quote_micro_usd(&usage))
-        })),
-        session_meter: Some(meter),
-        telemetry: Some((ledger, sanitized_id(provider), sanitized_id(model))),
-        ..Default::default()
-    };
-    Ok((models, runtime, plan.decide))
 }
 
 struct DesktopRuntime {
