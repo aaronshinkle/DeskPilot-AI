@@ -1191,6 +1191,11 @@ fn dispatch(mut cli: Cli) -> Result<(), Error> {
 }
 
 fn main() -> ExitCode {
+    run_command().into()
+}
+
+/// Runs one command line and returns its exit status. The desktop app calls this too.
+pub fn run_command() -> u8 {
     let cli = Cli::parse();
     let json = cli.json;
     // clap propagates a global --json before the subcommand after checking conflicts.
@@ -1203,7 +1208,7 @@ fn main() -> ExitCode {
             .exit();
     }
     match dispatch(cli) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => {
             let status = e.downcast_ref::<ExitCodeError>();
             let code = if let Some(status) = status {
@@ -1237,7 +1242,7 @@ fn main() -> ExitCode {
                 }
                 eprintln!("DeskPilot AI: {e}");
             }
-            code.into()
+            code as u8
         }
     }
 }

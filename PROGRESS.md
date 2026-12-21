@@ -25,3 +25,17 @@
 Read C:\Users\aaron\DeskPilotAI-App\CLAUDE-HANDOFF.md before continuing. App now uses v0.6.7 Control Center styles and markup, with unported sections hidden. Build via pwsh -File .\BuildPreview.ps1 in DeskPilotAI-App. New executable bin\VoicePreview\DeskPilotAI.exe, not the older bin\DeskPilotAI.exe.
 - Isolated Rust suite cargo test --locked --no-fail-fast: exit 0, 1313 passed, 0 failed, 8 ignored. Windows preview test passed (72 samples across four simulated sessions). Generated speech to local Whisper and blank muted response passed. No live provider, human mic or physical hotkey test.
 - Follow up first on Text Only while actively running voice tasks. Currently works while listening or muted/Ready. Finish stage 4 before stage 5. Installed 0.6.7 unchanged. No release, push or install.
+
+## Stage 4 - finished
+- App 42c254f, engine b7736c4. Text Only works at any point: the microphone goes off at once, a working or paused task still finishes, then the voice session closes. Changing back to Voice before that keeps the session. Unmuting during a task hears "stop" again. Saved shortcuts are used. Pill has the v0.6.7 look (mic = listen, circle with slash = muted).
+- cargo test --locked --no-fail-fast: 1313 passed, 0 failed, 8 ignored. Fixture preview 29 phases passed. AudioTests (generated speech to local Whisper) passed. No human microphone test yet.
+
+## Stage 5 - everything else moved, waiting for the owner to try it
+- STAGE5.md in DeskPilotAI-App lists all 163 old functions as moved or retired, with reasons and the few intended differences.
+- New files: Shell.cs, Settings.cs, History.cs, Catalog.cs, Tools.cs, Helpers.cs (C# taken unchanged from the script), RunRecorder.cs, Windows\*.xaml, MoreTests.cs.
+- Engine: the command-line program is compiled into the DLL (src/main.rs run_command, export dp_command). DeskPilotAI.exe <command> runs it in a hidden short-lived copy. No deskpilot.exe is needed. Engine errors now carry their real text (max 600 characters).
+- Tests: RunTests.sh runs the window tests in a throwaway profile; DP_THEME=light does the light theme. Passed 3 times in each theme. Build.ps1 -Fixture (20 mixed sessions, stuck-engine stops at 249-250 ms) passed and now uses test\smoke, so it no longer replaces the preview's test DLL. Engine suite after the main.rs change: 1313 passed, 0 failed, 8 ignored.
+- NOT tested: saving, replacing or removing API keys (the fixture uses a fixed list of names and never touches a key store); replay capture, screen recording, theme restart, Terminal UI and first-run setup in the real build; a real model; a human microphone; physical stop keys; AI clicks under the pill; 100/150% scaling; a second display.
+- A preview outside the installed folder keeps its own gui-state.json and replays, but Apply Model, Quick Config and API Keys change the same settings the installed v0.6.7 uses (with a backup of the settings file first).
+- Newest preview: bin\VoicePreview\DeskPilotAI.exe. Close any other v0.7.0 preview first; they share one instance lock.
+- Next: owner tries the preview. Then stage 6: release build of the DLL (--release), engine version number, no-admin installer with backups, README and HANDOFF, full tests, new private Dropbox folder. Installed v0.6.7 is unchanged. Nothing was pushed or published.

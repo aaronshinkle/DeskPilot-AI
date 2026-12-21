@@ -12,8 +12,18 @@ fixture = []
 fixture-hud = ["fixture"]
 
 [dependencies]
+clap = { version = "4", features = ["derive"] }
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+serde = { version = "1", features = ["derive"] }
+tracing = "0.1"
+url = "2"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "smallvec", "tracing-log"] }
 deskdive = { path = ".." }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread","sync","time","macros"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "process", "io-std", "io-util", "net", "signal", "fs"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
+
 [profile.release]
 panic = "unwind"

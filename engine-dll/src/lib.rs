@@ -1,4 +1,9 @@
 //! The host copies UTF-8 JSON from an owned queue. No callbacks into managed code.
+// Doctor, usage, keys, recording and the terminal view: the command-line program, compiled in.
+#[allow(dead_code)]
+#[path = "../../src/main.rs"]
+mod commands;
+
 use deskdive::{
     audio::{self, AudioBackend},
     config::{AppConfig, EnvFileStore},
@@ -20,7 +25,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{mpsc, watch};
-type Result<T> = std::result::Result<T, &'static str>;
+type Result<T> = std::result::Result<T, String>;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static SLOT: Mutex<Option<Arc<Run>>> = Mutex::new(None);
 struct Run {
@@ -67,6 +72,11 @@ unsafe fn string(ptr: *const c_char) -> Option<String> {
         .ok()
         .map(str::to_owned)
 }
+// Runs this process's own command line. Only for a separate copy of the program, never beside a run.
+#[unsafe(no_mangle)]
+pub extern "C" fn dp_command() -> i32 {
+    catch_unwind(commands::run_command).map_or(1, i32::from)
+}
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dp_start(path: *const c_char, prompt: *const c_char, voice: i32) -> u64 {
     protect(|| {
@@ -103,7 +113,7 @@ pub unsafe extern "C" fn dp_start(path: *const c_char, prompt: *const c_char, vo
  }));
  match result {
  Ok(Ok(outcome))=>r.finish(outcome),
- other=>{r.emit(json!({"event":"error","reason":other.ok().and_then(|v|v.err()).unwrap_or("engine panic")}));r.finish("failed")}
+ other=>{r.emit(json!({"event":"error","reason":other.ok().and_then(|v|v.err()).unwrap_or_else(||"engine panic".into())}));r.finish("failed")}
  }
  }).is_err(){return 0}
         *slot = Some(run);
@@ -188,7 +198,7 @@ async fn session(
     let ledger = Arc::new(JsonlLedger::new(root.join("telemetry")).map_err(|_| "telemetry")?);
     let (models, runtime, _) =
         deskdive::embedded::bind_runtime(&app, &EnvFileStore::new(root.join("env")), ledger)
-            .map_err(|_| "model configuration")?;
+            .map_err(|e| format!("model settings: {e}"))?;
     let ui = &app.ui;
     let hud = overlay::HudOptions {
         share_annotations: ui.share_annotations,
@@ -306,7 +316,8 @@ async fn session(
         let pause=if state==SessionState::Paused{ctl.status().await.ok().and_then(|s|s.pause_cause).map(|s|format!("{s:?}"))}else{None};
         r.emit(json!({"event":"state","state":state,"pause":pause}));
         match state{
-        SessionState::Running=>running=true,
+        // A retry after an error starts clean.
+        SessionState::Running=>{running=true;outcome="stopped";}
         SessionState::Paused|SessionState::Editing=>{running=false;typed=false;},
         SessionState::Terminated=>break,
         SessionState::Ready|SessionState::Listening if running=>{
@@ -323,7 +334,7 @@ async fn session(
         }
         }
         SessionEvent::Text(delta)=>{answer.push_str(&delta);r.emit(json!({"event":"answer","text":delta}));}
-        SessionEvent::Error(_)=>{r.emit(json!({"event":"error","reason":"engine reported an error"}));outcome="failed";}
+        SessionEvent::Error(text)=>{r.emit(json!({"event":"error","reason":text.chars().take(600).collect::<String>()}));outcome="failed";}
         },
         Some((op,s))=inbox.recv()=>{
         let result=match op{
