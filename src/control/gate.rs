@@ -675,6 +675,11 @@ fn caret_fits(before: &Observation, after: &Observation, roi: Rect, allow_retina
         ) == Some(2.0)
 }
 
+fn plain_enter(step: &ResolvedStep) -> bool {
+    matches!(step, ResolvedStep::Key { chord } if matches!(chord.as_slice(), [key]
+        if matches!(key.to_ascii_lowercase().as_str(), "enter" | "return" | "kp_enter")))
+}
+
 // The human pointer can move independently of the target during confirmation.
 pub(super) fn recheck(
     before: &Observation,
@@ -707,6 +712,12 @@ pub(super) fn recheck(
     if before.frame == after.frame {
         return Ok(());
     }
+    // Plain Enter has no place on screen. It goes to the focused window, and
+    // live pages and address bar suggestions repaint while the card is up.
+    // The same known window, with the same title, is what the user approved.
+    if plain_enter(&pin.step) && before.active_window.is_some() {
+        return Ok(());
+    }
     // A stroke over a pin could be a changed glyph. Check each endpoint
     // independently, even when its box coincides with the focused window.
     let frames = FrameGate::default();
@@ -735,9 +746,7 @@ pub(super) fn recheck(
         }
         // Without a spatial pin, the wider caret exception is specific to
         // plain Enter. It must not extend to destructive key combinations.
-        ResolvedStep::Key { chord } => matches!(chord.as_slice(), [key]
-            if matches!(key.to_ascii_lowercase().as_str(), "enter" | "return" | "kp_enter")),
-        _ => false,
+        step => plain_enter(step),
     };
     // Quartz projects a spanning window using one display's scale, which
     // can omit content on the far side. Use the full capture when uncertain.

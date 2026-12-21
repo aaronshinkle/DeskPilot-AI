@@ -1120,7 +1120,31 @@ async fn review_allows_an_isolated_retina_blink_outside_the_pin_at_both_checks()
 }
 
 #[tokio::test(start_paused = true)]
-async fn review_retina_enter_requires_a_native_2x_display_and_plain_enter() {
+async fn review_plain_enter_survives_repaints_only_in_the_same_known_window() {
+    use ReviewRejection::{FocusChanged, TargetChanged};
+    let key = |keys: &[&str]| Action::Key {
+        chord: keys.iter().map(|k| (*k).to_owned()).collect(),
+    };
+    for capture in [2, 3] {
+        // A suggestion list or a loading page repaints most of the window.
+        let repaint = || changed_at(capture, |f| paint(f, 12, 12, 120, 80));
+        reviewed_action(key(&["Enter"]), &[], repaint(), None).await;
+        for keys in [&["Ctrl", "Enter"][..], &["Delete"], &["Alt", "F4"]] {
+            reviewed_action(key(keys), &[], repaint(), Some((capture, TargetChanged))).await;
+        }
+        for title in [true, false] {
+            let frames = changed_at(capture, |f| {
+                paint(f, 12, 12, 120, 80);
+                let window = f.active_window.as_mut().unwrap();
+                *(if title { &mut window.title } else { &mut window.id }) = "other".into();
+            });
+            reviewed_action(key(&["Enter"]), &[], frames, Some((capture, FocusChanged))).await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn review_retina_enter_without_a_known_window_requires_a_native_2x_display_and_plain_enter() {
     for capture in [2, 3] {
         for (keys, scale, allowed) in [
             (vec!["Enter"], 2., true),
@@ -1131,6 +1155,7 @@ async fn review_retina_enter_requires_a_native_2x_display_and_plain_enter() {
             let mut frames = changed_at(capture, |frame| paint(frame, 30, 35, 4, 24));
             for frame in &mut frames {
                 frame.monitors[0].scale_factor = scale;
+                frame.active_window = None;
             }
             let key = Action::Key {
                 chord: keys.into_iter().map(str::to_owned).collect(),
@@ -1147,7 +1172,7 @@ async fn review_wide_blink_must_fit_one_retina_display_when_window_bounds_are_un
         for x in [30, 158, 220] {
             let mut frames = changed_at(capture, |frame| paint(frame, x, 35, 4, 24));
             for frame in &mut frames {
-                frame.active_window.as_mut().unwrap().bounds = None;
+                frame.active_window = None;
             }
             let enter = Action::Key {
                 chord: vec!["Enter".into()],

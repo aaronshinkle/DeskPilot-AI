@@ -39,3 +39,12 @@ Read C:\Users\aaron\DeskPilotAI-App\CLAUDE-HANDOFF.md before continuing. App now
 - A preview outside the installed folder keeps its own gui-state.json and replays, but Apply Model, Quick Config and API Keys change the same settings the installed v0.6.7 uses (with a backup of the settings file first).
 - Newest preview: bin\VoicePreview\DeskPilotAI.exe. Close any other v0.7.0 preview first; they share one instance lock.
 - Next: owner tries the preview. Then stage 6: release build of the DLL (--release), engine version number, no-admin installer with backups, README and HANDOFF, full tests, new private Dropbox folder. Installed v0.6.7 is unchanged. Nothing was pushed or published.
+
+## Owner's first try of the stage 5 preview - confirm did nothing
+- Report: spoken "go to RealClearPolitics.com" typed the address, asked to confirm Enter, the owner confirmed, nothing happened. Log: Paused (Review(TargetChanged)).
+- Cause: after a confirm the engine compared the whole window pixel by pixel and refused Enter because the page or address bar had repainted. v0.6.7 had the same check but resumed by itself; v0.7.0 had lost that.
+- Engine (gate.rs recheck): a confirmed plain Enter now goes ahead when the same known window with the same title is in front, on the same displays. Clicks, drags, Delete, Ctrl+Enter, other keys, and Enter in an unknown window keep the strict check. Two existing Enter tests now cover the unknown-window case; one new test covers the known window.
+- App (Program.cs Event): a TargetChanged pause resumes and tells the AI to look again. Nothing is approved by this; a new step that needs confirming gets its own card.
+- Note: the engine reads shell_confirm but never uses it, so "never" does not switch off the card for Enter. Whether to switch that off is the owner's decision.
+- BuildPreview.ps1 -Folder <name> builds beside an open preview. bin\previous-1708 holds the files from before this fix.
+- Tests: engine 1314 passed, 0 failed, 8 ignored; window tests passed in both themes. The real website run still needs the owner.
