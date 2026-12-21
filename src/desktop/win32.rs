@@ -182,7 +182,7 @@ pub(crate) fn reserve_clean_capture() -> io::Result<CaptureGuard> {
         WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(CaptureGuard(handle)),
         WAIT_TIMEOUT => Err(io::Error::new(
             io::ErrorKind::WouldBlock,
-            "Clean capture unavailable while another DeskDive window or capture is active",
+            "Clean capture unavailable while another DeskPilot AI window or capture is active",
         )),
         _ => Err(io::Error::last_os_error()),
     }

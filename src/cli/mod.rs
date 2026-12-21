@@ -29,7 +29,7 @@ macro_rules! examples {
 }
 
 #[derive(Parser)]
-#[command(name="deskpilot", version="0.6.0", color=clap::ColorChoice::Never, about = "Control your desktop with text or voice.",
+#[command(name="deskpilot", version="0.6.1", color=clap::ColorChoice::Never, about = "Control your desktop with text or voice.",
     after_help = examples!("doctor", "run --text-only", "mcp --print-config"))]
 pub struct Cli {
     #[arg(long, global = true)]
