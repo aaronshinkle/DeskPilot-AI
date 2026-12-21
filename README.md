@@ -71,12 +71,38 @@ The engine and Whisper binaries are not stored in git. They ship inside the rele
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the PowerShell, C# and Rust checks. Building a full installer also needs the engine and Whisper binaries from a release zip, because the custom engine source is not in this repository yet.
 
-## What's new in v0.6.3
+## What's new in v0.6.6
 
-- Fixed a startup crash on Windows PowerShell 5.1 that made v0.6.2 close immediately on launch.
-- Removed a startup console warning: "Voice hotkey setup failed ... '$script:PillSpeak' ...".
+GUI v0.6.6 | Bundled engine deskpilot.exe 0.6.2 | Native Rust core 0.5.0
 
-See [RELEASE-NOTES.md](RELEASE-NOTES.md).
+- **Voice Mode finishes what you ask.** Before, any sound cancelled the running task. Now background noise and chatter are ignored while it works. Say "stop" to end it, "cancel" to pause it, or start with a clear instruction such as "open", "click" or "type" to change it.
+- **The microphone icon always means "listen now".** One click starts listening, also from Text Only. The icon that muted DeskPilot before a run is gone, and a run never starts muted.
+- **Muted looks muted.** During a run the pill shows a microphone; muted adds a circle with a slash.
+- **See what it heard.** The console shows each phrase as Heard: "...", and says when it ignored background noise.
+- **Run Task in Voice Mode listens** instead of repeating the last task still in the task box. New text in the box still runs.
+- **No more overlapping pills when a voice run starts.**
+
+### Also new since v0.6.2
+
+**v0.6.5**
+
+- **Answers are read aloud after typed tasks too**, not only Voice Mode. It reads the whole answer without formatting marks and stops after about 30 seconds. Untick **Speak replies** to turn it off. Starting another task or pressing Emergency Stop silences it.
+- **The two pills no longer cover each other.** DeskPilot's pill hides whenever an engine pill is on screen, including one from Terminal UI.
+- **Edit Presets works again.** It failed with "Argument types do not match".
+- **Run History keeps the whole answer** instead of only its last line, and no longer loses an answer that ends on the same line as TASK_COMPLETE.
+- **Clear message when a model gives no answer.** Some models finish without writing anything; DeskPilot now says so.
+
+**v0.6.4**
+
+- **The pill is readable in Light mode.** It now has a white background with dark icons and text. Before, its icons and status text were dark grey on a dark background and nearly invisible. The hover highlight, border and MUTED badge also have Light mode colours.
+- Dark mode looks the same, apart from a slightly paler MUTED label.
+
+**v0.6.3**
+
+Bug fixes:
+
+- **Startup crash on Windows PowerShell 5.1**: v0.6.2 closed immediately on launch under Windows PowerShell 5.1 (the PowerShell the desktop shortcut uses) because of a list conversion in the last-run summary. The Control Center now starts normally.
+- **Voice hotkey warning at startup**: the console no longer shows "Voice hotkey setup failed: The variable '$script:PillSpeak' cannot be retrieved because it has not been set." when the voice hotkey registers before the pill is created.
 
 See [RELEASE-NOTES.md](RELEASE-NOTES.md).
 

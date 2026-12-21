@@ -225,7 +225,8 @@ namespace DeskPilotSpeech
                     content.Headers.TryAddWithoutValidation("Content-Type", ctx.Request.ContentType);
                     using (HttpResponseMessage resp = _client.PostAsync("http://127.0.0.1:" + WhisperPort + "/inference", content).Result)
                     {
-                        Reply(ctx, (int)resp.StatusCode, resp.Content.ReadAsStringAsync().Result);
+                        string answer = resp.Content.ReadAsStringAsync().Result;
+                        Reply(ctx, (int)resp.StatusCode, resp.IsSuccessStatusCode ? FilterHeard(answer) : answer);
                     }
                 }
             }
@@ -236,6 +237,29 @@ namespace DeskPilotSpeech
             }
         }
 
+        // What was heard, for the console. Noise is queued with a leading '~'.
+        public readonly System.Collections.Concurrent.ConcurrentQueue<string> Heard = new System.Collections.Concurrent.ConcurrentQueue<string>();
+
+        // Whisper writes captions such as [BLANK_AUDIO] or a stock "Thank you." for noise.
+        // Those must not reach the engine as commands.
+        public static bool IsNoise(string text)
+        {
+            string s = System.Text.RegularExpressions.Regex.Replace(text ?? "", @"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*", " ");
+            s = System.Text.RegularExpressions.Regex.Replace(s.ToLowerInvariant(), @"[^\p{L}\p{N}]+", " ").Trim();
+            return s.Length == 0 || s == "you" || s == "thank you" || s == "thanks for watching" || s == "thank you for watching" || s == "bye";
+        }
+
+        private string FilterHeard(string json)
+        {
+            System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(json, "\"text\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
+            if (!m.Success) return json;
+            string text;
+            try { text = System.Text.RegularExpressions.Regex.Unescape(m.Groups[1].Value.Replace("\\/", "/")).Trim(); }
+            catch (ArgumentException) { return json; }
+            bool noise = IsNoise(text);
+            if (Heard.Count < 200) Heard.Enqueue((noise ? "~" : "") + text);
+            return noise ? "{\"text\":\"\"}" : json;
+        }
         private static void Reply(HttpListenerContext ctx, int code, string text)
         {
             byte[] bytes = System.Text.Encoding.UTF8.GetBytes(text);

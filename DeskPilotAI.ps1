@@ -1,10 +1,10 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    DeskPilot AI v0.6.3 Desktop Control Center (WPF / Windows PowerShell 5.1+)
+    DeskPilot AI v0.6.6 Desktop Control Center (WPF / Windows PowerShell 5.1+)
 
 .DESCRIPTION
-    Single-file, zero-dependency, dark-mode WPF desktop wrapper for DeskPilot AI engine v0.6.1.
+    Single-file, zero-dependency, dark-mode WPF desktop wrapper for DeskPilot AI engine v0.6.2.
 
     Features
       * Async task execution with a live, colour-coded streaming output console.
@@ -75,7 +75,7 @@ try { Add-Type -AssemblyName Microsoft.VisualBasic } catch { Write-Verbose 'Micr
 # ============================================================================
 # Configuration Constants
 # ============================================================================
-$script:AppVersion      = '0.6.3'
+$script:AppVersion      = '0.6.6'
 $script:AppTitle        = 'DeskPilot AI ' + [char]0x2014 + ' Control Center'
 
 # Quick rename: prefer bin\deskpilot.exe (upgraded engine v0.4.1-win-upgraded);
@@ -153,6 +153,9 @@ $script:LightThemeMap = @{
     '#FBBF24' = '#C98A00'; '#FDE68A' = '#8A5A00'; '#422006' = '#FFF4DB'; '#2A2212' = '#FFF6E0'
     '#F59E0B' = '#E39A00'
     '#172334' = '#EAF1FB'; '#12324A' = '#DCE8FD'; '#162A3E' = '#E6EEFA'
+    # Pill: see-through colours are #AARRGGBB (body, hover, pressed), then border and MUTED badge.
+    '#F2141418' = '#F7FFFFFF'; '#2EFFFFFF' = '#1A000000'; '#44FFFFFF' = '#2E000000'
+    '#3A3460' = '#B4BDCC'; '#3B2B0A' = '#FFF4DB'
 }
 
 function Convert-ThemeColor {
@@ -166,7 +169,7 @@ function Convert-ThemeColor {
 function Convert-ThemeText {
     param([string]$Text)
     if ($script:Theme -ne 'light') { return $Text }
-    return [regex]::Replace($Text, '#[0-9A-Fa-f]{6}\b', [System.Text.RegularExpressions.MatchEvaluator]{ param($m) Convert-ThemeColor $m.Value })
+    return [regex]::Replace($Text, '#(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6})\b', [System.Text.RegularExpressions.MatchEvaluator]{ param($m) Convert-ThemeColor $m.Value })
 }
 
 $script:MaxConfigBackups   = 10       # timestamped deskdive.toml backups kept in .\backups
@@ -2571,6 +2574,7 @@ function Get-NativeRunCost {
 $script:WhisperDir  = Join-Path $PSScriptRoot 'whisper'
 $script:SpeechHost  = $null
 $script:VoiceMuted  = $false
+$script:LastHeard   = ''
 $script:SpeechError = $null
 try {
     if (-not ('DeskPilotSpeech.SpeechHost' -as [type])) {
@@ -3373,7 +3377,7 @@ $script:MainWindowXaml = @'
                         <TextBlock Text="DeskPilot AI" FontSize="22" FontWeight="Bold" Foreground="#FAFAFA"/>
                         <Border Background="#162A3E" BorderBrush="#8B7CFF" BorderThickness="1" CornerRadius="6"
                                 Padding="7,2" Margin="10,2,0,0" VerticalAlignment="Center">
-                            <TextBlock Text="v0.6.3" FontSize="11" FontWeight="Bold" Foreground="#8B7CFF"/>
+                            <TextBlock Text="v0.6.6" FontSize="11" FontWeight="Bold" Foreground="#8B7CFF"/>
                         </Border>
                     </StackPanel>
                     <TextBlock Text="Desktop Agent Control Center" FontSize="12" Foreground="#A1A1AA" Margin="0,1,0,0"/>
@@ -3548,7 +3552,7 @@ $script:MainWindowXaml = @'
                                   ToolTip="Saves a small screenshot about once a second while a task runs, so you can watch it back from Run History. Kept on this PC; only the newest 20 are kept."/>
                         <CheckBox x:Name="ChkSpeakReplies" Content="Speak replies" IsChecked="True" VerticalAlignment="Center"
                                   Style="{StaticResource ModernCheckBoxStyle}" Margin="12,0,0,0"
-                                  ToolTip="After a Voice Mode run, read the result aloud with Windows' built-in voice (works offline)."/>
+                                  ToolTip="After a typed or spoken task, read the answer aloud with Windows' built-in voice (works offline, about 30 seconds at most). Untick to silence it."/>
                     </StackPanel>
                     <TextBlock Text="Enter or Ctrl+Enter to Run  &#x2022;  Shift+Enter for New Line"
                                FontSize="11.5" Foreground="#71717A" HorizontalAlignment="Right" VerticalAlignment="Center"/>
@@ -3842,15 +3846,18 @@ $script:PillXaml = @'
                 <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE70F;" FontSize="12"/>
             </Button>
             <Button x:Name="BtnPillSpeak" Style="{StaticResource PillIconButton}" Visibility="Collapsed" ToolTip="Speak a task (voice hotkey: Ctrl+Alt+Space)">
-                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE768;" FontSize="11"/>
+                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE720;" FontSize="12"/>
             </Button>
             <Border x:Name="BdrPillMuted" Background="#3B2B0A" BorderBrush="#FBBF24" BorderThickness="1" CornerRadius="8"
                     Padding="5,1" Margin="2,0,3,0" VerticalAlignment="Center" Visibility="Collapsed"
                     ToolTip="Microphone is muted. Click the mute icon to unmute.">
-                <TextBlock Text="MUTED" Foreground="#FBBF24" FontSize="9.5" FontWeight="Bold"/>
+                <TextBlock Text="MUTED" Foreground="#FDE68A" FontSize="9.5" FontWeight="Bold"/>
             </Border>
             <Button x:Name="BtnPillMute" Style="{StaticResource PillIconButton}" Visibility="Collapsed" ToolTip="Mute the microphone">
-                <TextBlock x:Name="TxtPillMuteIcon" FontFamily="Segoe MDL2 Assets" Text="&#xE720;" FontSize="12"/>
+                <Grid Width="18" Height="18">
+                    <TextBlock x:Name="TxtPillMuteIcon" FontFamily="Segoe MDL2 Assets" Text="&#xE720;" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <Path x:Name="PthPillMuted" Data="M 9,1 A 8,8 0 1 1 8.99,1 Z M 3.3,3.3 L 14.7,14.7" Stroke="#FBBF24" StrokeThickness="1.6" Visibility="Collapsed"/>
+                </Grid>
             </Button>
             <Button x:Name="BtnPillMode" Style="{StaticResource PillIconButton}" ToolTip="Switch to Voice Mode">
                 <TextBlock x:Name="TxtPillModeIcon" FontFamily="Segoe MDL2 Assets" Text="&#xE720;" FontSize="12"/>
@@ -5779,18 +5786,13 @@ public static class DeskPilotPillWin {
     public static void SetNoActivate(IntPtr h, bool on) { int ex = GetWindowLong(h, -20); if (on) ex |= 0x08000000; else ex &= ~0x08000000; SetWindowLong(h, -20, ex | 0x00000080); }
     delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
-    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
-    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
-    public struct RECT { public int L, T, R, B; }
-    // Hides the engine's small HUD pill; its full-screen layer (cursor trail) is left alone.
-    public static int HideSmallWindows(int pid) {
-        int n = 0;
-        EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); RECT r;
-            if (p == (uint)pid && IsWindowVisible(h) && GetWindowRect(h, out r) && (r.R - r.L) < 700 && (r.B - r.T) < 200) { ShowWindow(h, 0); n++; }
-            return true; }, IntPtr.Zero);
-        return n;
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetProp(IntPtr h, string name);
+    // True while any engine shows its own pill. The engine marks that window with the property DeskDive.Pill.
+    public static bool EnginePillVisible() {
+        bool found = false;
+        EnumWindows((h, l) => { if (IsWindowVisible(h) && GetProp(h, "DeskDive.Pill") != IntPtr.Zero) { found = true; return false; } return true; }, IntPtr.Zero);
+        return found;
     }
 }
 '@ -ErrorAction Stop
@@ -5841,6 +5843,7 @@ function Initialize-Pill {
     $script:PillMutedBadge = Get-UiElement $p 'BdrPillMuted'
     $script:PillMuteBtn = Get-UiElement $p 'BtnPillMute'
     $script:PillMuteIcon = Get-UiElement $p 'TxtPillMuteIcon'
+    $script:PillMutedMark = Get-UiElement $p 'PthPillMuted'
     $script:PillStop = Get-UiElement $p 'BtnPillStop'
     $script:PillPromptPanel = Get-UiElement $p 'GrdPillPrompt'
     $script:PillPrompt = Get-UiElement $p 'TxtPillPrompt'
@@ -5869,7 +5872,7 @@ function Initialize-Pill {
             Invoke-Safely 'Pill mode' {
                 if ($null -ne $script:ActiveTaskProcess -and $script:ActiveTaskProcess.IsRunning) { return }
                 if ($rdoVoiceMode.IsChecked -eq $true) { $rdoTextOnly.IsChecked = $true; Open-PillPrompt -Open $true }
-                else { $rdoVoiceMode.IsChecked = $true; Update-Pill }
+                else { Invoke-VoiceHotkey }
             }
         })
     $bar = New-FrozenBrush '#8B7CFF'
@@ -5945,8 +5948,11 @@ function Update-Pill {
     if ($running -and -not $wasRunning) { $script:PillPromptOpen = $false }
     if (-not $running -and $wasRunning -and $rdoVoiceMode.IsChecked -ne $true) { $script:PillPromptOpen = $true }
     $script:PillWasRunning = $running
-    # One pill: during a run the engine's pill takes over; ours comes back when the run ends.
-    if ($running -and $chkShowHud.IsChecked -eq $true) {
+    # One pill: ours hides during a run, and whenever any engine pill is on screen (for example Terminal UI,
+    # or an engine that is still closing), and comes back when that pill is gone.
+    $enginePill = $false
+    try { $enginePill = [DeskPilotPillWin]::EnginePillVisible() } catch { Write-UiErrorOnce -Key 'Pill check' -Message $_.Exception.Message }
+    if ($chkShowHud.IsChecked -eq $true -and ($running -or $enginePill)) {
         if ($script:Pill.IsVisible) { $script:Pill.Hide() }
         return
     }
@@ -5987,23 +5993,27 @@ function Update-Pill {
     }
     Set-PillShown $script:PillMode $idle
     if ($voiceMode) { $script:PillModeIcon.Text = [string][char]0xE765; $script:PillMode.ToolTip = 'Switch to Text Only' }
-    else { $script:PillModeIcon.Text = [string][char]0xE720; $script:PillMode.ToolTip = 'Switch to Voice Mode' }
+    else { $script:PillModeIcon.Text = [string][char]0xE720; $script:PillMode.ToolTip = 'Speak a task: DeskPilot listens right away' }
     Set-PillShown $script:PillSpeak ($idle -and $voiceMode)
+    if ($voiceMode -and $null -ne $script:VoiceStartup) { $text = 'Getting ready to listen...' }
+    elseif ($voiceMode -and $idle -and $text -eq 'Ready') { $text = 'Click the mic to talk' }
     $script:PillStatus.Text = $text
     $script:PillStatus.ToolTip = $text
     $script:PillDot.Fill = New-FrozenBrush $dot
     Set-PillShown $script:PillStop $running
-    Set-PillShown $script:PillCanvas $voiceMode
-    Set-PillShown $script:PillMuteBtn $voiceMode
-    Set-PillShown $script:PillMutedBadge ($voiceMode -and ($script:VoiceMuted -eq $true))
+    Set-PillShown $script:PillCanvas ($voiceMode -and $running)
+    # Mute exists only during a run. While idle, the one microphone icon always means "listen now".
+    Set-PillShown $script:PillMuteBtn ($voiceMode -and $running)
+    Set-PillShown $script:PillMutedBadge ($voiceMode -and $running -and ($script:VoiceMuted -eq $true))
     if (-not $voiceMode) { return }
+    Set-PillShown $script:PillMutedMark ($script:VoiceMuted -eq $true)
     if ($script:VoiceMuted) {
-        $script:PillMuteIcon.Text = [string][char]0xE74F
+        # Always a microphone; muted adds the circle with a slash.
         $script:PillMuteBtn.Foreground = New-FrozenBrush '#FBBF24'
         $script:PillMuteBtn.ToolTip = 'Muted. Click to unmute'
     }
     else {
-        $script:PillMuteIcon.Text = [string][char]0xE720
+        # Listening: the plain microphone.
         $script:PillMuteBtn.ClearValue([System.Windows.Controls.Control]::ForegroundProperty)
         $script:PillMuteBtn.ToolTip = 'Mute the microphone'
     }
@@ -6348,7 +6358,7 @@ function Show-ApiKeysWindow {
 }
 
 # ============================================================================
-# Spoken replies (Voice Mode): Windows' built-in offline voice reads the result aloud
+# Spoken replies (text and voice runs): Windows' built-in offline voice reads the result aloud
 # ============================================================================
 $script:Synth = $null
 function Get-ReplySynth {
@@ -6376,25 +6386,44 @@ function Invoke-SpokenReply {
     catch { Write-ConsoleLine -Tag 'VOICE' -Stream 'WARN' -Message ('Could not read the reply aloud: ' + $_.Exception.Message) }
 }
 
+function ConvertTo-SpokenText {
+    # Joins the answer's lines into plain sentences: no markdown marks, code fences or web addresses.
+    param([string[]]$Lines)
+    $parts = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($line in $Lines) {
+        $t = ([string]$line) -replace '^\s*DeskPilot AI:\s*', '' -replace '\b(TASK_COMPLETE|CONTINUE_TASK)\b', ''
+        $t = $t -replace '^\s*(```.*|[-=_*|\s:]+)$', '' -replace '^\s*(#{1,6}|>|[-*+])\s+', ''
+        $t = $t -replace '\[([^\]]+)\]\([^)]*\)', '$1' -replace 'https?://\S+', 'link' -replace '\*\*|__|`', ''
+        $t = ($t -replace '\s*\|\s*', ', ' -replace '\s+', ' ').Trim(' ', ',')
+        if ($t.Length -eq 0) { continue }
+        if ($t -notmatch '[.!?:;,]["'')\]]?$') { $t += '.' }
+        $parts.Add($t)
+    }
+    return ($parts.ToArray() -join ' ')
+}
+
 function Get-SpokenReplyText {
     param($Run, [string]$Result)
-    if ($Result -eq 'Stopped' -or $Run.UserEnded -eq $true) { return 'Stopped.' }
-    $t = ([string]$Run.Last) -replace '^DeskPilot AI:\s*', '' -replace '\bTASK_COMPLETE\b', ''
-    $t = $t.Trim()
-    if ($Run.Updates -eq 0 -or $t -match '^(Working on it|The engine sent no progress)') { $t = '' }
-    if ($Result -eq 'Completed') {
-        if ($t.Length -eq 0) { return 'Done.' }
-    } else { $t = ('The task did not finish. ' + $t).Trim() }
-    if ($script:NativeCore) {
-        $limit = [DeskPilotNative050]::Rule(2,$t,'',0)
-        if ($limit -ge 0 -and $limit -le $t.Length) { return $t.Substring(0,$limit) }
+    if ($Result -eq 'Stopped' -or $Run.UserEnded -eq $true) {
+        # A typed run you stopped yourself needs no announcement.
+        if ($Run.IsVoice -eq $true) { return 'Stopped.' }
+        return ''
     }
-    if ($t.Length -gt 400) {
-        $cut = $t.Substring(0,400).LastIndexOf('. ')
-        if ($cut -ge 120) { return $t.Substring(0,$cut + 1) }
-        $end = 400
-        if ([char]::IsHighSurrogate($t[399])) { $end-- }
-        return $t.Substring(0,$end).TrimEnd()
+    $t = ''
+    if ($Result -eq 'Completed' -and $Run.Answer.Count -gt 0) { $t = ConvertTo-SpokenText -Lines $Run.Answer.ToArray() }
+    elseif ($Run.Updates -gt 0 -and [string]$Run.Last -notmatch '^(Working on it|The engine sent no progress)') { $t = ConvertTo-SpokenText -Lines @([string]$Run.Last) }
+    if ($Result -eq 'Completed') {
+        if ($t.Length -eq 0) { return 'The model finished without giving an answer.' }
+    }
+    elseif ($Result -ne 'Needs you') { $t = ('The task did not finish. ' + $t).Trim() }
+    # About half a minute of speech; longer answers stop at a sentence end.
+    $max = 400
+    if ($t.Length -gt $max) {
+        $cut = $t.Substring(0, $max).LastIndexOf('. ')
+        if ($cut -lt 120) { $cut = $t.Substring(0, $max).LastIndexOf(' ') }
+        if ($cut -lt 1) { $cut = $max - 1 }
+        if ([char]::IsHighSurrogate($t[$cut])) { $cut-- }
+        $t = $t.Substring(0, $cut + 1).TrimEnd() + ' The rest is in the console.'
     }
     return $t
 }
@@ -6995,6 +7024,13 @@ function Invoke-RunTask {
         Stop-ManualRecording -Blocking
     }
     $promptText = $txtPrompt.Text
+    if (-not $SpokenOnly -and -not $SpeechReady -and -not $PSBoundParameters.ContainsKey('PromptOverride') -and
+        $rdoVoiceMode.IsChecked -eq $true -and $script:PromptHistory.Count -gt 0 -and
+        ([string]$promptText).Trim() -ceq $script:PromptHistory[0]) {
+        # The box still holds the last task that ran. In Voice Mode, listen instead of repeating it.
+        $SpokenOnly = $true
+        Write-ConsoleLine -Tag 'VOICE' -Stream 'SYS' -Message 'Listening for a spoken task. The old text in the task box is ignored.'
+    }
     if ($SpokenOnly) { $promptText = '' }
     elseif ($PSBoundParameters.ContainsKey('PromptOverride')) {
         $promptText = $PromptOverride
@@ -7036,7 +7072,7 @@ function Invoke-RunTask {
     # voice bars, click-to-mute); the DeskPilot pill hides until the run ends. DESKPILOT_HUD
     # turns those controls on in engine 0.6.x; older engines ignore it.
     $hudMode = ''
-    if ($chkShowHud.IsChecked -ne $true) { $argsList.Add('--headless') }
+    if ($chkShowHud.IsChecked -ne $true) { $argsList.Add('--headless'); if ($isVoice) { $hudMode = 'voice' } }
     elseif ($rdoVoiceMode.IsChecked -eq $true) { $hudMode = 'voice' }
     else { $hudMode = 'text' }
     if ($trimmedPrompt.Length -gt 0) {
@@ -7053,20 +7089,20 @@ function Invoke-RunTask {
         $script:PendingRunPrompt = $trimmedPrompt
     }
     else { $script:PendingRunPrompt = '(spoken task - listening for your voice)' }
-    $startMuted = ''
-    if ($hudMode -eq 'voice') {
-        if ($script:VoiceMuted -eq $true) {
-            $startMuted = '1'
-            Write-ConsoleLine -Tag 'VOICE' -Stream 'WARN' -Message 'Starting voice run with microphone muted (click the mute icon on the engine pill to unmute).'
+    # A run always starts listening. Mute is only for the run in progress.
+    if ($isVoice) {
+        $script:VoiceMuted = $false
+        if ($null -ne $script:SpeechHost) {
+            $script:SpeechHost.Muted = $false
+            $old = $null
+            while ($script:SpeechHost.Heard.TryDequeue([ref]$old)) { }
         }
-        # Hand mute control to the engine pill so unmuting on the engine pill is never blocked by SpeechHost.Muted.
-        if ($null -ne $script:SpeechHost) { try { $script:SpeechHost.Muted = $false } catch { Write-Verbose 'mute handoff' } }
+        $script:LastHeard = ''
     }
-    elseif ($isVoice -and $script:VoiceMuted -eq $true) {
-        Write-ConsoleLine -Tag 'VOICE' -Stream 'WARN' -Message 'Microphone is muted (headless voice mode). Unmute on the pill to speak.'
-    }
+    # The engine shows its pill before this window is free again, so hide ours first.
+    if ($chkShowHud.IsChecked -eq $true -and $null -ne $script:Pill -and $script:Pill.IsVisible) { $script:Pill.Hide() }
     [Environment]::SetEnvironmentVariable('DESKPILOT_HUD', $hudMode, 'Process')
-    [Environment]::SetEnvironmentVariable('DESKPILOT_START_MUTED', $startMuted, 'Process')
+    [Environment]::SetEnvironmentVariable('DESKPILOT_START_MUTED', $null, 'Process')
     try { Start-DeskDiveAsync -Arguments $argsList.ToArray() -Tag 'TASK' -IsMainTask }
     finally {
         [Environment]::SetEnvironmentVariable('DESKPILOT_HUD', $null, 'Process')
@@ -7402,7 +7438,7 @@ $script:TutorialSteps = @(
     @{ Title = '2. Pick a model'
        Body  = "The model dropdown chooses which AI does the work. google/gemini-3.8-flash is the default and the best tested.`n`nEach entry shows its price per million tokens. The run summary afterwards tells you how many clicks landed, so you can compare models." },
     @{ Title = '3. Text or Voice'
-       Body  = "Text Only runs the prompt you typed.`n`nVoice Mode lets you speak instead. Speech recognition (Whisper) is built in and runs on this PC, so your voice never leaves it. Wait for the engine to say Listening, then talk. With Speak replies on, the result is read aloud.`n`nShortcut: press the voice hotkey (Ctrl+Alt+Space, or Ctrl+Alt+V if another app uses that; the console says which) in any window to start a spoken task." },
+       Body  = "Text Only runs the prompt you typed.`n`nVoice Mode lets you speak instead. Speech recognition (Whisper) is built in and runs on this PC, so your voice never leaves it. Wait for the engine to say Listening, then talk.`n`nWith Speak replies ticked, the answer is read aloud after typed and spoken tasks.`n`nShortcut: press the voice hotkey (Ctrl+Alt+Space, or Ctrl+Alt+V if another app uses that; the console says which) in any window to start a spoken task." },
     @{ Title = '4. While it runs'
        Body  = "The progress card under the prompt shows what DeskPilot is doing, and the console shows details.`n`nBefore some risky clicks a Confirm card appears with a sound. Click Confirm within 10 seconds and the run carries on by itself.`n`nMouse movement and clicks do not interrupt a run. Use Resume if the engine reports a pause." },
     @{ Title = '5. Stopping a run'
@@ -7592,7 +7628,7 @@ function Format-RunDuration {
 function Start-RunProgress {
     # Shows the prompt being worked on, a live progress line and the elapsed time under the prompt box.
     param([string]$Prompt)
-    $script:CurrentRun = @{ LastError = ''; WasPaused = $false; Replay = ''; UserEnded = $false; IsVoice = $false; Model = ''; PriceSlug = ''; Prompt = $Prompt; Started = Get-Date; Updates = 0; Last = 'Working on it... (details appear as the engine reports them)' }
+    $script:CurrentRun = @{ Answer = (New-Object 'System.Collections.Generic.List[string]'); AnswerAt = [datetime]::MinValue; LastError = ''; WasPaused = $false; Replay = ''; UserEnded = $false; IsVoice = $false; Model = ''; PriceSlug = ''; Prompt = $Prompt; Started = Get-Date; Updates = 0; Last = 'Working on it... (details appear as the engine reports them)' }
     $lblRunHeading.Text = 'NOW RUNNING'
     $lblRunHeading.Foreground = New-FrozenBrush '#8B7CFF'
     $lblRunPrompt.Text = $Prompt
@@ -7605,7 +7641,7 @@ function Start-RunProgress {
 
 function Update-RunProgress {
     # Called for every console line of the active run; keeps the newest meaningful line on screen.
-    param([string]$Stream, [string]$Text)
+    param([string]$Stream, [string]$Text, [datetime]$At = (Get-Date))
     if ($null -eq $script:CurrentRun -or [string]::IsNullOrWhiteSpace($Text)) { return }
     $t = $Text.Trim()
     # Remember the newest engine error so the end-of-run reason can name it.
@@ -7613,13 +7649,26 @@ function Update-RunProgress {
         $script:CurrentRun.LastError = $t
     }
     if ($t -match '^Paused\b') { $script:CurrentRun.WasPaused = $true }
-    if ($t -match '\bTASK_COMPLETE\b' -or $t -match '^(Ready|Running)$' -or $t -match '^(Type a command|Emergency stop from any window)') { return }
+    # The model may put the marker on the same line as its answer: drop the marker, keep the answer.
+    if ($t -match '\bTASK_COMPLETE\b') { $t = ($t -replace '\bTASK_COMPLETE\b[.!]?', '').Trim(); if ($t.Length -eq 0) { return } }
+    if ($t -match '^(Ready|Running)$' -or $t -match '^(Type a command|Emergency stop from any window)') { return }
     if ($t -match '^Paused\b') {
         if ($t -match '^Paused after') { $t = 'Paused (click Resume to continue): ' + $t } else { $t = 'Paused: waiting for Resume' }
     }
     elseif ($t -match '^Confirm action\b') { $t = 'Waiting for you to click Confirm on the on-screen card' }
     elseif ($Stream -ne 'OUT' -and $t -notmatch '^(Confirmation expired|DeskPilot AI:)') { return }
     $script:CurrentRun.Updates++
+    if ($Stream -eq 'OUT') {
+        # Lines of one model message arrive together; a pause means a new message, so only the last one is kept.
+        if (($At - $script:CurrentRun.AnswerAt).TotalSeconds -gt 3) { $script:CurrentRun.Answer.Clear() }
+        $script:CurrentRun.AnswerAt = $At
+        # The engine can break one sentence over two lines; the second then starts with a space or lower case.
+        $answer = $script:CurrentRun.Answer
+        $isMarker = ($t -match '^([-*+]|\d+[.)])\s')
+        $joins = ($answer.Count -gt 0 -and -not $isMarker -and ($Text -match '^ \S' -or ($t -cmatch '^[a-z]' -and $answer[$answer.Count - 1] -notmatch '[.!?:]["'')\]*]*$')))
+        if ($joins) { $answer[$answer.Count - 1] = $answer[$answer.Count - 1] + ' ' + $t; $t = $answer[$answer.Count - 1] }
+        elseif ($answer.Count -lt 200) { $answer.Add($t) }
+    }
     $script:CurrentRun.Last = $t
     $lblRunProgress.Text = $t
     $lblRunProgress.ToolTip = $t
@@ -7634,7 +7683,7 @@ function Update-RunMeta {
 function Write-RunEndReason {
     # One plain-English line in the console saying why the run ended.
     param($Run, [string]$Result)
-    $last = ([string]$Run.Last) -replace '^\s*DeskPilot AI:\s*', '' -replace '\bTASK_COMPLETE\b', ''
+    $last = ([string]$Run.Last) -replace '^\s*DeskPilot AI:\s*', '' -replace '\bTASK_COMPLETE\b', '' -replace '\s+', ' '
     $last = $last.Trim()
     if ($Run.Updates -eq 0 -or $last -match '^(Working on it|The engine sent no progress)') { $last = '' }
     if ($last.Length -gt 300) { $last = $last.Substring(0, 300) + '...' }
@@ -7645,6 +7694,7 @@ function Write-RunEndReason {
             $stream = 'OK'
             $why = 'The model decided the task was finished.'
             if ($last) { $why += ' Its last message: "' + $last + '"' }
+            else { $stream = 'WARN'; $why = 'The model finished without writing an answer. Run it again, or try another model.' }
             $why += ' If it stopped too early, say exactly what "done" means in the prompt (for example: "answer every question until the results page").'
         }
         'Needs you' { $why = $last + ' Answer it, or change the prompt, then run again.' }
@@ -7677,10 +7727,12 @@ function Complete-RunProgress {
     $script:CurrentRun = $null
     # The model ends with NEEDS_INPUT when it stops on purpose (it needs an answer, a login, or will not do
     # a step). Show that as its own result with the reason, not as a green "Completed".
+    # Keep the whole final answer, not only its last line.
+    if ($Result -eq 'Completed' -and $run.Answer.Count -gt 1) { $run.Last = $run.Answer.ToArray() -join [Environment]::NewLine }
     $lastText = ([string]$run.Last) -replace '^\s*DeskPilot AI:\s*', ''
-    if ($Result -eq 'Completed' -and $lastText -match '^\s*NEEDS_INPUT\b[:\s]*') {
+    if ($Result -eq 'Completed' -and $lastText -match '(?m)^\s*NEEDS_INPUT\b') {
         $Result = 'Needs you'
-        $run.Last = ('The model stopped and needs you: ' + ($lastText -replace '^\s*NEEDS_INPUT\b[:\s]*', '')).Trim()
+        $run.Last = ('The model stopped and needs you: ' + ($lastText -replace '(?m)^\s*NEEDS_INPUT\b[: \t]*', '').Trim()).Trim()
         Invoke-AttentionAlert
     }
     try { Write-RunEndReason -Run $run -Result $Result } catch { Write-Verbose ('End reason unavailable: ' + $_.Exception.Message) }
@@ -7705,8 +7757,12 @@ function Complete-RunProgress {
     $detail = $duration
     if (-not [string]::IsNullOrWhiteSpace($Summary)) { $detail = '{0}  |  {1}' -f $duration, $Summary }
     $lblRunMeta.Text = $detail
-    if ($run.Updates -eq 0) { $run.Last = 'The engine sent no progress messages for this run.' }
-    $lblRunProgress.Text = $run.Last
+    if ($run.Updates -eq 0) {
+        if ($Result -eq 'Completed') { $run.Last = 'The model finished without writing an answer. Run it again, or try another model.' }
+        else { $run.Last = 'The engine sent no progress messages for this run.' }
+    }
+    $lblRunProgress.Text = (([string]$run.Last) -replace '\s+', ' ')
+    $lblRunProgress.ToolTip = $run.Last
     $prgRun.Visibility = [System.Windows.Visibility]::Collapsed
 
     $entry = [pscustomobject]@{
@@ -7729,7 +7785,7 @@ function Complete-RunProgress {
     while ($script:RunHistory.Count -gt $script:MaxRunHistory) { $script:RunHistory.RemoveAt($script:RunHistory.Count - 1) }
     try { if (Save-GuiState) { Remove-OldReplays } } catch { Write-Verbose 'history cleanup' }
     if ($frames -gt 0) { Write-ConsoleLine -Tag 'REPLAY' -Stream 'SYS' -Message ('Replay saved ({0} frames). Watch it from Run History.' -f $frames) -NoScroll }
-    if ($run.IsVoice -eq $true -and $chkSpeakReplies.IsChecked -eq $true) { Invoke-SpokenReply -Text (Get-SpokenReplyText -Run $run -Result $Result) }
+    if ($chkSpeakReplies.IsChecked -eq $true) { Invoke-SpokenReply -Text (Get-SpokenReplyText -Run $run -Result $Result) }
     Update-LastRunQuickSummary
 }
 
@@ -8844,7 +8900,8 @@ function ConvertTo-PresetEditorText {
     param($Items)
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.AppendLine('# Label | Prompt      (write \n for a line break inside a prompt)')
-    foreach ($p in @($Items)) {
+    # No @() here: Windows PowerShell 5.1 cannot wrap a List[object] ("Argument types do not match").
+    foreach ($p in $Items) {
         $label = ([string]$p.Label).Replace('|', '/')
         $prompt = (([string]$p.Prompt).Replace('\', '\\')) -replace '\r?\n', '\n'
         [void]$sb.AppendLine(('{0} | {1}' -f $label, $prompt))
@@ -8970,7 +9027,7 @@ function Invoke-ProcessExitEvent {
             elseif ($ExitEvent.ExitCode -ne 0) { $result = 'Failed' }
             $script:LastTaskExitCode = $ExitEvent.ExitCode
             $script:TurnFinished = $false
-            if ($script:VoiceMuted -eq $true -and $chkShowHud.IsChecked -eq $true) {
+            if ($script:VoiceMuted -eq $true) {
                 $script:VoiceMuted = $false
                 if ($null -ne $script:SpeechHost) { try { $script:SpeechHost.Muted = $false } catch { Write-Verbose 'mute reset' } }
             }
@@ -9218,7 +9275,7 @@ $script:UiPumpTimer.Add_Tick({
             while ($processed -lt 200 -and $script:LogQueue.TryDequeue([ref]$entry)) {
                 Write-ConsoleLine -Tag $entry.Tag -Stream $entry.Stream -Message $entry.Text -Timestamp $entry.Timestamp -NoScroll
                 if ($entry.Tag -eq 'TASK' -and $null -ne $script:ActiveTaskProcess -and $entry.SessionToken -eq $script:ActiveTaskProcess.SessionToken) {
-                    Update-RunProgress -Stream $entry.Stream -Text $entry.Text
+                    Update-RunProgress -Stream $entry.Stream -Text $entry.Text -At $entry.Timestamp
                     Update-ResumeFromTaskLine -Text $entry.Text
                 }
                 $processed++
@@ -9229,6 +9286,17 @@ $script:UiPumpTimer.Add_Tick({
             $droppedLines = [System.Threading.Interlocked]::Exchange([ref][DeskDiveGuiHost2.ManagedProcess]::DroppedLogLines, 0)
             if ($droppedLines -gt 0) {
                 Write-ConsoleLine -Tag 'SYS' -Stream 'WARN' -Message ('{0} output line(s) skipped because the console queue was full.' -f $droppedLines) -NoScroll
+            }
+
+            # What the microphone heard
+            if ($null -ne $script:SpeechHost) {
+                $heard = $null
+                while ($script:SpeechHost.Heard.TryDequeue([ref]$heard)) {
+                    if ($heard -ceq $script:LastHeard) { continue }
+                    $script:LastHeard = $heard
+                    if ($heard.StartsWith('~')) { Write-ConsoleLine -Tag 'VOICE' -Stream 'SYS' -Message ('Ignored background noise: ' + $heard.Substring(1)) }
+                    else { Write-ConsoleLine -Tag 'VOICE' -Stream 'OK' -Message ('Heard: "' + $heard + '"') }
+                }
             }
 
             # 2. Process exits
@@ -9296,7 +9364,7 @@ $window.Add_Loaded({
                 } else {
                     Write-ConsoleLine -Tag 'CORE' -Stream 'WARN' -Message 'Rust core unavailable or failed verification. Using PowerShell compatibility mode.'
                 }
-                Write-ConsoleLine -Tag 'SYS' -Stream 'OK' -Message ('DeskPilot AI Control Center v{0} (bundled engine v0.6.1) initialized.' -f $script:AppVersion)
+                Write-ConsoleLine -Tag 'SYS' -Stream 'OK' -Message ('DeskPilot AI Control Center v{0} (bundled engine v0.6.2) initialized.' -f $script:AppVersion)
             }
             else {
                 $lblFooterLeft.Text = 'MISSING BINARY: ' + $script:DeskDiveExe
