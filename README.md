@@ -4,7 +4,7 @@
 
 # DeskPilot AI
 
-**A Windows desktop AI agent with a dark-mode WPF Control Center, always-on-top HUD pill, local Whisper voice control, and one-click OpenRouter model switching.**
+**An open-source, bring-your-own-model Windows alternative to OpenAI Skydive — with a dark-mode WPF Control Center, always-on-top HUD pill, local Whisper voice control, and one-click OpenRouter model switching.**
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-0078D6?logo=windows&logoColor=white)](https://github.com/aaronshinkle/DeskPilot-AI/releases)
 [![Release](https://img.shields.io/github/v/release/aaronshinkle/DeskPilot-AI?label=release&color=8B7CFF)](https://github.com/aaronshinkle/DeskPilot-AI/releases/latest)
@@ -18,6 +18,8 @@
 ---
 
 Describe a task in plain English, or say it out loud, and DeskPilot AI moves the mouse and types to get it done in any app on your PC.
+
+Built as a free, open-source Windows competitor to **OpenAI Skydive**: instead of locking you into a ChatGPT Pro subscription and a single model, DeskPilot AI lets you switch between Kimi K3.1 Pro, DeepSeek Flash, Gemini 3.8 Flash, Claude, GPT, and Grok with pay-as-you-go API keys while keeping voice transcription local on your PC.
 
 ## Why DeskPilot AI?
 
