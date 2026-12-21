@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    DeskPilot AI v0.6.2 Desktop Control Center (WPF / Windows PowerShell 5.1+)
+    DeskPilot AI v0.6.3 Desktop Control Center (WPF / Windows PowerShell 5.1+)
 
 .DESCRIPTION
     Single-file, zero-dependency, dark-mode WPF desktop wrapper for DeskPilot AI engine v0.6.1.
@@ -3373,7 +3373,7 @@ $script:MainWindowXaml = @'
                         <TextBlock Text="DeskPilot AI" FontSize="22" FontWeight="Bold" Foreground="#FAFAFA"/>
                         <Border Background="#162A3E" BorderBrush="#8B7CFF" BorderThickness="1" CornerRadius="6"
                                 Padding="7,2" Margin="10,2,0,0" VerticalAlignment="Center">
-                            <TextBlock Text="v0.6.2" FontSize="11" FontWeight="Bold" Foreground="#8B7CFF"/>
+                            <TextBlock Text="v0.6.3" FontSize="11" FontWeight="Bold" Foreground="#8B7CFF"/>
                         </Border>
                     </StackPanel>
                     <TextBlock Text="Desktop Agent Control Center" FontSize="12" Foreground="#A1A1AA" Margin="0,1,0,0"/>
@@ -5271,7 +5271,7 @@ function Invoke-QuickModelSwitch {
 }
 
 function Update-LastRunQuickSummary {
-    $hist = @($script:RunHistory)
+    $hist = @($script:RunHistory.ToArray())
     if ($hist.Count -eq 0) {
         $lblLastRunQuick.Text = 'Last run: none yet'
         $lblLastRunQuick.ToolTip = 'No runs recorded yet.'
@@ -5803,6 +5803,7 @@ $script:PillMoved = $false
 $script:PillHwnd = [IntPtr]::Zero
 $script:PillNoActivate = $true
 $script:PillPrompt = $null
+$script:PillSpeak = $null   # set by Initialize-Pill; voice hotkey registers before the pill exists
 $script:PillPromptOpen = $true   # Text Only opens with the task box showing
 $script:PillWasRunning = $false
 $script:PillTimer = $null

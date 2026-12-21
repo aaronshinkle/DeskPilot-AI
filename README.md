@@ -30,6 +30,23 @@ Built as a free, open-source Windows competitor to **OpenAI Skydive**: instead o
 - **Local offline voice input.** The bundled Whisper model (`ggml-base-q5_1`) transcribes on your PC, so there is no cloud speech-to-text cost and your voice never leaves the machine. Windows' built-in voice can read results aloud.
 - **Built-in safety and transparency.** The installer verifies every file with SHA-256. You get run history with cost estimates, a model scoreboard, optional replay recording (kept on your PC only), and configurable pause limits (`no_progress_limit`, `repeat_action_limit`, `verify_failure_limit`).
 
+## Screenshots
+
+| Dark-mode Control Center | Always-on-top HUD pill |
+| --- | --- |
+| ![DeskPilot AI v0.6.3 Control Center in dark mode](assets/screenshots/deskpilot-v0.6.3-control-center-dark.png) | ![DeskPilot AI HUD pill](assets/screenshots/deskpilot-v0.6.3-hud-pill.png) |
+
+## DeskPilot AI vs. OpenAI Skydive
+
+| | DeskPilot AI | OpenAI Skydive |
+| --- | --- | --- |
+| Source | Open source (MIT OR Apache-2.0) | Closed source |
+| AI model | Bring your own key: OpenRouter (Kimi, DeepSeek, Gemini, Claude, GPT, Grok and more) or direct provider keys | OpenAI models |
+| Cost | Pay-as-you-go API usage, often pennies per task; no subscription | Requires a ChatGPT plan that includes Skydive |
+| Voice input | Local offline Whisper on your PC; voice audio stays on your PC | OpenAI cloud service |
+| Mouse movement during a run | Does not abort runs with `takeover_on_input = "hotkey_only"`; stop with the Stop button, `Escape` or `Ctrl+Alt+Shift+Escape` | Not compared |
+| Install | No admin rights; installs into your user folder | OpenAI desktop app |
+
 ## Quick Start
 
 1. **Download** `DeskPilotAI-win-x64.zip` from the [latest release](https://github.com/aaronshinkle/DeskPilot-AI/releases/latest) and extract it.
@@ -54,7 +71,12 @@ The engine and Whisper binaries are not stored in git. They ship inside the rele
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the PowerShell, C# and Rust checks. Building a full installer also needs the engine and Whisper binaries from a release zip, because the custom engine source is not in this repository yet.
 
-## What's new in v0.6.2
+## What's new in v0.6.3
+
+- Fixed a startup crash on Windows PowerShell 5.1 that made v0.6.2 close immediately on launch.
+- Removed a startup console warning: "Voice hotkey setup failed ... '$script:PillSpeak' ...".
+
+See [RELEASE-NOTES.md](RELEASE-NOTES.md).
 
 See [RELEASE-NOTES.md](RELEASE-NOTES.md).
 

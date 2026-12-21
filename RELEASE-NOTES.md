@@ -1,4 +1,13 @@
-# DeskPilot AI v0.6.2 release notes
+# DeskPilot AI v0.6.3 release notes
+
+21 December 2026.
+GUI v0.6.3 | Bundled engine deskpilot.exe v0.6.1 (unchanged) | Native Rust core deskpilot_core.dll v0.5.0 (unchanged).
+
+### Bug fixes
+- **Windows PowerShell 5.1 startup crash:** v0.6.2 closed immediately on launch under Windows PowerShell 5.1 (used by the desktop shortcut) with "Argument types do not match" in Update-LastRunQuickSummary (@($script:RunHistory) on a List[object]). It now uses $script:RunHistory.ToArray(). The rest of the file was audited for the same pattern; no other occurrences.
+- **Voice hotkey warning at startup:** The voice hotkey registers on SourceInitialized, before the pill (and $script:PillSpeak) exists, so strict mode logged "Voice hotkey setup failed: The variable '$script:PillSpeak' cannot be retrieved because it has not been set." $script:PillSpeak is now initialized to $null up front, and the existing null check skips the tooltip until the pill is created.
+
+## Previous release: v0.6.2
 
 21 December 2026.
 GUI v0.6.2 | Bundled engine deskpilot.exe v0.6.1 (unchanged) | Native Rust core deskpilot_core.dll v0.5.0 (unchanged).
