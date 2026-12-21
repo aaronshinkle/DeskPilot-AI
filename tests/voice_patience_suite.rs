@@ -93,6 +93,12 @@ fn only_clear_instructions_change_a_running_voice_task() {
             .await
             .expect("a clear instruction replaces the task");
             until_state(&control, SessionState::Running).await;
+            // Muting keeps the task. After unmuting, "stop" is heard while it still works.
+            control.set_muted(true).await.unwrap();
+            assert_eq!(control.status().await.unwrap().state, SessionState::Running);
+            recorder.recognition.reopen();
+            control.set_muted(false).await.unwrap();
+            assert_eq!(control.status().await.unwrap().state, SessionState::Running);
             recorder.recognition.push(Ok(SpeechStarted));
             recorder.recognition.push(Ok(Final("Stop.".into())));
             until_state(&control, SessionState::Terminated).await;

@@ -26,7 +26,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 pub struct Events<T> {
-    tx: UnboundedSender<T>,
+    tx: Mutex<UnboundedSender<T>>,
     rx: Mutex<Option<UnboundedReceiver<T>>>,
 }
 
@@ -34,7 +34,7 @@ impl<T> Default for Events<T> {
     fn default() -> Self {
         let (tx, rx) = mpsc::unbounded();
         Self {
-            tx,
+            tx: Mutex::new(tx),
             rx: Mutex::new(Some(rx)),
         }
     }
@@ -42,7 +42,14 @@ impl<T> Default for Events<T> {
 
 impl<T> Events<T> {
     pub fn push(&self, value: T) {
-        self.tx.unbounded_send(value).unwrap();
+        self.tx.lock().unwrap().unbounded_send(value).unwrap();
+    }
+
+    /// The next `stream` starts afresh, like a microphone that was closed and opened again.
+    pub fn reopen(&self) {
+        let (tx, rx) = mpsc::unbounded();
+        *self.tx.lock().unwrap() = tx;
+        *self.rx.lock().unwrap() = Some(rx);
     }
 
     pub fn stream(&self) -> UnboundedReceiver<T> {

@@ -186,6 +186,11 @@ impl Owner {
                     self.report_error(error);
                 }
             }
+        } else if self.status.state == Running && crate::overlay::meter::voice() {
+            // Unmuting mid-task must hear "stop" again without waiting for the task to end.
+            if self.speech.is_none() {
+                self.listen();
+            }
         } else if self.status.state == Ready {
             self.listen();
             if self.status.state == Listening

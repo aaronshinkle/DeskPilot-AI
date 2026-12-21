@@ -114,7 +114,7 @@ pub unsafe extern "C" fn dp_start(path: *const c_char, prompt: *const c_char, vo
 pub unsafe extern "C" fn dp_send(id: u64, op: i32, text: *const c_char) -> i32 {
     protect(|| {
         let Some(r) = lookup(id) else { return 0 };
-        if r.done.load(Ordering::Acquire) || !(1..=7).contains(&op) {
+        if r.done.load(Ordering::Acquire) || !(1..=9).contains(&op) {
             return 0;
         }
         let s = if op == 1 {
@@ -281,6 +281,8 @@ async fn session(
     let mut clock = tokio::time::interval(Duration::from_millis(80));
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut muted = false;
+    // The user chose Text Only: the microphone is off and the session closes after the current task.
+    let mut text_only = false;
     let mut answer = String::new();
     let mut count = 0;
     let mut typed = !text.is_empty();
@@ -313,7 +315,7 @@ async fn session(
         }else{
         let result=if outcome=="failed"{"failed"}else if answer.contains("NEEDS_INPUT"){"needs_input"}else{"completed"};
         r.emit(json!({"event":"turn","result":result}));
-        if !r.voice{outcome=result;break}
+        if !r.voice || text_only{outcome=result;break}
         running=false;answer.clear();typed=false;
         }
         }
@@ -334,11 +336,15 @@ async fn session(
         2=>ctl.pause().await,3=>ctl.resume().await,
         4|5 if r.voice=>ctl.set_muted(op==4).await,
         6=>ctl.begin_edit().await,
+        8|9 if r.voice=>{text_only=op==8;ctl.set_muted(text_only).await}
         7 if ctl.status().await.is_ok_and(|s|s.state==SessionState::Editing)=>ctl.pause().await,
         _=>{r.emit(json!({"event":"rejected","op":op}));continue}
         };
         if result.is_err(){r.emit(json!({"event":"rejected","op":op}));}
-        else if op==4||op==5{muted=op==4;r.emit(json!({"event":"mute","muted":muted}));}
+        else if matches!(op,4|5|8|9){muted=op==4||op==8;r.emit(json!({"event":"mute","muted":muted}));
+        // Nothing is being worked on, so there is no task to wait for. Paused and Editing keep theirs.
+        if text_only && !running && ctl.status().await.is_ok_and(|s|matches!(s.state,SessionState::Ready|SessionState::Listening)){outcome="ended";break}
+        }
         },
         _=clock.tick(),if r.voice=>r.emit(json!({"event":"level","value":if muted{0}else{meter::bars()[6]}}))
         }
