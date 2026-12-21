@@ -1,0 +1,21 @@
+# Private user state and credentials - never commit
+gui-state.json
+gui-state.json.corrupt-*
+env
+*.env
+.env
+.deskpilot-installed
+
+# Compiled binaries and packages (ship these as GitHub Release assets instead)
+*.exe
+*.dll
+*.so
+*.pdb
+*.bin
+*.zip
+
+# Build output and backups
+target/
+core/target/
+backups/
+*.bak

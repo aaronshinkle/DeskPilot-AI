@@ -1,0 +1,19 @@
+DeskPilot AI - third-party components
+=====================================
+
+bin\deskpilot.exe
+  DeskDive desktop agent engine, https://github.com/lymvista/DeskDive
+  License: MIT OR Apache-2.0 (used here under MIT, see DeskDive-engine-LICENSE-MIT.txt).
+  The engine includes open-source libraries listed in DeskDive's NOTICE and
+  THIRD_PARTY_LICENSES files: https://github.com/lymvista/DeskDive
+
+whisper\whisper-server.exe, whisper\whisper-server-compat.exe
+  whisper.cpp server builds, https://github.com/ggml-org/whisper.cpp
+  License: MIT, Copyright (c) 2023-2026 The ggml authors (see whisper.cpp-LICENSE.txt).
+
+whisper\ggml-base-q5_1.bin
+  OpenAI Whisper "base" speech model converted to ggml format by the whisper.cpp project.
+  OpenAI Whisper model weights are released under the MIT License.
+
+DeskPilotAI.ps1, whisper\SpeechHost.cs, whisper\MicMeter.cs, Install.ps1, Uninstall.ps1
+  The DeskPilot AI control center and installer.

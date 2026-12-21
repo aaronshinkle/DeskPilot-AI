@@ -1,0 +1,20 @@
+# DeskPilot AI v0.6.2 release notes
+
+21 December 2026.
+GUI v0.6.2 | Bundled engine deskpilot.exe v0.6.1 (unchanged) | Native Rust core deskpilot_core.dll v0.5.0 (unchanged).
+
+### Bug fixes
+- **Voice Mode + manual screen recording:** Starting a Voice Mode run while manual screen recording is active now cleanly stops recording first instead of cancelling the voice run with "task changed".
+- **Unified, non-trapping mute state:** Launching a Voice Mode run with the engine HUD hands mute control to the engine pill (`DESKPILOT_START_MUTED=1`) and clears `SpeechHost.Muted` so unmuting on the engine pill is never blocked; mute resets cleanly when a HUD run ends, and the idle pill now displays an amber `MUTED` badge whenever muted.
+- **Dynamic Speak tooltip:** The pill's Speak button tooltip now reflects whichever voice hotkey actually registered (`Ctrl+Alt+Space` or fallback `Ctrl+Alt+V`).
+- **Window-close process sweep:** Closing the Control Center now sweeps any orphaned `deskpilot.exe`, `deskdive.exe`, or `whisper-server*.exe` processes running from the DeskPilot AI install directory (unless you choose to leave manual recording running).
+- **Preserve pill text on refused run:** Typing a task in the pill no longer clears the input box unless the run actually starts.
+- **Safe microphone meter shutdown (`whisper/MicMeter.cs`):** `MicMeter.Stop()` now resets `waveIn` first and only frees native audio buffers after the capture thread exits cleanly.
+
+### Improvements
+- **Paused-run & Needs-you attention alert:** Plays a system exclamation chime and flashes the taskbar button (`FlashWindowEx`) whenever a run pauses (run limit / pause) or stops with `Needs you` (`NEEDS_INPUT`). Never auto-resumes.
+- **One-click model chips + last-run summary:** Added quick-switch chips in the AI Provider & Model card for **Kimi K3.1 Pro**, **DeepSeek Flash**, and **Gemini 3.8 Flash** (routed through the existing backup + atomic-write `Invoke-ApplyModel` path), plus a compact last-run summary showing model, outcome, and cost.
+- **Auto-reopen pill task box after Text Only runs:** Automatically reopens the idle pill's task box when a Text Only run finishes without stealing focus.
+- **Surface hidden UI errors:** Pill tick, run-card, and end-of-run card failures now log to the Control Center console (deduplicated) instead of being swallowed in `Write-Verbose`, and the UI pump logs a counted summary every 25 errors past the first 5.
+
+To install: download `DeskPilotAI-win-x64.zip` from the release, extract it, run `Check.cmd`, then `Install.cmd`. No admin rights are needed. Existing settings and keys are kept.
