@@ -7,6 +7,10 @@ GUI v0.6.3 | Bundled engine deskpilot.exe v0.6.1 (unchanged) | Native Rust core 
 - **Windows PowerShell 5.1 startup crash:** v0.6.2 closed immediately on launch under Windows PowerShell 5.1 (used by the desktop shortcut) with "Argument types do not match" in Update-LastRunQuickSummary (@($script:RunHistory) on a List[object]). It now uses $script:RunHistory.ToArray(). The rest of the file was audited for the same pattern; no other occurrences.
 - **Voice hotkey warning at startup:** The voice hotkey registers on SourceInitialized, before the pill (and $script:PillSpeak) exists, so strict mode logged "Voice hotkey setup failed: The variable '$script:PillSpeak' cannot be retrieved because it has not been set." $script:PillSpeak is now initialized to $null up front, and the existing null check skips the tooltip until the pill is created.
 
+- **Recordings folder:** The Recordings Folder button and Latest Recording card looked in .config\deskpilot\recordings, but the engine saves MP4s in .config\deskdive\recordings. They now use the recordings folder next to the active deskdive.toml, so existing recordings show up.
+- **REC: UNKNOWN at idle:** When the recorder's background service is not running, record status answers "unavailable". That now shows REC: IDLE instead of REC: UNKNOWN.
+- **Startup banner:** The console startup line now says v0.6.3 instead of v0.6.2.
+
 ## Previous release: v0.6.2
 
 21 December 2026.

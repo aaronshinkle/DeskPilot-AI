@@ -75,7 +75,7 @@ try { Add-Type -AssemblyName Microsoft.VisualBasic } catch { Write-Verbose 'Micr
 # ============================================================================
 # Configuration Constants
 # ============================================================================
-$script:AppVersion      = '0.6.2'
+$script:AppVersion      = '0.6.3'
 $script:AppTitle        = 'DeskPilot AI ' + [char]0x2014 + ' Control Center'
 
 # Quick rename: prefer bin\deskpilot.exe (upgraded engine v0.4.1-win-upgraded);
@@ -98,7 +98,7 @@ $script:EngineProcessExeNames = @('deskpilot.exe', 'deskdive.exe')
 $script:DeskDiveIcon    = Join-Path $script:AppDir 'deskpilot-ai.ico'
 $script:DeskDiveIconFallback = Join-Path $script:AppDir 'deskdive.ico'
 $script:ConfigPath      = Join-Path $script:UserHome '.config\deskdive\deskdive.toml'
-$script:RecordingsDir   = Join-Path $script:UserHome '.config\deskpilot\recordings'
+$script:RecordingsDir   = Join-Path (Split-Path -Parent $script:ConfigPath) 'recordings'
 $script:ReplaysDir      = Join-Path $script:UserHome '.config\deskdive\replays'
 $script:MaxReplays      = 20
 $script:ConfigBackupDir = Join-Path (Split-Path -Parent $script:ConfigPath) 'backups'
@@ -8338,6 +8338,13 @@ function Resolve-RecordingStatusFromOutput {
             $isRecording = $false
             $parsed = $true
         }
+    }
+
+    # The recorder lives in the background service. When that service is not running,
+    # record status answers {"error":"unavailable"}: nothing can be recording, so show IDLE.
+    if (-not $parsed -and ([string]$Result.StdOut + ' ' + [string]$Result.StdErr) -match '(?i)"error"\s*:\s*"unavailable"' -and -not $script:ManualRecording) {
+        $parsed = $true
+        $isRecording = $false
     }
 
     if (-not $parsed) {
