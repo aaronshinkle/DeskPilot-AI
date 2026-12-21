@@ -31,6 +31,8 @@ struct Run {
     cancel: watch::Sender<bool>,
     events: Mutex<VecDeque<Vec<u8>>>,
     desktop: Mutex<Option<Arc<dyn DesktopBackend>>>,
+    #[cfg(feature = "fixture")]
+    fake: Arc<desktop::FakeDesktop>,
 }
 impl Run {
     fn emit(&self, v: Value) {
@@ -89,6 +91,8 @@ pub unsafe extern "C" fn dp_start(path: *const c_char, prompt: *const c_char, vo
             cancel,
             events: Mutex::default(),
             desktop: Mutex::default(),
+            #[cfg(feature = "fixture")]
+            fake: Arc::new(desktop::FakeDesktop::new()),
         });
         let r = run.clone();
         if std::thread::Builder::new().name("DeskPilot session".into()).spawn(move||{
@@ -126,7 +130,26 @@ pub unsafe extern "C" fn dp_send(id: u64, op: i32, text: *const c_char) -> i32 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dp_stop(id: u64) -> i32 {
-    protect(|| lookup(id).is_some_and(|r| r.cancel.send(true).is_ok()) as i32)
+    // Called by a dedicated cancellation thread, never by the UI or watchdog.
+    // Invalidate queued actions first. Release the driver's tracked inputs even
+    // if the run loop is blocked and cannot receive the cancellation message.
+    protect(|| {
+        let Some(r) = lookup(id) else { return 0 };
+        let _ = r.cancel.send(true);
+        let desk = r.desktop.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(d) = desk {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return 0;
+            };
+            if rt.block_on(d.release_all_inputs()).is_err() {
+                return 0;
+            }
+        }
+        1
+    })
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dp_done(id: u64) -> i32 {
@@ -181,11 +204,11 @@ async fn session(
             .unwrap_or_else(deskdive::i18n::Locale::detect_system),
         ..Default::default()
     };
-    let desk: Arc<dyn DesktopBackend> = if cfg!(feature = "fixture") {
-        Arc::new(desktop::FakeDesktop::new())
-    } else {
-        desktop::platform_desktop().map_err(|_| "desktop unavailable")?
-    };
+    #[cfg(feature = "fixture")]
+    let desk: Arc<dyn DesktopBackend> = r.fake.clone();
+    #[cfg(not(feature = "fixture"))]
+    let desk: Arc<dyn DesktopBackend> =
+        desktop::platform_desktop().map_err(|_| "desktop unavailable")?;
     let view: Arc<dyn Overlay> = if cfg!(feature = "fixture") {
         Arc::new(overlay::NoopOverlay::new())
     } else {
@@ -215,6 +238,46 @@ async fn session(
     let mut events = ctl.events().await.map_err(|_| "events")?;
     let initial = ctl.status().await.map_err(|_| "initial state")?;
     r.emit(json!({"event":"state","state":initial.state,"voice":r.voice,"muted":false}));
+    #[cfg(feature = "fixture")]
+    if text == "__fixture_hang__" {
+        // Only the in-memory fake driver is available in this build. Simulate
+        // a mouse-down and a key chord stalled between its down and up edges.
+        use desktop::{MouseButton, Primitive};
+        let id = r
+            .fake
+            .observe(Default::default())
+            .await
+            .map_err(|_| "observe")?
+            .observation_id;
+        r.fake
+            .apply(
+                id,
+                Primitive::Press {
+                    button: MouseButton::Left,
+                },
+                Default::default(),
+            )
+            .await
+            .map_err(|_| "press")?;
+        let mut chord = r.fake.apply(
+            id,
+            Primitive::Key {
+                chord: vec!["Ctrl".into(), "a".into()],
+            },
+            Default::default(),
+        );
+        std::future::poll_fn(|cx| {
+            assert!(chord.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        r.emit(
+            json!({"event":"stuck","held":r.fake.held_buttons().len()+r.fake.held_keys().len()}),
+        );
+        loop {
+            std::thread::park();
+        }
+    }
     let mut clock = tokio::time::interval(Duration::from_millis(80));
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut muted = false;
@@ -280,4 +343,13 @@ async fn session(
         .await
         .map_err(|_| "release failed")?;
     Ok(outcome)
+}
+#[cfg(feature = "fixture")]
+#[unsafe(no_mangle)]
+pub extern "C" fn dp_fixture_held(id: u64) -> i32 {
+    protect(|| {
+        lookup(id).map_or(-1, |r| {
+            (r.fake.held_buttons().len() + r.fake.held_keys().len()) as i32
+        })
+    })
 }
