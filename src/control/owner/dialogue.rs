@@ -626,6 +626,9 @@ impl<'a> RememberIntent<'a> {
     }
 }
 
+const CONTINUED_SPEECH: Duration = Duration::from_secs(4);
+const SPOKEN_NOTE: &str = "(Heard by speech recognition: names may be misspelled and one request may arrive in pieces, so work out what was meant. To go to a website, use open_url with its full https address instead of typing it.)";
+
 fn addressed<'a>(config: &ControlConfig, text: &'a str) -> Option<&'a str> {
     if !config.wake_enabled {
         return Some(text);
@@ -920,6 +923,15 @@ impl Owner {
         let cues = self.feedback();
         self.active_command = None;
         let origin = self.proposal_origin();
+        let input = match input {
+            BrainInput::Text(text)
+                if self.command_origin == Some(CommandOrigin::CommittedSpeech)
+                    && crate::overlay::meter::voice() =>
+            {
+                BrainInput::Text(format!("{text}\n{SPOKEN_NOTE}"))
+            }
+            other => other,
+        };
         self.job = Some(Box::pin(async move {
             let result = async {
                 work.wait(work.overlay.present_hud(scene, context)).await?;
@@ -934,17 +946,36 @@ impl Owner {
         }));
     }
 
-    fn stream_context(&self, deadline: Instant) -> Ctx {
+    fn stream_context(&self) -> Ctx {
         let mut ctx = self.context(CancellationToken::new());
-        if self.models.capabilities.brain_audio_input || self.config.memory.enabled {
-            // The transport takes a fixed Instant. For retained streams only the
-            // owner can enforce the renewable turn deadline, so park that timer
-            // beyond the session lifetime. Dropping either stream cancels it.
-            ctx.deadline = Instant::now() + Duration::from_secs(u32::MAX.into());
-        } else {
-            ctx.deadline = deadline;
-        }
+        // The transport takes a fixed Instant. Only the owner can enforce the
+        // deadline that each model reply and tool result renews, so park that
+        // timer beyond the session lifetime. Dropping the stream cancels it.
+        ctx.deadline = Instant::now() + Duration::from_secs(u32::MAX.into());
         ctx
+    }
+
+    /// The limit is for one model reply, not for a whole task of many steps.
+    fn renew_deadline(&mut self) {
+        let next = Instant::now() + self.brain_timeout;
+        if let Some(brain) = &mut self.dialogue
+            && let Some(deadline) = &mut brain.deadline
+        {
+            *deadline = next;
+        }
+    }
+
+    /// Words that follow a spoken command at once belong to it, as long as the
+    /// task has not touched the desktop. Later chatter never changes the task.
+    fn continued_speech(&self, text: &str) -> Option<String> {
+        let (at, before) = self.spoken.as_ref()?;
+        (crate::overlay::meter::voice()
+            && self.status.state == Running
+            && self.command_origin == Some(CommandOrigin::CommittedSpeech)
+            && !self.command_acted
+            && !text.trim().is_empty()
+            && at.elapsed() <= CONTINUED_SPEECH)
+            .then(|| format!("{} {}", before.trim(), text.trim()))
     }
 
     pub(super) fn start_turn(&mut self, prompt: BrainInput) {
@@ -972,7 +1003,7 @@ impl Owner {
         let unread_feedback = Arc::new(AtomicUsize::new(0));
         let feedback_drained = Arc::new(Notify::new());
         let deadline = Instant::now() + self.brain_timeout;
-        let mut ctx = self.stream_context(deadline);
+        let mut ctx = self.stream_context();
         ctx.memory.snapshot = self.pending_memory.take();
         ctx.command_origin = self.command_origin;
         let authority = TurnAuthority::first(&ctx);
@@ -1165,6 +1196,7 @@ impl Owner {
                 self.status.scene_revision,
             );
         }
+        self.renew_deadline();
         if let Some(caller) = reply.caller {
             let _ =
                 caller.send(result.map(|message| (message, reply.post_frame.map(|frame| *frame))));
@@ -1215,7 +1247,10 @@ impl Owner {
                 }
                 return;
             }
-            Ok(BrainStep::Event(event, origin)) => (event, origin),
+            Ok(BrainStep::Event(event, origin)) => {
+                self.renew_deadline();
+                (event, origin)
+            }
             Ok(BrainStep::Reject(envelope, origin, still)) => {
                 self.respond(
                     Destination {
@@ -1667,6 +1702,7 @@ impl Owner {
                 {
                     return;
                 }
+                self.spoken = Some((Instant::now(), text.clone()));
                 if brain::is_disabled(&self.models.brain) {
                     self.command(CommandOrigin::CommittedSpeech, text, None)
                         .await;
@@ -1761,6 +1797,14 @@ impl Owner {
                 let command = addressed(&self.config, &text)
                     .unwrap_or_default()
                     .to_owned();
+                if let Some(whole) = self.continued_speech(&command) {
+                    self.speech.as_mut().unwrap().check = None;
+                    self.spoken = Some((Instant::now(), whole.clone()));
+                    self.command(CommandOrigin::CommittedSpeech, whole, None)
+                        .await;
+                    return;
+                }
+                let mic = self.speech.as_mut().unwrap();
                 if RememberIntent::parse(&command).is_some() || dictation(&command).is_some() {
                     mic.check = None;
                     self.record_heard_prefix();

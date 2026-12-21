@@ -142,6 +142,8 @@ pub(super) struct Owner {
     instant_turn: bool,
     command_origin: Option<CommandOrigin>,
     command_acted: bool,
+    /// The last spoken command and when its latest words arrived.
+    spoken: Option<(Instant, String)>,
     turn_outcome: CommandOutcome,
     terminal: Option<(Reply<CommandOutcome>, CommandOutcome)>,
     audio_queue: VecDeque<(u64, Pcm)>,
@@ -256,6 +258,7 @@ impl Owner {
             instant_turn: false,
             command_origin: None,
             command_acted: false,
+            spoken: None,
             turn_outcome: CommandOutcome::Completed,
             terminal: None,
             audio_queue: VecDeque::new(),

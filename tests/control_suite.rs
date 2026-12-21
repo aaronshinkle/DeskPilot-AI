@@ -1120,6 +1120,28 @@ async fn review_allows_an_isolated_retina_blink_outside_the_pin_at_both_checks()
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_time_limit_covers_each_model_reply_not_the_whole_task() {
+    let io = Arc::new(Harness::default());
+    let control = io.start().await;
+    control.command("go".into()).await.unwrap();
+    until_inputs(&io, 1).await;
+    // Three replies 20 s apart outlast the 30 s limit together, not singly.
+    for step in 2..5 {
+        tokio::time::advance(Duration::from_secs(20)).await;
+        queue_brain_update(
+            &io,
+            &control,
+            Update::Ready(Action::Wait(Duration::from_millis(step))),
+        )
+        .await;
+        until_inputs(&io, step as usize).await;
+        assert_eq!(control.status().await.unwrap().state, SessionState::Running);
+    }
+    tokio::time::advance(config().model_timeout + Duration::from_secs(1)).await;
+    until_state(&control, SessionState::Paused).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn confirmations_off_skips_the_card_only_for_plain_enter() {
     let key = |keys: &[&str]| {
         Update::Ready(Action::Key {

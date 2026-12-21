@@ -58,3 +58,11 @@ Read C:\Users\aaron\DeskPilotAI-App\CLAUDE-HANDOFF.md before continuing. App now
 ## Numbered test builds (owner's rule, 2026-12-21)
 - Every build the owner tests gets its own number: raise the fourth number in DeskPilotAI-App\VERSION.txt and add a line to BUILDS.md. BuildPreview.ps1 refuses a number that already exists and keeps each build in bin\builds\<number>.
 - The number shows beside the name at the top of the window, in the first console line and in the exe's file properties. First numbered build: 0.7.0.4. Window tests passed in both themes; the engine code did not change.
+
+## 0.7.0.5 - spoken website request failed
+- Owner's test of 0.7.0.4: "go to drudgereport.com" arrived as "Go to you." / "Dreadgeon." / "Dreadge report." / "DredgeReport.com". The AI acted on the first piece only (youtube.com, then you.com), and the run was cut off at 60 s before Enter.
+- min_silence_ms is at least 1400 in the embedded engine (was 600). Words that follow a spoken command within 4 s, before the task has touched the desktop, join it and restart it. Later chatter still never changes a task.
+- model_timeout_secs now limits each model reply (renewed by every reply and tool result), not the whole task.
+- The AI is told that names may be misheard and to use open_url for websites instead of typing them.
+- Pause and time-limit messages are in plain words.
+- Tests: engine 1316 passed, 0 failed, 8 ignored; window tests passed in both themes. Needs the owner's voice to confirm.

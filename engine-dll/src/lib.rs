@@ -193,6 +193,9 @@ async fn session(
     if !r.voice {
         app.routing.speech = "disabled".into();
     }
+    // People pause inside a sentence, above all before a name. 600 ms cut
+    // "go to ... drudgereport.com" into separate requests.
+    app.control.min_silence_ms = app.control.min_silence_ms.max(1400);
     let root = path.parent().ok_or("config directory")?;
     let _claim = DesktopClaim::try_acquire(&root.join("run")).map_err(|_| "desktop in use")?;
     let ledger = Arc::new(JsonlLedger::new(root.join("telemetry")).map_err(|_| "telemetry")?);
@@ -301,7 +304,7 @@ async fn session(
     if typed && !*stop.borrow() {
         let task = if app.control.continuous_mode != Some(false) {
             format!(
-                "{text}\nFor this task keep using tools until done. End a finished answer with TASK_COMPLETE. If blocked or you need the user, say NEEDS_INPUT and explain why. Only for an unfinished progress update needing another turn, end with a separate line CONTINUE_TASK."
+                "{text}\nTo go to a website, use open_url with its full https address instead of typing it. For this task keep using tools until done. End a finished answer with TASK_COMPLETE. If blocked or you need the user, say NEEDS_INPUT and explain why. Only for an unfinished progress update needing another turn, end with a separate line CONTINUE_TASK."
             )
         } else {
             text

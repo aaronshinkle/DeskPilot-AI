@@ -74,7 +74,21 @@ fn only_clear_instructions_change_a_running_voice_task() {
                 .recognition
                 .push(Ok(Final("what is on my screen".into())));
             until_inputs(&io, 1).await;
+            until_state(&control, SessionState::Running).await;
+            // More words right away belong to the same request: nothing is lost.
+            say("in the browser");
+            timeout(Duration::from_secs(2), async {
+                while !io.brain_inputs.lock().unwrap().iter().any(|input| {
+                    matches!(input, deskdive::models::BrainInput::Text(text)
+                        if text.starts_with("what is on my screen in the browser\n"))
+                }) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("following words join the request");
             let started = until_state(&control, SessionState::Running).await;
+            tokio::time::sleep(Duration::from_millis(4100)).await;
             // Noise, then chatter: the same task keeps running.
             say("");
             say("that is much better");
