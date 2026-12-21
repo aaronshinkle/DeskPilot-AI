@@ -1111,6 +1111,7 @@ impl Owner {
             pacing: self.config.pacing,
             post_action: PostAction::Automatic,
             entry: None,
+            enter_without_review: self.config.enter_without_review,
             verify: self.models.verify.clone(),
             motor: self.models.motor.clone(),
             decider: self.models.decider.clone(),

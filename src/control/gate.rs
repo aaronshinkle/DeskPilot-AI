@@ -675,9 +675,17 @@ fn caret_fits(before: &Observation, after: &Observation, roi: Rect, allow_retina
         ) == Some(2.0)
 }
 
+fn enter_alone(chord: &[String]) -> bool {
+    matches!(chord, [key]
+        if matches!(key.to_ascii_lowercase().as_str(), "enter" | "return" | "kp_enter"))
+}
+
 fn plain_enter(step: &ResolvedStep) -> bool {
-    matches!(step, ResolvedStep::Key { chord } if matches!(chord.as_slice(), [key]
-        if matches!(key.to_ascii_lowercase().as_str(), "enter" | "return" | "kp_enter")))
+    matches!(step, ResolvedStep::Key { chord } if enter_alone(chord))
+}
+
+pub(super) fn is_plain_enter(update: &Update) -> bool {
+    matches!(update, Update::Ready(Action::Key { chord }) if enter_alone(chord))
 }
 
 // The human pointer can move independently of the target during confirmation.

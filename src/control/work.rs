@@ -22,6 +22,7 @@ pub(super) struct Work {
     pub pacing: ActionPacing,
     pub post_action: PostAction,
     pub entry: Option<TextEntryEvidence>,
+    pub enter_without_review: bool,
     pub desktop: Arc<dyn DesktopBackend>,
     pub verify: Arc<dyn Verify>,
     pub motor: Arc<dyn Motor>,

@@ -335,6 +335,8 @@ pub struct ControlSettings {
     // DeskPilot's GUI owns global hotkey registration. This backend has no
     // shell tool or UIA click path. Keep their preferences round-trippable.
     pub emergency_hotkey: Option<String>,
+    /// "never" also lets plain Enter run without a review card. Every other
+    /// reviewed step still asks.
     pub shell_confirm: Option<String>,
     pub uia_enabled: Option<bool>,
     pub takeover_on_input: Option<String>,

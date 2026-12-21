@@ -123,6 +123,7 @@ impl SafetyAdmission {
             !gate::editable(&work.capture(work.capture_request.clone()).await?)
         } else {
             gate::requires_review(update)
+                && !(work.enter_without_review && gate::is_plain_enter(update))
         };
         // A decider never receives an opportunity to waive the mandatory floor.
         if !floor {

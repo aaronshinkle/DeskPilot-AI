@@ -1120,6 +1120,54 @@ async fn review_allows_an_isolated_retina_blink_outside_the_pin_at_both_checks()
 }
 
 #[tokio::test(start_paused = true)]
+async fn confirmations_off_skips_the_card_only_for_plain_enter() {
+    let key = |keys: &[&str]| {
+        Update::Ready(Action::Key {
+            chord: keys.iter().map(|k| (*k).to_owned()).collect(),
+        })
+    };
+    for (setting, mode, asks) in [
+        (Some("never"), ExecutionMode::Standard, false),
+        (Some("always"), ExecutionMode::Standard, true),
+        (None, ExecutionMode::Standard, true),
+        (Some("never"), ExecutionMode::StepConfirm, true),
+    ] {
+        let settings = deskdive::config::ControlSettings {
+            shell_confirm: setting.map(str::to_owned),
+            execution_mode: mode,
+            ..Default::default()
+        };
+        let io = Arc::new(Harness::default());
+        let control = io.start_with_config(ControlConfig::from(&settings)).await;
+        if asks {
+            review(&control, key(&["Enter"])).await;
+            assert!(io.applied.lock().unwrap().is_empty());
+        } else {
+            let result = submit(&control, key(&["Enter"])).await.unwrap();
+            assert!(!matches!(result, ResultMsg::Nack { .. }), "{result:?}");
+            assert_eq!(io.applied.lock().unwrap().len(), 1);
+        }
+    }
+    for update in [
+        key(&["Ctrl", "Enter"]),
+        key(&["Delete"]),
+        key(&["Alt", "F4"]),
+        Update::Ready(Action::Text("rm -rf /".into())),
+        query_click("Send"),
+    ] {
+        let io = Arc::new(Harness::default());
+        let control = io
+            .start_with_config(ControlConfig {
+                enter_without_review: true,
+                ..config()
+            })
+            .await;
+        review(&control, update).await;
+        assert!(io.applied.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn review_plain_enter_survives_repaints_only_in_the_same_known_window() {
     use ReviewRejection::{FocusChanged, TargetChanged};
     let key = |keys: &[&str]| Action::Key {

@@ -493,6 +493,8 @@ pub struct ControlConfig {
     pub screenshots: crate::config::ScreenshotSettings,
     pub interrupt_on_external_input: bool,
     pub unknown_text_focus: UnknownTextFocus,
+    /// The owner turned confirmations off: plain Enter needs no review.
+    pub enter_without_review: bool,
     pub conversational_pointing: bool,
     pub memory: crate::config::MemoryConfig,
     pub execution_mode: ExecutionMode,
@@ -543,6 +545,7 @@ impl From<&crate::config::ControlSettings> for ControlConfig {
                 settings.max_continuous_steps],
             interrupt_on_external_input: settings.interrupt_on_external_input,
             unknown_text_focus: settings.unknown_text_focus,
+            enter_without_review: settings.shell_confirm.as_deref() == Some("never"),
             conversational_pointing: settings.conversational_pointing,
             execution_mode: settings.execution_mode,
             pacing: settings.pacing,

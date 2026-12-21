@@ -48,3 +48,9 @@ Read C:\Users\aaron\DeskPilotAI-App\CLAUDE-HANDOFF.md before continuing. App now
 - Note: the engine reads shell_confirm but never uses it, so "never" does not switch off the card for Enter. Whether to switch that off is the owner's decision.
 - BuildPreview.ps1 -Folder <name> builds beside an open preview. bin\previous-1708 holds the files from before this fix.
 - Tests: engine 1314 passed, 0 failed, 8 ignored; window tests passed in both themes. The real website run still needs the owner.
+
+## Confirm card for plain Enter turned off (owner said "Turn it off", 2026-12-21)
+- shell_confirm = "never" now also lets plain Enter (Enter, Return, keypad Enter, no other keys) run without a card. Any other value, or no value, still asks. Step-by-step confirm mode still asks for everything.
+- Still ask: Ctrl+Enter, Delete, Alt+F4, typed shell commands, Send/Buy style buttons. New test: confirmations_off_skips_the_card_only_for_plain_enter.
+- Effect to remember: Enter can send a message or submit a form, and that now happens without asking.
+- Tests: engine 1315 passed, 0 failed, 8 ignored; window tests passed in both themes. bin\previous-1717 holds the files from before this change.
