@@ -54,3 +54,7 @@ Read C:\Users\aaron\DeskPilotAI-App\CLAUDE-HANDOFF.md before continuing. App now
 - Still ask: Ctrl+Enter, Delete, Alt+F4, typed shell commands, Send/Buy style buttons. New test: confirmations_off_skips_the_card_only_for_plain_enter.
 - Effect to remember: Enter can send a message or submit a form, and that now happens without asking.
 - Tests: engine 1315 passed, 0 failed, 8 ignored; window tests passed in both themes. bin\previous-1717 holds the files from before this change.
+
+## Numbered test builds (owner's rule, 2026-12-21)
+- Every build the owner tests gets its own number: raise the fourth number in DeskPilotAI-App\VERSION.txt and add a line to BUILDS.md. BuildPreview.ps1 refuses a number that already exists and keeps each build in bin\builds\<number>.
+- The number shows beside the name at the top of the window, in the first console line and in the exe's file properties. First numbered build: 0.7.0.4. Window tests passed in both themes; the engine code did not change.
