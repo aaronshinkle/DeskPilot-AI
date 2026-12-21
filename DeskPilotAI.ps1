@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    DeskPilot AI v0.6.6 Desktop Control Center (WPF / Windows PowerShell 5.1+)
+    DeskPilot AI v0.6.7 Desktop Control Center (WPF / Windows PowerShell 5.1+)
 
 .DESCRIPTION
     Single-file, zero-dependency, dark-mode WPF desktop wrapper for DeskPilot AI engine v0.6.2.
@@ -75,7 +75,7 @@ try { Add-Type -AssemblyName Microsoft.VisualBasic } catch { Write-Verbose 'Micr
 # ============================================================================
 # Configuration Constants
 # ============================================================================
-$script:AppVersion      = '0.6.6'
+$script:AppVersion      = '0.6.7'
 $script:AppTitle        = 'DeskPilot AI ' + [char]0x2014 + ' Control Center'
 
 # Quick rename: prefer bin\deskpilot.exe (upgraded engine v0.4.1-win-upgraded);
@@ -3377,7 +3377,7 @@ $script:MainWindowXaml = @'
                         <TextBlock Text="DeskPilot AI" FontSize="22" FontWeight="Bold" Foreground="#FAFAFA"/>
                         <Border Background="#162A3E" BorderBrush="#8B7CFF" BorderThickness="1" CornerRadius="6"
                                 Padding="7,2" Margin="10,2,0,0" VerticalAlignment="Center">
-                            <TextBlock Text="v0.6.6" FontSize="11" FontWeight="Bold" Foreground="#8B7CFF"/>
+                            <TextBlock Text="v0.6.7" FontSize="11" FontWeight="Bold" Foreground="#8B7CFF"/>
                         </Border>
                     </StackPanel>
                     <TextBlock Text="Desktop Agent Control Center" FontSize="12" Foreground="#A1A1AA" Margin="0,1,0,0"/>
@@ -6404,6 +6404,7 @@ function ConvertTo-SpokenText {
 
 function Get-SpokenReplyText {
     param($Run, [string]$Result)
+    if ($Run['ModeSwitched'] -eq $true) { return '' }
     if ($Result -eq 'Stopped' -or $Run.UserEnded -eq $true) {
         # A typed run you stopped yourself needs no announcement.
         if ($Run.IsVoice -eq $true) { return 'Stopped.' }
@@ -7628,7 +7629,7 @@ function Format-RunDuration {
 function Start-RunProgress {
     # Shows the prompt being worked on, a live progress line and the elapsed time under the prompt box.
     param([string]$Prompt)
-    $script:CurrentRun = @{ Answer = (New-Object 'System.Collections.Generic.List[string]'); AnswerAt = [datetime]::MinValue; LastError = ''; WasPaused = $false; Replay = ''; UserEnded = $false; IsVoice = $false; Model = ''; PriceSlug = ''; Prompt = $Prompt; Started = Get-Date; Updates = 0; Last = 'Working on it... (details appear as the engine reports them)' }
+    $script:CurrentRun = @{ Answer = (New-Object 'System.Collections.Generic.List[string]'); AnswerAt = [datetime]::MinValue; LastError = ''; WasPaused = $false; Replay = ''; UserEnded = $false; ModeSwitched = $false; EngineState = ''; IsVoice = $false; Model = ''; PriceSlug = ''; Prompt = $Prompt; Started = Get-Date; Updates = 0; Last = 'Working on it... (details appear as the engine reports them)' }
     $lblRunHeading.Text = 'NOW RUNNING'
     $lblRunHeading.Foreground = New-FrozenBrush '#8B7CFF'
     $lblRunPrompt.Text = $Prompt
@@ -7711,6 +7712,7 @@ function Write-RunEndReason {
         default {
             $stream = 'DANGER'
             $why = 'The engine closed before the model said it was finished.'
+            if ($Run['ModeSwitched'] -eq $true) { $stream = 'OK'; $why = 'You switched to Text Only, so the voice session closed.'; break }
             if ($Run['WasPaused'] -eq $true) { $why += ' It was paused, waiting for Resume.' }
             if ($err) { $why += ' Last error: ' + $err }
             elseif ($last) { $why += ' Last message: "' + $last + '"' }
@@ -7849,6 +7851,32 @@ function Write-RunSummary {
     }
 }
 
+function Update-RunForMode {
+    # Text Only turns the microphone off at once and closes an open voice session. A task that is
+    # still working may finish first. Choosing Voice Mode again before that cancels the close.
+    param([bool]$Voice)
+    $proc = $script:ActiveTaskProcess
+    $run = $script:CurrentRun
+    if ($null -eq $proc -or -not $proc.IsRunning -or $null -eq $run -or $run.IsVoice -ne $true) { return }
+    if ($null -ne $script:SpeechHost) { $script:SpeechHost.Muted = (-not $Voice) }
+    if ($Voice) {
+        if ($run.ModeSwitched) { Write-ConsoleLine -Tag 'VOICE' -Stream 'OK' -Message 'Listening again.' }
+        $run.ModeSwitched = $false
+        return
+    }
+    $run.ModeSwitched = $true
+    if (@('Running', 'Reviewing', 'Editing') -contains $run.EngineState) {
+        Write-ConsoleLine -Tag 'VOICE' -Stream 'OK' -Message 'Text Only: the microphone is off. The current task finishes, then the voice session closes.'
+    }
+    else { Close-VoiceSession }
+}
+
+function Close-VoiceSession {
+    $proc = $script:ActiveTaskProcess
+    if ($null -eq $proc -or -not $proc.IsRunning) { return }
+    Write-ConsoleLine -Tag 'VOICE' -Stream 'OK' -Message 'Text Only: the microphone is off and the voice session is closing.' -NoScroll
+    if (-not $proc.SendLine('quit')) { try { $proc.StopGracefully(3000) } catch { Write-Verbose 'Stop failed.' } }
+}
 function Update-ResumeFromTaskLine {
     # Respond to engine pause events without inferring physical input.
     param([string]$Text)
@@ -7856,6 +7884,10 @@ function Update-ResumeFromTaskLine {
     $proc = $script:ActiveTaskProcess
     if ($null -eq $proc -or -not $proc.IsRunning) { return }
     $t = $Text.Trim()
+    if ($null -ne $script:CurrentRun -and $t -cmatch '^(Listening|Ready|Running|Editing|Reviewing|Paused)\b' -and ($t -ceq $Matches[1] -or $Matches[1] -ceq 'Paused')) {
+        $script:CurrentRun.EngineState = $Matches[1]
+        if ($script:CurrentRun.ModeSwitched -and @('Listening', 'Ready') -contains $Matches[1]) { Close-VoiceSession; return }
+    }
     $eventCode = Get-SessionEvent $t $script:TurnRunning $script:TaskCompleteSeen $script:ResumeContinuePending
     if ($eventCode -eq 6) {
         $script:TaskCompleteSeen = $true
@@ -9027,10 +9059,8 @@ function Invoke-ProcessExitEvent {
             elseif ($ExitEvent.ExitCode -ne 0) { $result = 'Failed' }
             $script:LastTaskExitCode = $ExitEvent.ExitCode
             $script:TurnFinished = $false
-            if ($script:VoiceMuted -eq $true) {
-                $script:VoiceMuted = $false
-                if ($null -ne $script:SpeechHost) { try { $script:SpeechHost.Muted = $false } catch { Write-Verbose 'mute reset' } }
-            }
+            $script:VoiceMuted = $false
+            if ($null -ne $script:SpeechHost) { try { $script:SpeechHost.Muted = $false } catch { Write-Verbose 'mute reset' } }
             Write-RunSummary -Result $result
         }
         if (-not $ExitEvent.WasKilled -and $null -eq $script:ActiveTaskProcess) {
@@ -9528,7 +9558,7 @@ $chkShowHud.IsChecked    = ($script:GuiPrefs.ShowHud -eq $true)
 $chkShowHud.Add_Click({ Invoke-Safely 'Pill' { Set-PillVisible -Visible ($chkShowHud.IsChecked -eq $true) } })
 # Save Text/Voice as soon as it changes, and refresh the pill straight away.
 foreach ($rb in @($rdoTextOnly, $rdoVoiceMode)) {
-    $rb.Add_Checked({ Invoke-Safely 'Run mode' { if ($rdoVoiceMode.IsChecked -eq $true) { $script:GuiPrefs.RunMode = 'voice' } else { $script:GuiPrefs.RunMode = 'text' }; try { [void](Save-GuiState) } catch { Write-Verbose 'save' }; Update-Pill } })
+    $rb.Add_Checked({ Invoke-Safely 'Run mode' { if ($rdoVoiceMode.IsChecked -eq $true) { $script:GuiPrefs.RunMode = 'voice' } else { $script:GuiPrefs.RunMode = 'text' }; try { [void](Save-GuiState) } catch { Write-Verbose 'save' }; Update-RunForMode -Voice ($rdoVoiceMode.IsChecked -eq $true); Update-Pill } })
 }
 $window.Add_ContentRendered({
         Invoke-Safely 'Pill' {

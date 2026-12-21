@@ -71,9 +71,15 @@ The engine and Whisper binaries are not stored in git. They ship inside the rele
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the PowerShell, C# and Rust checks. Building a full installer also needs the engine and Whisper binaries from a release zip, because the custom engine source is not in this repository yet.
 
-## What's new in v0.6.6
+## What's new in v0.6.7
 
-GUI v0.6.6 | Bundled engine deskpilot.exe 0.6.2 | Native Rust core 0.5.0
+GUI v0.6.7 | Bundled engine deskpilot.exe 0.6.2 | Native Rust core 0.5.0
+
+- **Text Only stops listening right away.** Before, an open voice session kept listening after you switched. Now the microphone goes off and the session closes. If a task is still working, it finishes first.
+
+### Also new since v0.6.2
+
+**v0.6.6**
 
 - **Voice Mode finishes what you ask.** Before, any sound cancelled the running task. Now background noise and chatter are ignored while it works. Say "stop" to end it, "cancel" to pause it, or start with a clear instruction such as "open", "click" or "type" to change it.
 - **The microphone icon always means "listen now".** One click starts listening, also from Text Only. The icon that muted DeskPilot before a run is gone, and a run never starts muted.
@@ -81,8 +87,6 @@ GUI v0.6.6 | Bundled engine deskpilot.exe 0.6.2 | Native Rust core 0.5.0
 - **See what it heard.** The console shows each phrase as Heard: "...", and says when it ignored background noise.
 - **Run Task in Voice Mode listens** instead of repeating the last task still in the task box. New text in the box still runs.
 - **No more overlapping pills when a voice run starts.**
-
-### Also new since v0.6.2
 
 **v0.6.5**
 

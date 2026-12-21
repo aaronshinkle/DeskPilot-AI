@@ -1,9 +1,13 @@
-# DeskPilot AI v0.6.6 release notes
+# DeskPilot AI v0.6.7 release notes
 
 21 December 2026.
-GUI v0.6.6 | Bundled engine deskpilot.exe 0.6.2 | Native Rust core deskpilot_core.dll v0.5.0 (unchanged).
+GUI v0.6.7 | Bundled engine deskpilot.exe 0.6.2 | Native Rust core deskpilot_core.dll v0.5.0 (unchanged).
 
-This release includes everything added since v0.6.2: v0.6.3, v0.6.4, v0.6.5 and v0.6.6.
+This release includes everything added since v0.6.2: v0.6.3, v0.6.4, v0.6.5, v0.6.6 and v0.6.7.
+
+### v0.6.7
+
+- **Text Only stops listening right away.** Before, an open voice session kept listening after you switched. Now the microphone goes off and the session closes. If a task is still working, it finishes first.
 
 ### v0.6.6
 
