@@ -209,7 +209,7 @@ async fn session(
     #[cfg(not(feature = "fixture"))]
     let desk: Arc<dyn DesktopBackend> =
         desktop::platform_desktop().map_err(|_| "desktop unavailable")?;
-    let view: Arc<dyn Overlay> = if cfg!(feature = "fixture") {
+    let view: Arc<dyn Overlay> = if cfg!(feature = "fixture") && !cfg!(feature = "fixture-hud") {
         Arc::new(overlay::NoopOverlay::new())
     } else {
         overlay::platform_overlay_with_options(hud).map_err(|_| "overlay unavailable")?
@@ -311,7 +311,7 @@ async fn session(
         if typed && app.control.continuous_mode!=Some(false) && count<3 && answer.trim_end().lines().last()==Some("CONTINUE_TASK") && !answer.contains("NEEDS_INPUT") && !answer.contains("TASK_COMPLETE"){
         count+=1;answer.clear();ctl.command("Continue the same unfinished task from the current screen. Stop if complete or blocked.".into()).await.map_err(|_|"continuation")?;
         }else{
-        let result=if answer.contains("NEEDS_INPUT"){"needs_input"}else{"completed"};
+        let result=if outcome=="failed"{"failed"}else if answer.contains("NEEDS_INPUT"){"needs_input"}else{"completed"};
         r.emit(json!({"event":"turn","result":result}));
         if !r.voice{outcome=result;break}
         running=false;answer.clear();typed=false;
@@ -325,7 +325,12 @@ async fn session(
         },
         Some((op,s))=inbox.recv()=>{
         let result=match op{
-        1=>{answer.clear();count=0;typed=true;ctl.command(s).await},
+        1=>{
+            if ctl.status().await.is_ok_and(|state|state.state==SessionState::Editing) && ctl.resume().await.is_err(){
+                r.emit(json!({"event":"rejected","op":op}));continue
+            }
+            answer.clear();count=0;typed=true;ctl.command(s).await
+        },
         2=>ctl.pause().await,3=>ctl.resume().await,
         4|5 if r.voice=>ctl.set_muted(op==4).await,
         6=>ctl.begin_edit().await,

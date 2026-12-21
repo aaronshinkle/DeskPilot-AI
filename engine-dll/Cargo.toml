@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [features]
 fixture = []
+fixture-hud = ["fixture"]
 
 [dependencies]
 deskdive = { path = ".." }

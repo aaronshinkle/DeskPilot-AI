@@ -285,6 +285,24 @@ mod native {
         flags: MOUSE_EVENT_FLAGS,
         time: u32,
     ) -> Result<(), DesktopError> {
+        // Let the embedded host briefly pass our click through its layered pill.
+        // Never change an approval card or send messages to another process.
+        if flags & MOUSEEVENTF_MOVE == 0 {
+            unsafe {
+                use windows_sys::Win32::UI::WindowsAndMessaging::*;
+                let mut pt = POINT { x: 0, y: 0 };
+                if GetCursorPos(&mut pt) != 0 {
+                    let hwnd = WindowFromPoint(pt);
+                    let mut pid = 0;
+                    GetWindowThreadProcessId(hwnd, &mut pid);
+                    if pid == std::process::id()
+                        && !GetPropW(hwnd, windows_sys::w!("DeskPilot.ExternalPill")).is_null()
+                    {
+                        SendMessageTimeoutW(hwnd, WM_APP + 173, MARKER, 0, SMTO_ABORTIFHUNG, 60, std::ptr::null_mut());
+                    }
+                }
+            }
+        }
         send(&[INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
