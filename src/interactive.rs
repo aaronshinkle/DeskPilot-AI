@@ -41,10 +41,24 @@ fn show(state: SessionState, cause: Option<deskdive::control::PauseCause>, local
     eprintln!("{}", I18nCatalog::new(locale).text(key));
 }
 
+fn should_continue(answer: &str) -> bool {
+    let upper = answer.to_ascii_uppercase();
+    !upper.contains("NEEDS_INPUT") && !upper.contains("TASK_COMPLETE")
+        && answer.trim_end().lines().last() == Some("CONTINUE_TASK")
+}
+#[test]
+fn explicit_progress_only() {
+    assert!(should_continue("In progress\nCONTINUE_TASK\n"));
+    for s in ["", "Finished", "NEEDS_INPUT\nCONTINUE_TASK", "TASK_COMPLETE\nCONTINUE_TASK"] {
+        assert!(!should_continue(s));
+    }
+}
+
 pub async fn run(
     control: &ControlHandle,
     prompt: Option<String>,
     locale: Locale,
+    continuous: bool,
 ) -> Result<(), Error> {
     let mut events = control.events().await?;
     let interactive = io::stdin().is_terminal();
@@ -52,6 +66,9 @@ pub async fn run(
     let initial = control.status().await?;
     let mut eof = false;
     let mut writing = false;
+    let mut answer = String::new();
+    let mut followups = 0;
+    let mut typed_task = prompt.is_some() && continuous;
     let mut failed = false;
     let mut pending = false;
     eprintln!("Type a command, /resume or quit. {HINT_DOUBLE_ESC}.");
@@ -60,6 +77,9 @@ pub async fn run(
         return Ok(());
     }
     if let Some(text) = prompt {
+        let text = if typed_task {
+            format!("{text}\nFor this task keep using tools until done. End a finished answer with TASK_COMPLETE. If blocked or you need the user, say NEEDS_INPUT and explain why. Only for an unfinished progress update needing another turn, end with a separate line CONTINUE_TASK.")
+        } else { text };
         control.command(text).await?;
         pending = matches!(
             control.status().await?.state,
@@ -77,6 +97,18 @@ pub async fn run(
                         println!();
                         writing = false;
                     }
+                    if matches!(state, SessionState::Ready | SessionState::Listening) && typed_task {
+                        if pending && !failed && should_continue(&answer) && followups < 3 {
+                            followups += 1;
+                            answer.clear();
+                            control.command("Continue the same unfinished task from the current screen. Stop if complete or blocked.".to_owned()).await?;
+                            continue;
+                        }
+                        typed_task = false;
+                    }
+                    if matches!(state, SessionState::Paused | SessionState::Terminated) {
+                        typed_task = false;
+                    }
                     if state == SessionState::Paused {
                         let status = control.status().await?;
                         if status.state == state {
@@ -93,6 +125,7 @@ pub async fn run(
                     }
                 }
                 SessionEvent::Text(delta) => {
+                    if typed_task && answer.len() < 65536 { answer.push_str(&delta); }
                     let mut stdout = io::stdout().lock();
                     stdout.write_all(delta.as_bytes())?;
                     stdout.flush()?;

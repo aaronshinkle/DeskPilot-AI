@@ -8,6 +8,7 @@ use tokio::time::Instant;
 use crate::desktop::{NormPoint, Rect};
 
 pub mod companion;
+pub(crate) mod meter;
 mod fake;
 pub mod hud_snapshot;
 mod layout;

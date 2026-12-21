@@ -3215,3 +3215,28 @@ async fn a_long_request_scrolls_without_moving_actions_or_the_uplink_name() {
     let bottom = before.height() as usize;
     assert!(rows(&before, bottom - 50, bottom) == rows(after, bottom - 50, bottom));
 }
+#[test]
+fn deskpilot_voice_orb_controls_native_mute() {
+    if !crate::overlay::meter::voice() { return; }
+    let mut hud = live_on(960,96);
+    let mut actions = hud.shared.actions.stream();
+    for state in [PillState::Listening,PillState::Ready,PillState::Running] {
+        show(&mut hud,state);
+        let orb = hud.layout.as_ref().unwrap().orb;
+        hud.windows.inputs = vec![click(Some(orb))];
+        hud.poll().unwrap();
+        assert_eq!(actions.next().now_or_never(),Some(Some(PanelAction::ToggleMute)));
+    }
+}
+
+#[test]
+fn deskpilot_text_orb_pauses() {
+    if !crate::overlay::meter::unified() || crate::overlay::meter::voice() { return; }
+    let mut hud = live_on(960,96);
+    let mut actions = hud.shared.actions.stream();
+    show(&mut hud,PillState::Running);
+    let orb = hud.layout.as_ref().unwrap().orb;
+    hud.windows.inputs = vec![click(Some(orb))];
+    hud.poll().unwrap();
+    assert_eq!(actions.next().now_or_never(),Some(Some(PanelAction::Pause)));
+}

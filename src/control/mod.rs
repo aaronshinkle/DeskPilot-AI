@@ -487,6 +487,9 @@ pub struct ControlStatus {
 
 #[derive(Clone, Debug)]
 pub struct ControlConfig {
+    pub hotkey_only: bool,
+    pub pause_on_repeat: bool,
+    pub limits: [usize; 4],
     pub screenshots: crate::config::ScreenshotSettings,
     pub interrupt_on_external_input: bool,
     pub unknown_text_focus: UnknownTextFocus,
@@ -534,6 +537,10 @@ impl From<&crate::config::ControlSettings> for ControlConfig {
         Self {
             screenshots: Default::default(),
             memory: Default::default(),
+            hotkey_only: settings.takeover_on_input.as_deref() == Some("hotkey_only"),
+            pause_on_repeat: settings.repeat_action_limit.is_some(),
+            limits: [settings.no_progress_limit, settings.repeat_action_limit.unwrap_or(4), settings.verify_failure_limit,
+                settings.max_continuous_steps],
             interrupt_on_external_input: settings.interrupt_on_external_input,
             unknown_text_focus: settings.unknown_text_focus,
             conversational_pointing: settings.conversational_pointing,

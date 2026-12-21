@@ -264,7 +264,7 @@ impl Owner {
             speech: None,
             playback: None,
             runtime,
-            muted: false,
+            muted: crate::overlay::meter::voice() && std::env::var_os("DESKPILOT_START_MUTED").as_deref() == Some(std::ffi::OsStr::new("1")),
             authority: authority::Authority::new(),
             voice_grant: None,
             memory_reload_task: None,
@@ -951,9 +951,18 @@ impl Owner {
                 Ok(AdmissionDecision::Block(reason)) => {
                     self.finish_step(reply, None, Ok(ResultMsg::Failed(reason)));
                 }
-                Ok(AdmissionDecision::RepeatBlocked) => self.finish_step(reply, None, Ok(self.nack(
-                    "Repeated identical desktop action blocked. Inspect the screen or try a different approach.",
-                ))),
+                Ok(AdmissionDecision::RepeatBlocked) if !self.config.pause_on_repeat => {
+                    self.finish_step(reply, None, Ok(self.nack(
+                        "Repeated identical desktop action blocked. Inspect the screen or try a different approach.",
+                    )));
+                }
+                Ok(AdmissionDecision::RepeatBlocked) => {
+                    self.status.pause_cause = Some(PauseCause::NoProgress);
+                    self.repeats.reset();
+                    let reason = format!("Paused after {} repeated desktop actions.", self.config.limits[1]);
+                    self.finish_step(reply, None, Ok(self.nack(&reason)));
+                    self.pause_with_error(reason).await;
+                }
                 Err(error) => self.finish_step(reply, None, Err(error)),
             },
             Completion::Proposed(reply, result) => {
@@ -1001,14 +1010,18 @@ impl Owner {
                     self.finish_step(reply, approval, Ok(failure));
                     return;
                 }
-                let halt = if progress.is_some_and(|progress| self.progress.record(progress)) {
+                let [no_progress, _, verify, _] = self.config.limits;
+                let halt = if progress.is_some_and(|progress| {
+                    self.progress.record(progress);
+                    self.progress.reached(no_progress)
+                }) {
                     self.status.pause_cause = Some(PauseCause::NoProgress);
-                    Some(gate::INEFFECTIVE_REASON)
-                } else if self.verify_budget.exhausted(&result) {
+                    Some(format!("Paused after {no_progress} actions without screen or focus progress"))
+                } else if self.verify_budget.exhausted(&result, verify) {
                     self.status.pause_cause = Some(PauseCause::NoProgress);
-                    Some("Paused after three unsuccessful verifications")
+                    Some(format!("Paused after {verify} unsuccessful verifications"))
                 } else if matches!(result, Err(ControlError::Desktop(DesktopError::Cancelled))) {
-                    Some("Desktop action cancelled")
+                    Some("Desktop action cancelled".to_owned())
                 } else {
                     None
                 };
@@ -1412,7 +1425,7 @@ impl Owner {
             review_id: self.status.next_seq - 1,
             repeated: reply.tool.is_some()
                 && effect(&update) == Effect::DesktopInput
-                && self.repeats.blocks(&update),
+                && self.repeats.blocks_at(&update, self.config.limits[1]),
             visual_context: self.last.is_none()
                 || self.dialogue.is_some()
                 || self.client_observation.is_some(),
@@ -1504,7 +1517,7 @@ impl Owner {
         work.post_action = reply.options.post_action;
         work.entry = entry;
         let managed = work.post_action == PostAction::ClientManaged;
-        let defer = self.progress.can_defer()
+        let defer = self.config.limits[0] >= 3 && self.progress.can_defer()
             && !reply.options.return_observation
             && (managed
                 || (approval.is_some()

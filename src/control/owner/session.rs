@@ -12,6 +12,11 @@ pub(super) struct Turn {
 }
 
 impl Owner {
+    pub(super) fn step_limit(&self) -> Option<String> {
+        let total = self.config.limits[3];
+        (total > 0 && self.turn.as_ref()?.steps.len() >= total)
+            .then(|| format!("Paused after {total} continuous steps."))
+    }
     pub(super) fn proposal_origin(&self) -> ProposalOrigin {
         ProposalOrigin {
             session_id: self.status.session_id.clone(),
@@ -168,6 +173,10 @@ impl Owner {
 
     pub(super) async fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
+        if crate::overlay::meter::voice() {
+            crate::overlay::meter::clear();
+            eprintln!("DESKPILOT_MIC {}", if muted { "muted" } else { "listening" });
+        }
         if muted {
             self.partial(String::new());
             self.speech = None;

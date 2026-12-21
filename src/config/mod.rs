@@ -332,6 +332,17 @@ impl Default for RoleRoutes {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ControlSettings {
+    // DeskPilot's GUI owns global hotkey registration. This backend has no
+    // shell tool or UIA click path. Keep their preferences round-trippable.
+    pub emergency_hotkey: Option<String>,
+    pub shell_confirm: Option<String>,
+    pub uia_enabled: Option<bool>,
+    pub takeover_on_input: Option<String>,
+    pub no_progress_limit: usize,
+    pub repeat_action_limit: Option<usize>,
+    pub verify_failure_limit: usize,
+    pub max_continuous_steps: usize,
+    pub continuous_mode: Option<bool>,
     pub interrupt_on_external_input: bool,
     pub unknown_text_focus: UnknownTextFocus,
     pub conversational_pointing: bool,
@@ -358,6 +369,15 @@ pub struct ControlSettings {
 impl Default for ControlSettings {
     fn default() -> Self {
         Self {
+            emergency_hotkey: None,
+            shell_confirm: None,
+            uia_enabled: None,
+            takeover_on_input: None,
+            no_progress_limit: 3,
+            repeat_action_limit: None,
+            verify_failure_limit: 3,
+            max_continuous_steps: 0,
+            continuous_mode: None,
             interrupt_on_external_input: false,
             unknown_text_focus: UnknownTextFocus::Block,
             conversational_pointing: false,

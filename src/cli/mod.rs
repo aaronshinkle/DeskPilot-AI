@@ -24,12 +24,12 @@ fn parse_enum<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, String> {
 }
 macro_rules! examples {
     ($($command:literal),+ $(,)?) => {
-        concat!("EXAMPLES", $("\n  deskdive ", $command,)+ "\n\nDocumentation  ", env!("CARGO_PKG_HOMEPAGE"))
+        concat!("EXAMPLES", $("\n  deskpilot ", $command,)+ "\n\nDocumentation  ", env!("CARGO_PKG_HOMEPAGE"))
     };
 }
 
 #[derive(Parser)]
-#[command(name="deskdive", version, color=clap::ColorChoice::Never, about = "Control your desktop with text or voice.",
+#[command(name="deskpilot", version="0.6.0", color=clap::ColorChoice::Never, about = "Control your desktop with text or voice.",
     after_help = examples!("doctor", "run --text-only", "mcp --print-config"))]
 pub struct Cli {
     #[arg(long, global = true)]
@@ -144,6 +144,12 @@ pub enum Command {
         /// Disable microphone input and audio playback.
         #[arg(long)]
         text_only: bool,
+        /// Continue a multi-step task across explicit progress replies.
+        #[arg(long, conflicts_with = "no_continuous")]
+        continuous: bool,
+        /// Stop after the first response without tool calls.
+        #[arg(long)]
+        no_continuous: bool,
         /// Trace redacted model events to stderr in a standalone session.
         #[arg(long, conflicts_with = "json")]
         dev: bool,

@@ -1685,6 +1685,21 @@ impl<S: Surfaces> Hud<S> {
         {
             return Ok(());
         }
+        if event.is_none() && source == InputSource::Physical
+            && layout.orb.contains(point.0, point.1)
+            && layout.card.is_none() && layout.permission.is_none()
+            && !self.chrome.compact && layout.stop.is_some()
+            && Chrome::allows_panel(state, &self.context.presentation)
+        {
+            if super::meter::voice() && matches!(state, PillState::Listening | PillState::Ready | PillState::Running) {
+                self.shared.actions.send(PanelAction::ToggleMute);
+                return Ok(());
+            }
+            if super::meter::unified() && matches!(state, PillState::Running) {
+                self.shared.actions.send(PanelAction::Pause);
+                return Ok(());
+            }
+        }
         if let Some(event) = event {
             self.emit(event)?;
         } else if source == InputSource::Physical
@@ -2008,6 +2023,9 @@ impl<S: Surfaces> Hud<S> {
                 && self.context.presentation == HudPresentation::None
                 && self.transient
                 && (self.fading || self.shared.trail.lock().unwrap().has_samples());
+            if super::meter::voice() && !self.chrome.compact && scene.pill == PillState::Listening {
+                until(self.next_frame + Duration::from_millis(48));
+            }
             if self.replay.is_some() || continuous || self.expanding_since.is_some() {
                 until(self.next_frame);
             }
@@ -2030,7 +2048,10 @@ impl<S: Surfaces> Hud<S> {
         let pending = live && self.shared.feedback.lock().unwrap().has_pending();
         let trail = live && self.shared.trail.lock().unwrap().has_samples();
         let expanding = self.expanding_since.is_some() && now >= self.next_frame;
-        let tick = expanding
+        let meter_tick = super::meter::voice() && !self.chrome.compact && state == PillState::Listening
+            && now >= self.next_frame + Duration::from_millis(48);
+        repaint |= meter_tick;
+        let tick = meter_tick || expanding
             || (now >= self.next_frame
                 && (self.replay.is_some()
                     || (live && (self.animation.active() || self.fading || trail))))

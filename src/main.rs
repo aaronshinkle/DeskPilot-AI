@@ -1031,6 +1031,11 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
     }
     let app = cli_app_config(&cli)?;
     let command = cli.command.take().ok_or("Missing command")?;
+    let continuous = match &command {
+        Command::Run { continuous, no_continuous, .. } => !no_continuous &&
+            (*continuous || app.control.continuous_mode.unwrap_or_else(|| std::env::var_os("DESKPILOT_HUD").is_some())),
+        _ => false,
+    };
     let observe_only = matches!(command, Command::Bench { gui: false, .. });
     let attached = if observe_only {
         None
@@ -1083,7 +1088,7 @@ async fn execute(mut cli: Cli) -> Result<(), Error> {
     let work = async {
         match command {
             Command::Run { prompt, .. } => {
-                interactive::run(host.unwrap().control(), prompt, hud_locale).await?;
+                interactive::run(host.unwrap().control(), prompt, hud_locale, continuous).await?;
             }
             Command::Bench { output, .. } => {
                 let session = match (host, &attached) {
@@ -1279,7 +1284,7 @@ fn main() -> ExitCode {
                         serde_json::json!({"ok":false,"error":code.name(),"detail":e.to_string()})
                     );
                 }
-                eprintln!("DeskDive: {e}");
+                eprintln!("DeskPilot AI: {e}");
             }
             code.into()
         }
@@ -1311,6 +1316,8 @@ mod tests {
             headless: false,
         };
         let run = Command::Run {
+            continuous: false,
+            no_continuous: false,
             prompt: None,
             text_only: false,
             dev: false,

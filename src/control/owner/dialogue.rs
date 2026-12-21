@@ -1234,10 +1234,16 @@ impl Owner {
         };
         if matches!(event, BrainEvent::Update { ref update, .. }
             if !matches!(update, Update::Cancelled(_) | Update::Ready(Action::Stop)))
+            && let Some(reason) = self.step_limit()
+        {
+            self.pause_with_error(reason).await;
+            return;
+        }
+        if matches!(event, BrainEvent::Update { ref update, .. }
+            if !matches!(update, Update::Cancelled(_) | Update::Ready(Action::Stop)))
             && self.spending_limit_reached()
         {
-            self.pause_with_error("Session spending limit reached")
-                .await;
+            self.pause_with_error("Session spending limit reached").await;
             return;
         }
         match event {
@@ -1566,6 +1572,7 @@ impl Owner {
         let pcm = audio
             .capture_16k()
             .inspect(move |chunk| {
+                if let Ok(pcm) = chunk { crate::overlay::meter::sample(pcm); }
                 if let Err(error) = chunk {
                     tracing::warn!("Microphone stopped. {error}");
                     let _ = events.send(SessionEvent::Error(error.to_string()));

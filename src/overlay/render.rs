@@ -1075,6 +1075,11 @@ impl Renderer {
                 }
             }
             let key = match state {
+                PillState::Ready if layout.muted && super::meter::voice() => {
+                    segment(&mut p, (x,y-7.*s), (x,y+3.*s), MUTED, 5.);
+                    segment(&mut p,(x-7.*s,y-7.*s),(x+7.*s,y+7.*s),AMBER,2.);
+                    StatusMicMuted
+                }
                 PillState::Listening if layout.muted => {
                     segment(&mut p, (x, y - 6. * s), (x, y + 1. * s), MUTED, 4.);
                     segment(&mut p, (x, y + 4. * s), (x, y + 7. * s), INK, 1.6);
@@ -1093,6 +1098,14 @@ impl Renderer {
                         1.6,
                     );
                     StatusMicMuted
+                }
+                PillState::Listening if super::meter::voice() => {
+                    for (i, level) in super::meter::bars().iter().enumerate() {
+                        let a = x + (i as f32 - 3.) * 3.4 * s;
+                        let h = (1. + *level as f32 * 0.58) * s;
+                        segment(&mut p, (a,y-h),(a,y+h),ACCENT,2.);
+                    }
+                    StatusListening
                 }
                 PillState::Listening => {
                     for dx in [-5., 0., 5.] {
@@ -1170,6 +1183,14 @@ impl Renderer {
                 }
                 PillState::Editing | PillState::Reviewing(_) => StatusEditing,
             };
+            if super::meter::unified() && *state == PillState::Running {
+                if super::meter::voice() {
+                    segment(&mut p,(x,y-5.*s),(x,y+2.*s),COAL,4.);
+                    if layout.muted { segment(&mut p,(x-7.*s,y-7.*s),(x+7.*s,y+7.*s),AMBER,2.); }
+                } else {
+                    for dx in [-2.,2.] {segment(&mut p,(x+dx*s,y-4.*s),(x+dx*s,y+4.*s),COAL,2.);}
+                }
+            }
             if *state == PillState::Listening && !layout.muted && !command.is_empty() {
                 self.text(
                     &mut p,

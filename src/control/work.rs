@@ -41,20 +41,20 @@ pub(super) struct Work {
 // re-plan / re-apply loop, even if the model varies its proposed coordinates.
 #[derive(Default)]
 pub(super) struct VerifyBudget {
-    misses: u8,
+    misses: usize,
 }
 
 impl VerifyBudget {
-    pub fn exhausted(&mut self, result: &Result<ResultMsg, ControlError>) -> bool {
+    pub fn exhausted(&mut self, result: &Result<ResultMsg, ControlError>, limit: usize) -> bool {
         match result {
             Ok(ResultMsg::Verified(Evidence {
                 verdict: Verdict::Confirmed { .. },
                 ..
             })) => self.misses = 0,
-            Ok(ResultMsg::Verified(_) | ResultMsg::AppliedUnverified { .. }) => self.misses += 1,
+            Ok(ResultMsg::Verified(_) | ResultMsg::AppliedUnverified { .. }) => self.misses = self.misses.saturating_add(1),
             _ => return false,
         }
-        self.misses >= 3
+        limit != 0 && self.misses >= limit
     }
 }
 

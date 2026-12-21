@@ -16,7 +16,7 @@ pub(super) const INEFFECTIVE_REASON: &str =
 
 #[derive(Default)]
 pub(super) struct ProgressGuard {
-    ineffective: u8,
+    ineffective: usize,
     pending: Option<(bool, Observation)>,
 }
 
@@ -75,6 +75,9 @@ impl ProgressGuard {
         };
         self.ineffective >= 3
     }
+    pub fn reached(&self, limit: usize) -> bool {
+        limit != 0 && self.ineffective >= limit
+    }
 }
 
 pub(super) fn progressed_for(is_move: bool, before: &Observation, after: &Observation) -> bool {
@@ -103,6 +106,7 @@ pub(super) fn progressed(before: &Observation, after: &Observation) -> bool {
         )
 }
 
+#[cfg(test)]
 const REPEAT_ACTION_LIMIT: usize = 4;
 const REPEAT_CLICK_TOLERANCE: f64 = 0.008 + 1e-9;
 
@@ -113,7 +117,11 @@ pub(super) struct RepeatGuard {
 }
 
 impl RepeatGuard {
+    #[cfg(test)]
     pub(super) fn blocks(&mut self, update: &Update) -> bool {
+        self.blocks_at(update, REPEAT_ACTION_LIMIT)
+    }
+    pub(super) fn blocks_at(&mut self, update: &Update, limit: usize) -> bool {
         if self
             .last
             .as_ref()
@@ -124,7 +132,7 @@ impl RepeatGuard {
             self.streak = 1;
         }
         self.last = Some(update.clone());
-        self.streak >= REPEAT_ACTION_LIMIT
+        limit != 0 && self.streak >= limit
     }
 
     pub(super) fn reset(&mut self) {
@@ -837,6 +845,25 @@ mod tests {
             button,
             count,
         })
+    }
+
+    #[test]
+    fn deskpilot_configured_thresholds() {
+        let mut guard = RepeatGuard::default();
+        let mut progress = ProgressGuard::default();
+        let mut verify = super::super::work::VerifyBudget::default();
+        let action = click(0.25,0.25,MouseButton::Left,1);
+        for n in 1..=12 {
+            assert_eq!(guard.blocks_at(&action,8),n>=8);
+            progress.record(ActionProgress::Compared(false));
+            assert_eq!(progress.reached(10),n>=10);
+            assert!(!progress.reached(0));
+            assert!(!verify.exhausted(&Err(ControlError::Blocked(SessionState::Paused)),6));
+        }
+        progress.record(ActionProgress::Compared(true));
+        assert!(!progress.reached(10));
+        guard.reset();
+        assert!(!guard.blocks_at(&action,8));
     }
 
     #[test]

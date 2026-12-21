@@ -7686,3 +7686,24 @@ async fn slow_capture_and_card_presentation_leave_the_full_physical_review_windo
     assert_eq!(control.status().await.unwrap().state, SessionState::Paused);
     assert!(io.applied.lock().unwrap().is_empty());
 }
+#[tokio::test]
+async fn deskpilot_mouse_does_not_abort_and_escape_stops() {
+    let io = Arc::new(Harness::default());
+    let mut cfg = config();
+    cfg.hotkey_only=true;
+    let control=io.start_with_config(cfg).await;
+    let active=control.clone();
+    let pending=tokio::spawn(async move {
+        submit(&active,Update::Ready(Action::Text("slow".into()))).await
+    });
+    until_logged(&io,"holding").await;
+    io.physical(InputKind::Motion {dx:300.,dy:250.});
+    io.physical(InputKind::Button {button:MouseButton::Left,pressed:true,on_overlay:false});
+    io.physical(InputKind::Button {button:MouseButton::Left,pressed:false,on_overlay:false});
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!pending.is_finished());
+    assert_ne!(control.status().await.unwrap().state,SessionState::Paused);
+    io.physical(key("Escape"));
+    until_state(&control,SessionState::Terminated).await;
+    assert!(pending.await.unwrap().is_err());
+}

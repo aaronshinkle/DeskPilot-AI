@@ -146,6 +146,10 @@ impl Owner {
                 && self.takeover_until.is_some_and(|until| event.at <= until));
         let takeover = match event.kind {
             _ if event.is_interrupting_escape(self.config.interrupt_on_external_input) => {
+                if physical && self.config.hotkey_only && self.status.state != Editing {
+                    let _ = self.interrupt(Terminated).await;
+                    return;
+                }
                 if self
                     .last_escape
                     .as_ref()
@@ -162,7 +166,7 @@ impl Owner {
                 }
                 return;
             }
-            InputKind::Key { key, pressed } if physical && self.status.state == Reviewing => {
+            InputKind::Key { ref key, pressed } if physical && self.status.state == Reviewing => {
                 match key.to_ascii_lowercase().as_str() {
                     "ctrl" | "control" | "control_l" | "control_r" => {
                         self.review_ctrl = pressed && self.job.is_none();
@@ -183,7 +187,7 @@ impl Owner {
                     _ => pressed,
                 }
             }
-            InputKind::Key { pressed, .. } => pressed,
+            InputKind::Key { pressed, .. } => pressed && !(physical && self.config.hotkey_only),
             // The user must be able to move the pointer to a trusted decision.
             InputKind::Motion { dx, dy } => {
                 running
@@ -207,6 +211,10 @@ impl Owner {
                 delta != 0 && !owned
             }
         };
+        if self.config.hotkey_only && physical && matches!(event.kind,
+            InputKind::Motion { .. } | InputKind::Button { .. } | InputKind::Scroll { .. }) {
+            return;
+        }
         if takeover && (running || self.status.state == Reviewing) {
             let _ = self.pause_for(cause).await;
         }
