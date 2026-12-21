@@ -1623,6 +1623,8 @@ impl Owner {
         let mut ctx = self.context(token.clone());
         ctx.command_origin = Some(CommandOrigin::CommittedSpeech);
         let origin = self.proposal_origin();
+        // While a task runs, only a clear instruction may replace it.
+        let working = self.status.state == Running && crate::overlay::meter::voice();
         let mic = self.speech.as_mut().unwrap();
         let deadline = ctx.deadline;
         let decision = self.models.decider.addressability_with_context(
@@ -1633,12 +1635,11 @@ impl Owner {
         let cancel = token.drop_guard();
         mic.check = Some(Box::pin(async move {
             let _cancel = cancel;
-            let accepted = matches!(
-                tokio::time::timeout_at(deadline, decision).await,
-                Ok(Ok(
-                    AddressabilityVerdict::Command | AddressabilityVerdict::Uncertain
-                ))
-            );
+            let accepted = match tokio::time::timeout_at(deadline, decision).await {
+                Ok(Ok(AddressabilityVerdict::Command)) => true,
+                Ok(Ok(AddressabilityVerdict::Uncertain)) => !working,
+                _ => false,
+            };
             VoiceInput::Decided {
                 origin,
                 text: command_text,
@@ -1733,7 +1734,9 @@ impl Owner {
             Some(Ok(SpeechEvent::Partial(text))) => {
                 let generation = self.status.generation_id;
                 let mic = self.speech.as_mut().unwrap();
-                if *mic.started_in.get_or_insert(generation) != generation {
+                if *mic.started_in.get_or_insert(generation) != generation
+                    && !crate::overlay::meter::voice()
+                {
                     return;
                 }
                 let command = addressed(&self.config, &text)
@@ -1749,6 +1752,8 @@ impl Owner {
                     .started_in
                     .take()
                     .is_some_and(|generation| generation != self.status.generation_id)
+                    // The task may simply have finished while the user was speaking.
+                    && !crate::overlay::meter::voice()
                 {
                     mic.check = None;
                     return;
@@ -1833,7 +1838,12 @@ impl Owner {
             Some(Ok(SpeechEvent::SpeechStarted)) => {
                 self.partial(String::new());
                 self.speech.as_mut().unwrap().check = None;
-                if self.status.state == Running && !self.config.wake_enabled {
+                // DeskPilot voice runs: a sound is not a command. Only recognized
+                // words may stop or change the task that is running.
+                if self.status.state == Running
+                    && !self.config.wake_enabled
+                    && !crate::overlay::meter::voice()
+                {
                     self.interrupt_speech().await;
                 }
                 if let Some(mic) = &mut self.speech {

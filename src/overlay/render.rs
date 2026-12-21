@@ -192,6 +192,38 @@ fn outline(canvas: &mut Pixmap, path: &Path) {
     stroke(canvas, path, INK, 1.5);
 }
 
+/// The one microphone symbol of the pill. Muted adds a circle with a slash.
+fn mic_icon(pixels: &mut Pixmap, (x, y): (f32, f32), s: f32, color: Color, muted: bool) {
+    let mut line = |a: (f32, f32), b: (f32, f32), color, width: f32| {
+        if let Some(path) = line_path((x + a.0 * s, y + a.1 * s), (x + b.0 * s, y + b.1 * s)) {
+            stroke(pixels, &path, color, width * s);
+        }
+    };
+    line((0., -4.5), (0., -0.5), color, 4.6);
+    line((0., 4.4), (0., 6.6), color, 1.5);
+    line((-2.5, 6.8), (2.5, 6.8), color, 1.5);
+    let mut cradle = PathBuilder::new();
+    cradle.move_to(x - 4.6 * s, y - 0.8 * s);
+    cradle.cubic_to(
+        x - 4.6 * s,
+        y + 5.9 * s,
+        x + 4.6 * s,
+        y + 5.9 * s,
+        x + 4.6 * s,
+        y - 0.8 * s,
+    );
+    if let Some(path) = cradle.finish() {
+        stroke(pixels, &path, color, 1.5 * s);
+    }
+    if muted {
+        if let Some(path) = PathBuilder::from_circle(x, y, 9.5 * s) {
+            stroke(pixels, &path, AMBER, 1.8 * s);
+        }
+        if let Some(path) = line_path((x - 6.7 * s, y - 6.7 * s), (x + 6.7 * s, y + 6.7 * s)) {
+            stroke(pixels, &path, AMBER, 1.8 * s);
+        }
+    }
+}
 pub(super) fn fill(pixels: &mut Pixmap, path: &Path, color: Color) {
     pixels.fill_path(
         path,
@@ -1076,34 +1108,22 @@ impl Renderer {
             }
             let key = match state {
                 PillState::Ready if layout.muted && super::meter::voice() => {
-                    segment(&mut p, (x,y-7.*s), (x,y+3.*s), MUTED, 5.);
-                    segment(&mut p,(x-7.*s,y-7.*s),(x+7.*s,y+7.*s),AMBER,2.);
+                    mic_icon(&mut p, (x, y), s, MUTED, true);
                     StatusMicMuted
                 }
                 PillState::Listening if layout.muted => {
-                    segment(&mut p, (x, y - 6. * s), (x, y + 1. * s), MUTED, 4.);
-                    segment(&mut p, (x, y + 4. * s), (x, y + 7. * s), INK, 1.6);
-                    segment(
-                        &mut p,
-                        (x - 6. * s, y - 6. * s),
-                        (x + 6. * s, y + 6. * s),
-                        COAL,
-                        4.,
-                    );
-                    segment(
-                        &mut p,
-                        (x - 6. * s, y - 6. * s),
-                        (x + 6. * s, y + 6. * s),
-                        INK,
-                        1.6,
-                    );
+                    mic_icon(&mut p, (x, y), s, MUTED, true);
                     StatusMicMuted
                 }
                 PillState::Listening if super::meter::voice() => {
-                    for (i, level) in super::meter::bars().iter().enumerate() {
-                        let a = x + (i as f32 - 3.) * 3.4 * s;
-                        let h = (1. + *level as f32 * 0.58) * s;
-                        segment(&mut p, (a,y-h),(a,y+h),ACCENT,2.);
+                    mic_icon(&mut p, (x, y), s, INK, false);
+                    let bars = super::meter::bars();
+                    for (dx, level) in [(8., bars[6]), (11.4, bars[5])] {
+                        let h = (0.5 + level as f32 * 0.55) * s;
+                        for side in [-1., 1.] {
+                            let a = x + side * dx * s;
+                            segment(&mut p, (a, y - h), (a, y + h), ACCENT, 2.);
+                        }
                     }
                     StatusListening
                 }
@@ -1185,8 +1205,7 @@ impl Renderer {
             };
             if super::meter::unified() && *state == PillState::Running {
                 if super::meter::voice() {
-                    segment(&mut p,(x,y-5.*s),(x,y+2.*s),COAL,4.);
-                    if layout.muted { segment(&mut p,(x-7.*s,y-7.*s),(x+7.*s,y+7.*s),AMBER,2.); }
+                    mic_icon(&mut p, (x, y), s * 0.8, COAL, layout.muted);
                 } else {
                     for dx in [-2.,2.] {segment(&mut p,(x+dx*s,y-4.*s),(x+dx*s,y+4.*s),COAL,2.);}
                 }
@@ -1569,6 +1588,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_muted_mic_has_a_circle_with_a_slash_and_a_live_one_does_not() {
+        let amber = |p: &Pixmap| {
+            p.pixels()
+                .iter()
+                .filter(|c| c.red() > 200 && c.blue() < 170)
+                .count()
+        };
+        let mut live = Pixmap::new(60, 60).unwrap();
+        let mut muted = live.clone();
+        mic_icon(&mut live, (30., 30.), 2., INK, false);
+        mic_icon(&mut muted, (30., 30.), 2., MUTED, true);
+        assert_eq!(amber(&live), 0);
+        assert!(amber(&muted) > 100);
+        assert!(live.pixel(30, 26).unwrap().alpha() > 200);
+    }
     #[test]
     fn speech_preview_keeps_stop_and_the_spoken_end_at_the_trailing_edge() {
         let mut renderer = Renderer::new();
