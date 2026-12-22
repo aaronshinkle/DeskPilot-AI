@@ -99,6 +99,13 @@ Read C:\Users\aaron\DeskPilotAI-App\CLAUDE-HANDOFF.md before continuing. App now
 - App: OpenRouter's bare address answering 404 no longer turns the health badge to CHECK.
 - Tests: engine 1329 passed, 0 failed, 8 ignored; window tests passed in both themes. Installed 2026-12-21 at the owner's request; 0.7.0.7 is in DeskPilotAI-backups\0.7.0.7-before-0.7.0.8. Not yet tried by the owner in Notepad.
 
+## 0.7.0.9 - repeat, memory and named skills (owner's requests, 2026-12-21)
+- Repeat: N times or until stopped, with an optional wait. The pill button turns it on or off during a task; idle, it repeats the typed or last task. Text tasks only. The series ends on Stop, Escape, the hotkey, "needs you", NOTHING_LEFT, or 3 failed rounds in a row. The box returns to Once afterwards.
+- Each round is a new engine session and gets the last round's short report. The stop keys stay watched between rounds. History keeps the newest 10 rounds of a series.
+- Memory & Skills: kept in gui-state.json (never packaged), sent with every typed and spoken request through the new `notes` argument of dp_start. Text that looks like a password or key is refused. The engine's own memory is not used: it tells the model not to follow it.
+- The screen stays awake during typed tasks. Closing Voice Mode without speaking no longer leaves "NOW RUNNING" on the card.
+- Tests: engine 1330 passed, 0 failed, 8 ignored; window tests passed in both themes. Installed 2026-12-21; 0.7.0.8 is in DeskPilotAI-backups\0.7.0.8-before-0.7.0.9. Not yet tried with a real AI model.
+
 ## After 0.7.0 is accepted and released: Linux and Rust
 - The owner wants a Linux version and asked when to convert to Rust. Suggested to them: do both together, after stage 6, not before.
 - The engine is already Rust with Linux code. Left to rewrite: the C# window, pill and speech helper code.

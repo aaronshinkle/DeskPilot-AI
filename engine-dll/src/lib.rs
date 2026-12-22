@@ -80,9 +80,18 @@ pub extern "C" fn dp_command() -> i32 {
     catch_unwind(commands::run_command).map_or(1, i32::from)
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn dp_start(path: *const c_char, prompt: *const c_char, voice: i32) -> u64 {
+pub unsafe extern "C" fn dp_start(
+    path: *const c_char,
+    prompt: *const c_char,
+    notes: *const c_char,
+    voice: i32,
+) -> u64 {
     protect(|| {
-        let (Some(path), Some(text)) = (unsafe { string(path) }, unsafe { string(prompt) }) else {
+        let (Some(path), Some(text), Some(notes)) = (
+            unsafe { string(path) },
+            unsafe { string(prompt) },
+            unsafe { string(notes) },
+        ) else {
             return 0;
         };
         let mut slot = SLOT.lock().unwrap();
@@ -111,7 +120,7 @@ pub unsafe extern "C" fn dp_start(path: *const c_char, prompt: *const c_char, vo
  let result=catch_unwind(AssertUnwindSafe(||{
  let _mode=meter::ModeLease::acquire(r.voice).ok_or("busy")?;
  let rt=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|_|"runtime")?;
- rt.block_on(session(&r,path.into(),text,rx,stop))
+ rt.block_on(session(&r,path.into(),text,notes,rx,stop))
  }));
  match result {
  Ok(Ok(outcome))=>r.finish(outcome),
@@ -191,6 +200,7 @@ async fn session(
     r: &Run,
     path: PathBuf,
     text: String,
+    notes: String,
     mut inbox: mpsc::Receiver<(i32, String)>,
     mut stop: watch::Receiver<bool>,
 ) -> Result<&'static str> {
@@ -268,6 +278,7 @@ async fn session(
     // Ten seconds is too short to read a card that shows a long text.
     let settings = ControlConfig {
         review_timeout: Duration::from_secs(60),
+        notes,
         ..ControlConfig::from(&app)
     };
     let ctl = ControlHandle::start_with_runtime(

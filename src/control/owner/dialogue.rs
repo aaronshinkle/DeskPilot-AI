@@ -629,6 +629,24 @@ impl<'a> RememberIntent<'a> {
 const CONTINUED_SPEECH: Duration = Duration::from_secs(4);
 const SPOKEN_NOTE: &str = "(Heard by speech recognition: names may be misspelled and one request may arrive in pieces, so work out what was meant. To go to a website, use open_url with its full https address instead of typing it.)";
 
+fn with_notes(mut text: String, spoken: bool, notes: &str) -> String {
+    for note in [if spoken { SPOKEN_NOTE } else { "" }, notes] {
+        if !note.is_empty() {
+            text.push('\n');
+            text.push_str(note);
+        }
+    }
+    text
+}
+
+#[test]
+fn notes_follow_the_request() {
+    assert_eq!(with_notes("Go".into(), false, ""), "Go");
+    assert_eq!(with_notes("Go".into(), false, "(Rule)"), "Go\n(Rule)");
+    let spoken = with_notes("Go".into(), true, "(Rule)");
+    assert!(spoken.starts_with("Go\n(Heard by") && spoken.ends_with("\n(Rule)"));
+}
+
 fn addressed<'a>(config: &ControlConfig, text: &'a str) -> Option<&'a str> {
     if !config.wake_enabled {
         return Some(text);
@@ -924,11 +942,10 @@ impl Owner {
         self.active_command = None;
         let origin = self.proposal_origin();
         let input = match input {
-            BrainInput::Text(text)
-                if self.command_origin == Some(CommandOrigin::CommittedSpeech)
-                    && crate::overlay::meter::voice() =>
-            {
-                BrainInput::Text(format!("{text}\n{SPOKEN_NOTE}"))
+            BrainInput::Text(text) => {
+                let spoken = self.command_origin == Some(CommandOrigin::CommittedSpeech)
+                    && crate::overlay::meter::voice();
+                BrainInput::Text(with_notes(text, spoken, &self.config.notes))
             }
             other => other,
         };

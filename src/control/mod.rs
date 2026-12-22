@@ -511,6 +511,8 @@ pub struct ControlConfig {
     /// Retained for source compatibility. Physical stop always uses 350 ms.
     pub double_escape_window: Duration,
     pub review_timeout: Duration,
+    /// The owner's standing instructions and named skills, sent with every request.
+    pub notes: String,
     pub model_timeout: Duration,
     pub capture: CaptureRequest,
 }
@@ -560,6 +562,7 @@ impl From<&crate::config::ControlSettings> for ControlConfig {
             deadband_px: 6.,
             double_escape_window: DOUBLE_ESCAPE_WINDOW,
             review_timeout: Duration::from_secs(10),
+            notes: String::new(),
             model_timeout: Duration::from_secs(settings.model_timeout_secs.unwrap_or(60)),
             capture: CaptureRequest {
                 monitor_id: settings.monitor_id.clone(),
