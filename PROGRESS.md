@@ -83,6 +83,11 @@ Read C:\Users\aaron\DeskPilotAI-App\CLAUDE-HANDOFF.md before continuing. App now
 - README.md, HANDOFF.md (public) and Package.ps1 added. Builds no longer contain this PC's user folder name.
 - Tests: engine 1326 passed, 0 failed, 8 ignored; window tests passed twice in each theme with the release engine. The owner's live test is still to come.
 
+## 0.7.0.7 installed in place of v0.6.7 (owner's request, 2026-12-21)
+- %LOCALAPPDATA%\DeskPilotAI now holds 0.7.0.7. The desktop and Start menu shortcuts open DeskPilotAI.exe. Settings and keys were not touched. History from the preview was brought over with its replays.
+- v0.6.7 is in Dropbox (v0.6.7-full-package); its old window settings are in DeskPilotAI-backups\pre-0707.
+- Done by hand: there is still no installer for other PCs. Uninstall.ps1 in the install folder was adapted by hand (parse-checked, never run) and is not in the package.
+
 ## After 0.7.0 is accepted and released: Linux and Rust
 - The owner wants a Linux version and asked when to convert to Rust. Suggested to them: do both together, after stage 6, not before.
 - The engine is already Rust with Linux code. Left to rewrite: the C# window, pill and speech helper code.
