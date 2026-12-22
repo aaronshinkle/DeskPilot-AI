@@ -45,7 +45,7 @@ fn main() -> ExitCode {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(format!("DeskPilot AI {APP_VERSION}"))
-            .with_inner_size([960.0, 760.0])
+            .with_inner_size([960.0, 800.0])
             .with_min_inner_size([720.0, 540.0])
             .with_decorations(true),
         ..Default::default()

@@ -69,6 +69,10 @@ pub const MODELS: &[Model] = &[
         note: "OpenAI budget ($1/$5)",
     },
     Model {
+        slug: "openai/gpt-6.1-terra-pro",
+        note: "OpenAI GPT-6.1 Terra Pro",
+    },
+    Model {
         slug: "openai/gpt-5.6-luna",
         note: "OpenAI low cost ($0.20/$1.20)",
     },
@@ -345,7 +349,7 @@ mod tests {
                 .iter()
                 .all(|m| slug(m.slug) && fits(m.slug, service("openrouter")))
         );
-        assert_eq!((MODELS.len(), SERVICES.len(), PRESETS.len()), (24, 7, 4));
+        assert_eq!((MODELS.len(), SERVICES.len(), PRESETS.len()), (25, 7, 4));
         for s in SERVICES {
             assert!(
                 s.endpoint.starts_with("https://") && s.key_url.starts_with("https://"),
@@ -371,5 +375,13 @@ mod tests {
         assert_eq!(colour("#111114", false), "#111114");
         assert_eq!(colour("#8b7cff", true), "#1E6FF1");
         assert_eq!(colour("#123456", true), "#123456");
+    }
+    #[test]
+    fn gpt_6_1_terra_models_present_in_catalog() {
+        for slug in ["openai/gpt-6.1-terra", "openai/gpt-6.1-terra-pro"] {
+            assert!(MODELS.iter().any(|m| m.slug == slug), "missing {slug}");
+            assert!(fits(slug, service("openrouter")));
+            assert!(fits(slug, service("openai")));
+        }
     }
 }

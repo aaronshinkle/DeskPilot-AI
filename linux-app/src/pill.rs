@@ -54,6 +54,16 @@ impl PillExclusion {
                     }
                 }
             }
+            if !visible {
+                // egui destroys the deferred viewport X11 window when hidden, so drop the stale
+                // registration and re-register the newly created X11 window ID when shown again.
+                if let Some(reg) = self.reg.take() {
+                    reg.set_visible(false);
+                    drop(reg);
+                }
+                self.last_visible = false;
+                return false;
+            }
             if let Some(reg) = &self.reg {
                 if self.last_visible != visible {
                     reg.set_visible(visible);

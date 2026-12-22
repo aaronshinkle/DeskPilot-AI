@@ -304,6 +304,68 @@ mod linux_x11 {
         })
     }
 
+    fn point_in_deskpilot_window(conn: &RustConnection, root: u32, px: i32, py: i32) -> bool {
+        let net_wm_name = conn
+            .intern_atom(true, b"_NET_WM_NAME")
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.atom)
+            .unwrap_or(x11rb::NONE);
+        let wm_name: u32 = x11rb::protocol::xproto::AtomEnum::WM_NAME.into();
+        let is_deskpilot = |w: u32| -> bool {
+            for atom in [net_wm_name, wm_name] {
+                if atom == x11rb::NONE {
+                    continue;
+                }
+                if let Some(reply) = conn
+                    .get_property(false, w, atom, x11rb::protocol::xproto::AtomEnum::ANY, 0, 128)
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                {
+                    if let Ok(s) = std::str::from_utf8(&reply.value) {
+                        if s.trim_end_matches('\0').starts_with("DeskPilot AI") {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        };
+        let contains = |w: u32| -> bool {
+            let Some(attrs) = conn.get_window_attributes(w).ok().and_then(|c| c.reply().ok()) else {
+                return false;
+            };
+            if attrs.map_state != x11rb::protocol::xproto::MapState::VIEWABLE {
+                return false;
+            }
+            let Some(geom) = conn.get_geometry(w).ok().and_then(|c| c.reply().ok()) else {
+                return false;
+            };
+            let Some(pos) = conn.translate_coordinates(w, root, 0, 0).ok().and_then(|c| c.reply().ok()) else {
+                return false;
+            };
+            let wx = pos.dst_x as i32;
+            let wy = pos.dst_y as i32;
+            px >= wx && px < wx + geom.width as i32 && py >= wy && py < wy + geom.height as i32
+        };
+        let Some(tree) = conn.query_tree(root).ok().and_then(|c| c.reply().ok()) else {
+            return false;
+        };
+        for &w in &tree.children {
+            if is_deskpilot(w) && contains(w) {
+                return true;
+            }
+            if let Some(sub) = conn.query_tree(w).ok().and_then(|c| c.reply().ok()) {
+                for &child in &sub.children {
+                    if is_deskpilot(child) && contains(child) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn active_window_title(conn: &RustConnection, root: u32) -> String {
         let Some(net_active) = conn
             .intern_atom(false, b"_NET_ACTIVE_WINDOW")
@@ -543,16 +605,23 @@ mod linux_x11 {
                     }
                     Event::XinputRawButtonPress(e) if !is_paused => {
                         let ms = started.elapsed().as_millis() as u64;
-                        let win = active_window_title(&conn, root);
-                        if win.starts_with("DeskPilot AI") {
-                            continue;
-                        }
                         let (x, y) = conn
                             .query_pointer(root)
                             .ok()
                             .and_then(|c| c.reply().ok())
                             .map(|p| (p.root_x as i32, p.root_y as i32))
                             .unwrap_or((0, 0));
+                        // Ignore clicks inside DeskPilot AI windows (Pause/Done/Cancel),
+                        // but still record clicks outside DeskPilot AI even before WM focus switches.
+                        if point_in_deskpilot_window(&conn, root, x, y) {
+                            continue;
+                        }
+                        let raw_win = active_window_title(&conn, root);
+                        let win = if raw_win.starts_with("DeskPilot AI") {
+                            String::new()
+                        } else {
+                            raw_win
+                        };
                         match e.detail {
                             1..=3 => {
                                 let button = match e.detail {

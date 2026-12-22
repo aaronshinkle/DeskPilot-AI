@@ -546,7 +546,7 @@ impl DeskPilotApp {
         }
         let mut open = self.model.show_api_keys;
         let mut refresh_health = false;
-        egui::Window::new("API Keys")
+        egui::Window::new("API Keys").anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -569,7 +569,7 @@ impl DeskPilotApp {
                     );
                 }
                 ui.add_space(8.0);
-                ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                ScrollArea::vertical().max_height(430.0).show(ui, |ui| {
                     for svc in catalog::SERVICES {
                         let saved = self.model.key_saved.get(svc.id).copied().unwrap_or(false);
                         Self::card_frame(p).show(ui, |ui| {
@@ -664,7 +664,7 @@ impl DeskPilotApp {
         let mut open = self.model.show_skills;
         let mut save_clicked = false;
         let mut cancel_clicked = false;
-        egui::Window::new("Memory & Skills")
+        egui::Window::new("Memory & Skills").anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -719,7 +719,7 @@ impl DeskPilotApp {
                         });
                 }
                 ui.add_space(8.0);
-                ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                ScrollArea::vertical().max_height(430.0).show(ui, |ui| {
                     let rules_len = self.model.draft_rules.chars().count();
                     ui.horizontal(|ui| {
                         ui.label(
@@ -1360,12 +1360,19 @@ impl eframe::App for DeskPilotApp {
                             } else {
                                 p.text_muted
                             };
-                            ui.label(
-                                RichText::new(&self.model.voice_availability.summary)
-                                    .size(11.0)
-                                    .color(avail_col),
-                            );
                         });
+                        let avail_col = if self.model.voice_availability.ready {
+                            p.ok
+                        } else if self.model.speech_choice == SpeechChoice::Online {
+                            p.warn
+                        } else {
+                            p.text_muted
+                        };
+                        ui.label(
+                            RichText::new(&self.model.voice_availability.summary)
+                                .size(11.0)
+                                .color(avail_col),
+                        );
 
                         ui.add_space(8.0);
                         // Mode + Teach + Action Buttons Row
@@ -1422,7 +1429,11 @@ impl eframe::App for DeskPilotApp {
                                     RichText::new("■  EMERGENCY STOP")
                                         .strong()
                                         .size(13.0)
-                                        .color(Color32::WHITE),
+                                        .color(if active_or_waiting {
+                                            Color32::WHITE
+                                        } else {
+                                            p.danger
+                                        }),
                                 )
                                 .fill(if active_or_waiting {
                                     p.danger
@@ -1512,24 +1523,38 @@ impl eframe::App for DeskPilotApp {
                     // === BOTTOM CARD: LIVE OUTPUT CONSOLE & RUN HISTORY ===
                     Self::card_frame(&p).show(ui, |ui| {
                         ui.horizontal(|ui| {
+                            let console_sel = self.model.active_tab == BottomTab::Console;
                             if ui
                                 .selectable_label(
-                                    self.model.active_tab == BottomTab::Console,
-                                    RichText::new("LIVE OUTPUT CONSOLE").size(11.0).strong(),
+                                    console_sel,
+                                    RichText::new("LIVE OUTPUT CONSOLE")
+                                        .size(11.0)
+                                        .strong()
+                                        .color(if console_sel {
+                                            p.text_primary
+                                        } else {
+                                            p.text_muted
+                                        }),
                                 )
                                 .clicked()
                             {
                                 self.model.active_tab = BottomTab::Console;
                             }
+                            let history_sel = self.model.active_tab == BottomTab::History;
                             if ui
                                 .selectable_label(
-                                    self.model.active_tab == BottomTab::History,
+                                    history_sel,
                                     RichText::new(format!(
                                         "RUN HISTORY ({})",
                                         self.model.state.runs.len()
                                     ))
                                     .size(11.0)
-                                    .strong(),
+                                    .strong()
+                                    .color(if history_sel {
+                                        p.text_primary
+                                    } else {
+                                        p.text_muted
+                                    }),
                                 )
                                 .clicked()
                             {
@@ -1562,8 +1587,8 @@ impl eframe::App for DeskPilotApp {
                                     .inner_margin(Margin::same(10))
                                     .show(ui, |ui| {
                                         ScrollArea::vertical()
-                                            .min_scrolled_height(180.0)
-                                            .max_height(240.0)
+                                            .min_scrolled_height(125.0)
+                                            .max_height(165.0)
                                             .stick_to_bottom(self.model.auto_scroll)
                                             .show(ui, |ui| {
                                                 ui.set_min_width(ui.available_width());
@@ -1586,8 +1611,8 @@ impl eframe::App for DeskPilotApp {
                             }
                             BottomTab::History => {
                                 ScrollArea::vertical()
-                                    .min_scrolled_height(180.0)
-                                    .max_height(240.0)
+                                    .min_scrolled_height(125.0)
+                                    .max_height(165.0)
                                     .show(ui, |ui| {
                                         ui.set_min_width(ui.available_width());
                                         if self.model.state.runs.is_empty() {

@@ -1009,4 +1009,18 @@ mod tests {
         assert!(m.state.skills.is_empty(), "draft must remain unsaved until Save is clicked");
         assert_eq!(m.draft_skills.len(), 1);
     }
+
+    #[test]
+    fn gpt_6_1_terra_in_dropdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = AppModel::load(dir.path().join("gui-state.json"));
+        let or_models = m.available_models();
+        assert!(or_models.iter().any(|x| x.slug == "openai/gpt-6.1-terra"));
+        assert!(or_models.iter().any(|x| x.slug == "openai/gpt-6.1-terra-pro"));
+
+        m.select_provider("openai");
+        let oai_models = m.available_models();
+        assert!(oai_models.iter().any(|x| x.slug == "openai/gpt-6.1-terra"));
+        assert!(oai_models.iter().any(|x| x.slug == "openai/gpt-6.1-terra-pro"));
+    }
 }
