@@ -123,8 +123,11 @@ impl SafetyAdmission {
             !gate::editable(&work.capture(work.capture_request.clone()).await?)
         } else {
             gate::requires_review(update)
-                && !(work.enter_without_review && gate::is_plain_enter(update))
+                && !(work.enter_without_review && gate::runs_without_review(update))
         };
+        if !floor && work.enter_without_review && gate::long_writing(update) {
+            return Ok(AdmissionDecision::Allow);
+        }
         // A decider never receives an opportunity to waive the mandatory floor.
         if !floor {
             let (editable, frame) = match update {

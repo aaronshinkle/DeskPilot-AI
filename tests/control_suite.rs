@@ -1190,6 +1190,42 @@ async fn confirmations_off_skips_the_card_only_for_plain_enter() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn confirmations_off_types_writing_but_still_asks_about_commands() {
+    let essay = "Some people want to remove or buy back what others own. States grant permits today.\n\n\
+        Critics send letters, submit comments and confirm nothing. They pay taxes and expect a say.";
+    let list = "rm -rf /home/me then delete every other file that is left on this computer.";
+    for (text, off, asks) in [
+        (essay, true, false),
+        (essay, false, true),
+        ("Dear Sam,\nthank you.\n", true, false),
+        ("rm -rf /", true, true),
+        ("echo done\nrm -rf /tmp/x\n", true, true),
+        (list, true, true),
+        ("sudo rm -rf /home/me and all of the other folders in there too.", true, true),
+        ("echo this is a long and harmless looking line && rm -rf / now.", true, true),
+        (r"cmd /c del C:\one C:\two C:\three C:\four C:\five C:\six.", true, true),
+        ("abc\x08\x08", true, true),
+    ] {
+        let io = Arc::new(Harness::default());
+        let control = io
+            .start_with_config(ControlConfig {
+                enter_without_review: off,
+                ..config()
+            })
+            .await;
+        let update = Update::Ready(Action::Text(text.into()));
+        if asks {
+            review(&control, update).await;
+            assert!(io.applied.lock().unwrap().is_empty(), "{text}");
+        } else {
+            let result = submit(&control, update).await.unwrap();
+            assert!(!matches!(result, ResultMsg::Nack { .. }), "{text}: {result:?}");
+            assert_eq!(io.applied.lock().unwrap().len(), 1, "{text}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn review_plain_enter_survives_repaints_only_in_the_same_known_window() {
     use ReviewRejection::{FocusChanged, TargetChanged};
     let key = |keys: &[&str]| Action::Key {

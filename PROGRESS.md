@@ -88,6 +88,17 @@ Read C:\Users\aaron\DeskPilotAI-App\CLAUDE-HANDOFF.md before continuing. App now
 - v0.6.7 is in Dropbox (v0.6.7-full-package); its old window settings are in DeskPilotAI-backups\pre-0707.
 - Done by hand: there is still no installer for other PCs. Uninstall.ps1 in the install folder was adapted by hand (parse-checked, never run) and is not in the package.
 
+## 0.7.0.8 - confirming a long text did nothing (owner's Notepad essay, 2026-12-21 20:10)
+- Report: spoken "write a two-paragraph essay" in Notepad; the owner clicked Confirm and nothing was typed.
+- Cause: the card's limit was 10 seconds and it showed the whole essay. Card at 20:10:51, click on Confirm at 20:11:01. The engine treats a late Confirm as Cancel and pauses with cause Operator, so the log only said "Paused (Operator)".
+- The card appeared because typed text with a line break counted like Enter, which "confirmations off" did not cover. Ordinary words (remove, buy, send, grant) in long text could raise it too.
+- Engine: with shell_confirm = "never", typed text with line breaks runs without a card, and texts of 12 words or more skip the word check. Lines that read like shell commands still ask, as do backspace/delete characters, short risky words, keys such as Delete and Ctrl+Enter, and step-by-step mode.
+- Engine DLL: cards wait 60 seconds.
+- Engine (Windows): a line break in typed text is now a real Enter press, once per line. It was sent as a character that many programs ignore.
+- App: a cancelled or expired card now says the step was not done and why.
+- App: OpenRouter's bare address answering 404 no longer turns the health badge to CHECK.
+- Tests: engine 1329 passed, 0 failed, 8 ignored; window tests passed in both themes. Installed 2026-12-21 at the owner's request; 0.7.0.7 is in DeskPilotAI-backups\0.7.0.7-before-0.7.0.8. Not yet tried by the owner in Notepad.
+
 ## After 0.7.0 is accepted and released: Linux and Rust
 - The owner wants a Linux version and asked when to convert to Rust. Suggested to them: do both together, after stage 6, not before.
 - The engine is already Rust with Linux code. Left to rewrite: the C# window, pill and speech helper code.

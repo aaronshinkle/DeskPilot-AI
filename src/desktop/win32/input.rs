@@ -468,7 +468,15 @@ mod native {
     }
 
     pub(crate) fn type_char(ch: char) -> Result<(), DesktopError> {
+        if ch == '\n' {
+            // Many programs ignore a line feed sent as a character.
+            return send(&line_break());
+        }
         send(unicode_pairs(ch, &mut [INPUT::default(); 4]))
+    }
+
+    fn line_break() -> [INPUT; 2] {
+        [0, KEYEVENTF_KEYUP].map(|flags| keyboard(VK_RETURN, 0x1c, flags))
     }
 
     fn unicode_pairs(ch: char, inputs: &mut [INPUT; 4]) -> &[INPUT] {
@@ -719,6 +727,15 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_line_break_is_one_marked_press_of_enter() {
+            let keys = line_break().map(|input| {
+                let event = unsafe { input.Anonymous.ki };
+                (event.wVk, event.dwFlags, event.dwExtraInfo)
+            });
+            assert_eq!(keys, [(VK_RETURN, 0, MARKER), (VK_RETURN, KEYEVENTF_KEYUP, MARKER)]);
+        }
 
         #[test]
         fn unicode_pairs_release_each_tagged_utf16_unit() {

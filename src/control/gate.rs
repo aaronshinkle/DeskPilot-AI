@@ -688,6 +688,47 @@ pub(super) fn is_plain_enter(update: &Update) -> bool {
     matches!(update, Update::Ready(Action::Key { chord }) if enter_alone(chord))
 }
 
+/// With confirmations off: plain Enter, and typed text that only holds line breaks or
+/// ordinary words. Anything that reads like a shell command still asks.
+pub(super) fn runs_without_review(update: &Update) -> bool {
+    match update {
+        Update::Ready(Action::Text(text)) => {
+            !text.contains(['\x08', '\x7f']) && !text.lines().any(shell_line)
+        }
+        update => is_plain_enter(update),
+    }
+}
+
+/// Long writing. Words such as "send" or "remove" in it do nothing by being typed.
+pub(super) fn long_writing(update: &Update) -> bool {
+    runs_without_review(update)
+        && matches!(update, Update::Ready(Action::Text(text)) if text.split_whitespace().nth(11).is_some())
+}
+
+// A sentence may contain "grant" or "truncate". It is a command only where a shell would run it.
+fn shell_line(line: &str) -> bool {
+    let line = line.trim();
+    let sentence = line.split_whitespace().nth(7).is_some()
+        && line
+            .trim_end_matches(['"', '\'', ')', '\u{201d}', '\u{2019}'])
+            .ends_with(['.', '!', '?', ':', ';', ',']);
+    if !sentence {
+        return shell(line);
+    }
+    line.split(['|', '&', ';', '`', '(', '{', '$']).any(|part| {
+        let mut words = part.split_whitespace().skip_while(|word| {
+            word.contains('=')
+                || word.starts_with(['-', '/'])
+                || matches!(
+                    word.to_ascii_lowercase().as_str(),
+                    ">" | "$" | "#" | "sudo" | "doas" | "env" | "exec" | "xargs" | "nohup" | "time" | "cmd"
+                        | "cmd.exe" | "powershell" | "powershell.exe" | "pwsh" | "bash" | "sh"
+                )
+        });
+        words.next().is_some_and(shell)
+    })
+}
+
 // The human pointer can move independently of the target during confirmation.
 pub(super) fn recheck(
     before: &Observation,
@@ -828,6 +869,20 @@ mod tests {
             recheck(&before, &obs_with(wide), &pin),
             Err(ReviewRejection::TargetChanged)
         ));
+    }
+
+    #[test]
+    fn only_long_writing_skips_the_word_check() {
+        let text = |s: &str| Update::Ready(Action::Text(s.into()));
+        for s in ["DELETE", "confirm", "send money to Sam", "rm -rf /"] {
+            assert!(!long_writing(&text(s)), "{s}");
+        }
+        assert!(long_writing(&text(
+            "Some people want to remove or buy back what others already own today."
+        )));
+        assert!(!long_writing(&text(
+            "rm -rf /home/me and every other folder that is left on this computer."
+        )));
     }
 
     #[test]

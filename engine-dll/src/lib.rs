@@ -265,8 +265,13 @@ async fn session(
         return Ok("stopped");
     }
     *r.desktop.lock().unwrap() = Some(desk.clone());
+    // Ten seconds is too short to read a card that shows a long text.
+    let settings = ControlConfig {
+        review_timeout: Duration::from_secs(60),
+        ..ControlConfig::from(&app)
+    };
     let ctl = ControlHandle::start_with_runtime(
-        ControlConfig::from(&app),
+        settings,
         desk.clone(),
         view,
         mic,
