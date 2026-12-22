@@ -66,3 +66,11 @@ Read C:\Users\aaron\DeskPilotAI-App\CLAUDE-HANDOFF.md before continuing. App now
 - The AI is told that names may be misheard and to use open_url for websites instead of typing them.
 - Pause and time-limit messages are in plain words.
 - Tests: engine 1316 passed, 0 failed, 8 ignored; window tests passed in both themes. Needs the owner's voice to confirm.
+
+## 0.7.0.6 - three speech choices
+- New menu beside Voice Mode, hidden during a run: Small (ggml-base-q5_1, default), Large (ggml-large-v3-turbo-q5_0, 547 MB, MIT) and Online (OpenRouter, mistralai/voxtral-small-transcribe-3-1).
+- Saved as `speech` in the preview's own gui-state.json. deskdive.toml is not changed, so installed v0.6.7 is unaffected. The engine reads DESKPILOT_SPEECH at the start of a run and adds the online provider in memory only.
+- Large: the relay tells Whisper the clip length and removes repeated phrases. Eight computer-voice sentences: both local models all correct; Small 0.8-1.8 s, Large 1.8-5.2 s.
+- Online: uses the saved OpenRouter key, asks for zero data retention, drops noise and DeskPilot's own voice. NOT yet tried against the real service.
+- The large model lives in bin\speech-models (git-ignored). The stage 6 installer must include it or offer it separately.
+- Tests: engine 1324 passed, 1 failed, 8 ignored. The failure, finishing_a_turn_bounds_a_stalled_pointing_clear (100 ms limit, Gemini pointing, untouched code), passed 11 of 11 repeats. Window tests passed twice in each theme. One earlier window run exited 70 (emergency stop passed its 250 ms limit); not seen in the 8 runs after it, cause unknown.

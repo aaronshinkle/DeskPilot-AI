@@ -4,6 +4,8 @@
 #[path = "../../src/main.rs"]
 mod commands;
 
+mod speech;
+
 use deskdive::{
     audio::{self, AudioBackend},
     config::{AppConfig, EnvFileStore},
@@ -124,8 +126,12 @@ pub unsafe extern "C" fn dp_start(path: *const c_char, prompt: *const c_char, vo
 pub unsafe extern "C" fn dp_send(id: u64, op: i32, text: *const c_char) -> i32 {
     protect(|| {
         let Some(r) = lookup(id) else { return 0 };
-        if r.done.load(Ordering::Acquire) || !(1..=9).contains(&op) {
+        if r.done.load(Ordering::Acquire) || !(1..=11).contains(&op) {
             return 0;
+        }
+        if op >= 10 {
+            speech::HUSH.store(op == 10, Ordering::Release);
+            return 1;
         }
         let s = if op == 1 {
             let Some(s) = (unsafe { string(text) }) else {
@@ -189,19 +195,40 @@ async fn session(
     mut stop: watch::Receiver<bool>,
 ) -> Result<&'static str> {
     let source = std::fs::read_to_string(&path).map_err(|_| "config unavailable")?;
-    let mut app = AppConfig::from_toml_str(&source).map_err(|_| "invalid config")?;
+    let choice = std::env::var("DESKPILOT_SPEECH").unwrap_or_default();
+    let online = r.voice && choice == "online";
+    let mut app = AppConfig::from_toml_str(&if online {
+        format!("{source}\n{}", speech::ONLINE)
+    } else {
+        source
+    })
+    .map_err(|_| "invalid config")?;
+    if online {
+        app.routing.speech = speech::ONLINE_NAME.into();
+    }
     if !r.voice {
         app.routing.speech = "disabled".into();
     }
     // People pause inside a sentence, above all before a name. 600 ms cut
     // "go to ... drudgereport.com" into separate requests.
     app.control.min_silence_ms = app.control.min_silence_ms.max(1400);
+    if online || choice == "large" {
+        // An early try at every short pause costs money online and time locally.
+        app.control.early_asr_ms = app.control.min_silence_ms;
+    }
     let root = path.parent().ok_or("config directory")?;
     let _claim = DesktopClaim::try_acquire(&root.join("run")).map_err(|_| "desktop in use")?;
     let ledger = Arc::new(JsonlLedger::new(root.join("telemetry")).map_err(|_| "telemetry")?);
-    let (models, runtime, _) =
+    let (mut models, runtime, _) =
         deskdive::embedded::bind_runtime(&app, &EnvFileStore::new(root.join("env")), ledger)
             .map_err(|e| format!("model settings: {e}"))?;
+    if online {
+        speech::HUSH.store(false, Ordering::Release);
+        models.speech = Arc::new(speech::Online {
+            inner: models.speech,
+            run: r.id,
+        });
+    }
     let ui = &app.ui;
     let hud = overlay::HudOptions {
         share_annotations: ui.share_annotations,

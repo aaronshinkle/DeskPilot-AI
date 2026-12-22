@@ -40,6 +40,8 @@ fn stream_rejected(message: &str) -> bool {
 pub(super) struct Transcriber {
     billing: Billing,
     local: bool,
+    /// OpenRouter only: ask for services that do not keep the recording.
+    private: bool,
     timeout_secs: Option<u64>,
     transport: Transport,
     model: String,
@@ -68,6 +70,9 @@ impl Transcriber {
             local: url::Url::parse(endpoint)
                 .ok()
                 .is_some_and(|url| super::loopback(&url)),
+            private: url::Url::parse(endpoint)
+                .ok()
+                .is_some_and(|url| url.host_str() == Some("openrouter.ai")),
             transport,
             streaming: Arc::new(AtomicBool::new(model != "whisper-1")),
             model,
@@ -92,7 +97,14 @@ impl Transcriber {
                     "content-type",
                     format!("multipart/form-data; boundary={boundary}"),
                 )
-                .body(multipart(&boundary, &self.model, language, &pcm, stream));
+                .body(multipart(
+                    &boundary,
+                    &self.model,
+                    language,
+                    &pcm,
+                    stream,
+                    self.private,
+                ));
             BoundedWire::start(
                 ctx,
                 &self.billing,
@@ -555,6 +567,7 @@ fn multipart(
     language: Option<&str>,
     pcm: &[i16],
     stream: bool,
+    private: bool,
 ) -> Vec<u8> {
     let field =
         |name: &str| format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"");
@@ -564,6 +577,15 @@ fn multipart(
     }
     if stream {
         bytes.extend(format!("{}\r\n\r\ntrue\r\n", field("stream")).bytes());
+    }
+    if private {
+        bytes.extend(
+            format!(
+                "{}\r\n\r\n{{\"zdr\":true,\"data_collection\":\"deny\"}}\r\n",
+                field("provider")
+            )
+            .bytes(),
+        );
     }
     bytes.extend(
         format!(
@@ -593,7 +615,19 @@ fn multipart(
 
 #[cfg(test)]
 mod tests {
-    use super::stream_rejected;
+    use super::{multipart, stream_rejected};
+
+    #[test]
+    fn only_private_uploads_ask_for_no_retention() {
+        let body = |private| {
+            String::from_utf8_lossy(&multipart("b", "m", None, &[0; 4], false, private))
+                .into_owned()
+        };
+        assert!(body(true).contains(
+            "name=\"provider\"\r\n\r\n{\"zdr\":true,\"data_collection\":\"deny\"}\r\n--b\r\n"
+        ));
+        assert!(!body(false).contains("provider"));
+    }
 
     #[test]
     fn retry_only_recognized_http_statuses_with_or_without_details() {
