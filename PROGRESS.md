@@ -96,3 +96,5 @@ Read C:\Users\aaron\DeskPilotAI-App\CLAUDE-HANDOFF.md before continuing. App now
 - Plan: DeskDive-Source/docs/linux-app.md. Target: Linux Mint, Cinnamon, X11; exact Mint version still to be confirmed.
 - Stage 1 done: DeskDive-Source/app-core, 20 tests passed on Windows, a real settings file (51 runs) unchanged by load and save. Not yet compiled for Linux.
 - Next: Linux build tools (owner to approve the download), then compile the engine for Linux.
+- Build tools downloaded with approval to ~/DeskPilot-LinuxTools (Zig 0.17.1 checksum verified, cargo-zigbuild 0.25.1) plus the Rust Linux target. app-core and the engine compile for Linux (glibc 2.35, so Mint 21+). Nothing has been RUN on Linux yet.
+- First test package is 0.8.0.1 (linux/): engine only, in a terminal.
