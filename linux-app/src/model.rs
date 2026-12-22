@@ -1,5 +1,9 @@
 //! Pure UI state, presets, history, Memory & Skills, Repeat series, and CLI/GUI dispatch logic
 //! (unit-testable without a display).
+use crate::{
+    teach::TeachState,
+    voice::{SpeechChoice, VoiceAvailability, probe_availability},
+};
 use deskpilot_app_core::{
     catalog,
     repeat::{
@@ -8,6 +12,7 @@ use deskpilot_app_core::{
     },
     skills,
     state::{MAX_PRESETS, MAX_PROMPTS, MAX_RUNS, MAX_SKILLS, RunEntry, State},
+    teach::extract_check_lines,
     text::preset_label,
 };
 use serde_json::json;
@@ -135,6 +140,22 @@ pub struct AppModel {
     pub stop_requested: bool,
     pub stop_source: String,
     series_counter: u64,
+
+    // Fast Mode (OpenRouter Auto Fast Mode toggle, default true)
+    pub fast_mode: bool,
+
+    // Stage 5 Voice state
+    pub speech_choice: SpeechChoice,
+    pub voice_availability: VoiceAvailability,
+    pub mic_level: f32,
+    pub pending_voice_after_stop: bool,
+    pub pending_text_only: bool,
+
+    // Teach state
+    pub teach_state: TeachState,
+    pub teach_clicks: usize,
+    pub teach_check_lines: Vec<String>,
+    pub teach_draft_unsaved: bool,
 }
 
 /// Returns true when the binary should open the GUI window instead of running a CLI subcommand.
@@ -201,6 +222,9 @@ impl AppModel {
         let show_hud = state.flag("showHud", true);
         let auto_scroll = state.flag("autoScroll", true);
         let muted = state.flag("muted", false);
+        let fast_mode = state.flag("fastMode", true);
+        let speech_choice = SpeechChoice::from_id(&state.get("speechChoice", "small"));
+        let voice_availability = probe_availability(speech_choice, false);
 
         logs.push(LogLine {
             kind: LogKind::System,
@@ -251,6 +275,16 @@ impl AppModel {
             stop_requested: false,
             stop_source: String::new(),
             series_counter: 0,
+            fast_mode,
+            speech_choice,
+            voice_availability,
+            mic_level: 0.0,
+            pending_voice_after_stop: false,
+            pending_text_only: false,
+            teach_state: TeachState::Off,
+            teach_clicks: 0,
+            teach_check_lines: Vec::new(),
+            teach_draft_unsaved: false,
         }
     }
 
@@ -313,7 +347,41 @@ impl AppModel {
         self.draft_rules = self.state.rules.clone();
         self.draft_skills = self.state.skills.clone();
         self.skills_error.clear();
+        self.teach_check_lines.clear();
+        self.teach_draft_unsaved = false;
         self.show_skills = true;
+    }
+
+    /// Opens an unsaved Teach draft in the Memory & Skills modal so the user can review CHECK: lines before saving.
+    pub fn open_teach_draft(&mut self, name: String, steps: String) {
+        self.draft_rules = self.state.rules.clone();
+        self.draft_skills = self.state.skills.clone();
+        self.teach_check_lines = extract_check_lines(&steps);
+        self.teach_draft_unsaved = true;
+        if self.draft_skills.len() < MAX_SKILLS {
+            self.draft_skills.push((name, steps));
+        } else if let Some(last) = self.draft_skills.last_mut() {
+            *last = (name, steps);
+        }
+        self.skills_error.clear();
+        self.show_skills = true;
+    }
+
+    pub fn refresh_voice_availability(&mut self) {
+        let has_or = self.key_saved.get("openrouter").copied().unwrap_or(false);
+        self.voice_availability = probe_availability(self.speech_choice, has_or);
+    }
+
+    pub fn set_speech_choice(&mut self, choice: SpeechChoice) {
+        if self.speech_choice != choice {
+            self.speech_choice = choice;
+            self.refresh_voice_availability();
+            self.save_state();
+        }
+    }
+
+    pub fn is_teaching(&self) -> bool {
+        self.teach_state != TeachState::Off
     }
 
     pub fn add_draft_skill(&mut self) {
@@ -676,6 +744,14 @@ impl AppModel {
     }
 
     pub fn pill_status_label(&self) -> String {
+        match self.teach_state {
+            TeachState::Watching => {
+                return format!("Teaching ({} click{})", self.teach_clicks, if self.teach_clicks == 1 { "" } else { "s" });
+            }
+            TeachState::Paused => return "Teach paused".into(),
+            TeachState::Writing => return "Writing skill...".into(),
+            TeachState::Off => {}
+        }
         if let Some(until) = self.repeat_waiting_until {
             let left = until
                 .saturating_duration_since(Instant::now())
@@ -722,6 +798,12 @@ impl AppModel {
         self.state
             .data
             .insert("autoScroll".into(), json!(self.auto_scroll));
+        self.state
+            .data
+            .insert("fastMode".into(), json!(self.fast_mode));
+        self.state
+            .data
+            .insert("speechChoice".into(), json!(self.speech_choice.id()));
         self.state.data.insert("muted".into(), json!(self.muted));
         let now = timestamp_iso();
         if let Err(e) = self.state.save(&self.state_path, &now) {
@@ -889,5 +971,42 @@ mod tests {
         );
         assert_eq!(m.repeat_choice, "Once");
         assert_eq!(m.repeat_rounds, 0);
+    }
+
+    #[test]
+    fn fast_mode_and_speech_choice_persist_in_gui_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui-state.json");
+        let mut m = AppModel::load(path.clone());
+        assert!(m.fast_mode, "Fast Mode defaults to true");
+        assert_eq!(m.speech_choice, SpeechChoice::Small);
+
+        m.fast_mode = false;
+        m.set_speech_choice(SpeechChoice::Online);
+        m.save_state();
+
+        let reloaded = AppModel::load(path);
+        assert!(!reloaded.fast_mode);
+        assert_eq!(reloaded.speech_choice, SpeechChoice::Online);
+    }
+
+    #[test]
+    fn teach_draft_opens_unsaved_in_skills_modal_with_check_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui-state.json");
+        let mut m = AppModel::load(path);
+        m.teach_state = TeachState::Watching;
+        m.teach_clicks = 3;
+        assert_eq!(m.pill_status_label(), "Teaching (3 clicks)");
+
+        m.open_teach_draft(
+            "Download Report".into(),
+            "Goal: Get report.\n1. Click Export.\nCHECK: Pick CSV or PDF?".into(),
+        );
+        assert!(m.show_skills);
+        assert!(m.teach_draft_unsaved);
+        assert_eq!(m.teach_check_lines, vec!["CHECK: Pick CSV or PDF?"]);
+        assert!(m.state.skills.is_empty(), "draft must remain unsaved until Save is clicked");
+        assert_eq!(m.draft_skills.len(), 1);
     }
 }

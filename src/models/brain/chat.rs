@@ -7,9 +7,75 @@ use super::{
 };
 use crate::models::exchange::bounded::{Assistant, Client, Codec, Settings};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::{Mutex, OnceLock},
+};
 
 pub(in crate::models) type Chat = Client<Protocol>;
+
+const OPENROUTER_MANDATORY_TOKEN_BOOST: u64 = 2048;
+
+fn mandatory_reasoning_cache() -> &'static Mutex<HashSet<String>> {
+    static CACHE: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn cache_key(model: Option<&str>) -> String {
+    model.unwrap_or_default().trim().to_ascii_lowercase()
+}
+
+pub(in crate::models) fn is_openrouter_mandatory_reasoning(model: Option<&str>) -> bool {
+    let key = cache_key(model);
+    mandatory_reasoning_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&key)
+}
+
+pub(in crate::models) fn mark_openrouter_mandatory_reasoning(model: Option<&str>) -> bool {
+    let key = cache_key(model);
+    mandatory_reasoning_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key)
+}
+
+/// Applies thinking/reasoning fields for OpenAI-compatible and OpenRouter endpoints.
+/// On OpenRouter with Fast Mode (`disable_thinking = true`, no explicit `effort`):
+/// - Sends `"reasoning": {"enabled": false}` by default.
+/// - If the model is cached as requiring mandatory reasoning, sends
+///   `"reasoning": {"effort": "low", "exclude": true}` and raises `max_tokens` by +2048 if set.
+pub(in crate::models) fn apply_openai_reasoning(
+    payload: &mut Value,
+    is_openrouter: bool,
+    disable_thinking: bool,
+    effort: Option<&str>,
+    model: Option<&str>,
+) {
+    if is_openrouter {
+        if let Some(effort) = effort {
+            payload["reasoning_effort"] = json!(effort);
+        } else if disable_thinking {
+            if is_openrouter_mandatory_reasoning(model) {
+                payload["reasoning"] = json!({"effort": "low", "exclude": true});
+                if let Some(max_tokens) = payload.get("max_tokens").and_then(Value::as_u64) {
+                    payload["max_tokens"] =
+                        json!(max_tokens.saturating_add(OPENROUTER_MANDATORY_TOKEN_BOOST));
+                }
+            } else {
+                payload["reasoning"] = json!({"enabled": false});
+            }
+        }
+    } else {
+        if disable_thinking {
+            payload["chat_template_kwargs"] = json!({"enable_thinking": false});
+        }
+        if let Some(effort) = effort {
+            payload["reasoning_effort"] = json!(effort);
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(in crate::models) enum Protocol {
@@ -17,6 +83,7 @@ pub(in crate::models) enum Protocol {
     OpenAI {
         effort: Option<String>,
         disable_thinking: bool,
+        is_openrouter: bool,
     },
     Anthropic {
         thinking_budget: Option<u32>,
@@ -69,9 +136,15 @@ impl Chat {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
+                let is_openrouter = profile
+                    .endpoint_url()
+                    .ok()
+                    .and_then(|s| url::Url::parse(s).ok())
+                    .is_some_and(|u| u.host_str() == Some("openrouter.ai"));
                 Protocol::OpenAI {
                     effort,
                     disable_thinking: disable_thinking(profile),
+                    is_openrouter,
                 }
             }
             "anthropic" => Protocol::Anthropic {
@@ -263,13 +336,16 @@ impl Codec for Protocol {
             Self::OpenAI {
                 disable_thinking,
                 effort,
+                is_openrouter,
             } => {
-                if *disable_thinking {
-                    payload["chat_template_kwargs"] = json!({"enable_thinking":false});
-                }
-                if let Some(effort) = effort {
-                    payload["reasoning_effort"] = json!(effort);
-                }
+                let openrouter = *is_openrouter || cfg.transport.is_openrouter();
+                apply_openai_reasoning(
+                    &mut payload,
+                    openrouter,
+                    *disable_thinking,
+                    effort.as_deref(),
+                    cfg.model.as_deref(),
+                );
                 openai_compat::cache(&mut payload, &cfg.cache);
                 payload["stream_options"] = json!({"include_usage":true});
                 "/chat/completions"
@@ -327,5 +403,225 @@ impl Codec for Protocol {
             calls: reply.calls.into_values().collect(),
             items: vec![assistant],
         })
+    }
+
+    fn on_mandatory_reasoning(&self, cfg: &Settings) -> bool {
+        match self {
+            Self::OpenAI {
+                is_openrouter,
+                disable_thinking: true,
+                effort: None,
+            } if *is_openrouter || cfg.transport.is_openrouter() => {
+                mark_openrouter_mandatory_reasoning(cfg.model.as_deref())
+            }
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{
+        Brain, BrainInput, Ctx, brain::MotorMode, brain::transport::is_mandatory_reasoning_body,
+    };
+    use futures::StreamExt;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn openrouter_fast_mode_sends_reasoning_disabled_by_default() {
+        let mut payload = json!({"stream": true, "messages": []});
+        apply_openai_reasoning(
+            &mut payload,
+            true,
+            true,
+            None,
+            Some("test/openrouter-fast-default-model"),
+        );
+        assert_eq!(payload["reasoning"], json!({"enabled": false}));
+        assert!(payload.get("chat_template_kwargs").is_none());
+        assert!(payload.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn openrouter_preserves_explicit_effort_and_thinking_true() {
+        let mut with_effort = json!({"stream": true, "messages": []});
+        apply_openai_reasoning(
+            &mut with_effort,
+            true,
+            true,
+            Some("high"),
+            Some("test/openrouter-explicit-effort"),
+        );
+        assert_eq!(with_effort["reasoning_effort"], json!("high"));
+        assert!(with_effort.get("reasoning").is_none());
+
+        let mut thinking_on = json!({"stream": true, "messages": []});
+        apply_openai_reasoning(
+            &mut thinking_on,
+            true,
+            false,
+            None,
+            Some("test/openrouter-thinking-on"),
+        );
+        assert!(thinking_on.get("reasoning").is_none());
+        assert!(thinking_on.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn openrouter_mandatory_reasoning_cache_switches_to_low_and_boosts_max_tokens() {
+        let model = "test/openrouter-mandatory-cache-model";
+        assert!(mark_openrouter_mandatory_reasoning(Some(model)));
+        assert!(!mark_openrouter_mandatory_reasoning(Some(model)));
+
+        let mut payload = json!({"stream": true, "max_tokens": 1000, "messages": []});
+        apply_openai_reasoning(&mut payload, true, true, None, Some(model));
+        assert_eq!(
+            payload["reasoning"],
+            json!({"effort": "low", "exclude": true})
+        );
+        assert_eq!(payload["max_tokens"], json!(3048));
+    }
+
+    #[test]
+    fn mandatory_reasoning_body_detection_requires_http_400_and_keywords() {
+        assert!(is_mandatory_reasoning_body(
+            400,
+            br#"{"error":{"message":"Reasoning is mandatory for this endpoint and cannot be disabled."}}"#
+        ));
+        assert!(!is_mandatory_reasoning_body(
+            500,
+            br#"{"error":{"message":"Reasoning is mandatory"}}"#
+        ));
+        assert!(!is_mandatory_reasoning_body(
+            400,
+            br#"{"error":{"message":"Invalid model id"}}"#
+        ));
+    }
+
+    #[tokio::test]
+    async fn openrouter_400_mandatory_reasoning_retries_once_and_caches_model() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let seen_server = seen.clone();
+
+        let server = tokio::spawn(async move {
+            for attempt in 0..3 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let header_end = loop {
+                    let n = sock.read(&mut tmp).await.unwrap();
+                    if n == 0 {
+                        break buf.len();
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let headers = String::from_utf8_lossy(&buf[..header_end]);
+                let content_len: usize = headers
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while buf.len() < header_end + content_len {
+                    let n = sock.read(&mut tmp).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let body: Value =
+                    serde_json::from_slice(&buf[header_end..header_end + content_len]).unwrap();
+                seen_server.lock().unwrap().push(body);
+
+                if attempt == 0 {
+                    let err = r#"{"error":{"message":"Reasoning is mandatory for this endpoint and cannot be disabled.","code":400}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        err.len(),
+                        err
+                    );
+                    sock.write_all(resp.as_bytes()).await.unwrap();
+                } else {
+                    let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        sse.len(),
+                        sse
+                    );
+                    sock.write_all(resp.as_bytes()).await.unwrap();
+                }
+            }
+        });
+
+        let model = "test/openrouter-retry-e2e-model";
+        let profile: ProfileConfig = serde_json::from_value(json!({
+            "adapter": "openai-compat",
+            "endpoint": format!("http://{addr}/api/v1"),
+            "model": model,
+            "thinking": false
+        }))
+        .unwrap();
+
+        let transport =
+            Transport::new(profile.endpoint_url().unwrap(), None, "authorization").unwrap();
+        let client = Chat::create(
+            Protocol::OpenAI {
+                effort: None,
+                disable_thinking: true,
+                is_openrouter: true,
+            },
+            transport,
+            &profile,
+            MotorMode::Direct,
+            media::Vision::default(),
+        )
+        .unwrap();
+
+        let ctx = Ctx {
+            budget: None,
+            memory: Default::default(),
+            execution_mode: Default::default(),
+            command_origin: None,
+            session_id: "test-openrouter-fast".into(),
+            generation_id: 1,
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+            cancellation_token: tokio_util::sync::CancellationToken::new(),
+        };
+        let input = futures::stream::iter([
+            BrainInput::Text("hello".into()),
+            BrainInput::Text("again".into()),
+        ])
+        .boxed();
+        let mut stream = client.open(ctx, input);
+        while let Some(ev) = stream.next().await {
+            ev.unwrap();
+        }
+
+        server.await.unwrap();
+        let reqs = seen.lock().unwrap();
+        assert_eq!(
+            reqs.len(),
+            3,
+            "expected 1st attempt (400), retry (200), and cached 2nd turn (200)"
+        );
+        assert_eq!(reqs[0]["reasoning"], json!({"enabled": false}));
+        assert_eq!(
+            reqs[1]["reasoning"],
+            json!({"effort": "low", "exclude": true})
+        );
+        assert_eq!(
+            reqs[2]["reasoning"],
+            json!({"effort": "low", "exclude": true})
+        );
     }
 }

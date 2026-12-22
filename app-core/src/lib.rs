@@ -7,4 +7,5 @@ pub mod shortcut;
 pub mod skills;
 pub mod state;
 pub mod stats;
+pub mod teach;
 pub mod text;

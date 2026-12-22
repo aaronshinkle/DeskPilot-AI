@@ -7,8 +7,10 @@ mod commands;
 mod engine;
 mod model;
 mod pill;
+mod teach;
 mod theme;
 mod ui;
+mod voice;
 mod watchdog;
 
 use deskpilot_app_core::state::default_path;

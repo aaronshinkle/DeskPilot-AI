@@ -173,6 +173,10 @@ pub(in crate::models) trait Codec: Clone + Send + Sync + 'static {
         completed: bool,
         done: bool,
     ) -> Result<Assistant, ModelError>;
+    /// Called on HTTP 400 indicating reasoning is mandatory; returns true to retry once.
+    fn on_mandatory_reasoning(&self, _cfg: &Settings) -> bool {
+        false
+    }
 }
 
 #[derive(Clone)]
@@ -421,6 +425,9 @@ impl<C: Codec> Client<C> {
                 .await
             {
                 Ok(reply) => reply,
+                Err(e) if e.mandatory_reasoning && self.codec.on_mandatory_reasoning(config) => {
+                    continue;
+                }
                 Err(e) if e.limited => {
                     recovery.retry(e.error)?;
                     tokio::time::sleep(std::time::Duration::from_millis(

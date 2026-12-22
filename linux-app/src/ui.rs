@@ -6,8 +6,17 @@ use crate::{
         RepeatNextAction, RunMode,
     },
     pill::{self, PILL_WINDOW_TITLE, PillActions, PillExclusion},
+    teach::{TeachRecorder, TeachState},
     theme::{self, Palette},
+    voice::{
+        LiveVoiceOp, SpeechChoice, VoiceTransition, draw_mic_level_meter,
+        transition_to_text_only, transition_to_voice,
+    },
     watchdog::{EmergencyWatchdog, StopTrigger},
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 use deskpilot_app_core::{
     catalog,
@@ -27,6 +36,8 @@ pub struct DeskPilotApp {
     rx: mpsc::Receiver<EngineEvent>,
     active_run: Option<ActiveRun>,
     watchdog: Option<EmergencyWatchdog>,
+    teach_recorder: Option<TeachRecorder>,
+    teach_describe_cancel: Option<Arc<AtomicBool>>,
     pill_exclusion: PillExclusion,
     theme_applied: Option<bool>,
     startup_health_sent: bool,
@@ -63,6 +74,7 @@ impl DeskPilotApp {
             }
         }
         model.key_saved = engine::refresh_key_status();
+        model.refresh_voice_availability();
         let (tx, rx) = mpsc::channel();
         Self {
             model,
@@ -70,6 +82,8 @@ impl DeskPilotApp {
             rx,
             active_run: None,
             watchdog: None,
+            teach_recorder: None,
+            teach_describe_cancel: None,
             pill_exclusion: PillExclusion::default(),
             theme_applied: None,
             startup_health_sent: false,
@@ -122,7 +136,11 @@ impl DeskPilotApp {
     }
 
     fn start_task(&mut self, ctx: &egui::Context) {
-        if self.model.is_running_or_waiting() {
+        if self.model.is_running_or_waiting() || self.model.is_teaching() {
+            return;
+        }
+        if self.model.run_mode == RunMode::VoiceMode {
+            self.start_voice_session(ctx);
             return;
         }
         let raw_prompt = self.model.prompt.trim().to_owned();
@@ -142,9 +160,199 @@ impl DeskPilotApp {
         self.launch_engine_session(round_prompt, ctx);
     }
 
+    fn start_voice_session(&mut self, ctx: &egui::Context) {
+        if self.model.is_running_or_waiting() || self.model.is_teaching() {
+            return;
+        }
+        self.model.refresh_voice_availability();
+        if !self.model.voice_availability.ready {
+            self.model
+                .push_log(LogKind::System, format!("VOICE: {}", self.model.voice_availability.summary));
+            return;
+        }
+        if let Some(wd) = &self.watchdog {
+            wd.clear_trigger();
+        }
+        let _ = engine::apply_provider_model(&self.model.provider_id, &self.model.model_slug);
+        self.model.run_mode = RunMode::VoiceMode;
+        self.model.pending_text_only = false;
+        self.model.pending_voice_after_stop = false;
+        self.model.begin_run("Voice session");
+        self.model.status_text = "LISTENING".into();
+        self.launch_engine_session(String::new(), ctx);
+    }
+
+    fn handle_voice_mode_click(&mut self, ctx: &egui::Context) {
+        if self.model.is_teaching() {
+            self.model
+                .push_log(LogKind::System, "Finish or cancel Teach before switching to Voice Mode.");
+            return;
+        }
+        let active = self.model.is_running_or_waiting() || self.active_run.is_some();
+        let currently_voice = self.model.run_mode == RunMode::VoiceMode;
+        match transition_to_voice(active, currently_voice, self.model.pending_text_only) {
+            VoiceTransition::SwitchIdle { .. } => {
+                self.model.run_mode = RunMode::VoiceMode;
+                self.start_voice_session(ctx);
+            }
+            VoiceTransition::GracefulStopThenVoice => {
+                self.model.pending_voice_after_stop = true;
+                self.model.push_log(
+                    LogKind::System,
+                    "VOICE: Stopping the current typed task gracefully, then starting Voice Mode...",
+                );
+                self.model.status_text = "SWITCHING TO VOICE...".into();
+                // Ordinary graceful stop (not emergency).
+                if let Some(run) = self.active_run.take() {
+                    run.stop();
+                }
+                if self.model.repeat_waiting_until.is_some() {
+                    self.model.end_repeat_series("switched to Voice Mode");
+                }
+            }
+            VoiceTransition::ResumeVoiceListening => {
+                self.model.pending_text_only = false;
+                self.model.muted = false;
+                if let Some(run) = &self.active_run {
+                    run.send_voice_op(LiveVoiceOp::VoiceAgain);
+                }
+                self.model.push_log(LogKind::System, "VOICE: Listening again.");
+            }
+            VoiceTransition::TextOnlyGraceful | VoiceTransition::Noop => {}
+        }
+    }
+
+    fn handle_text_only_click(&mut self) {
+        let active = self.model.is_running_or_waiting() || self.active_run.is_some();
+        let currently_voice = self.model.run_mode == RunMode::VoiceMode;
+        match transition_to_text_only(active, currently_voice, self.model.pending_text_only) {
+            VoiceTransition::SwitchIdle { .. } => {
+                self.model.run_mode = RunMode::TextOnly;
+                self.model.pending_voice_after_stop = false;
+                self.model.pending_text_only = false;
+                self.model.mic_level = 0.0;
+                self.model.save_state();
+            }
+            VoiceTransition::TextOnlyGraceful => {
+                self.model.pending_text_only = true;
+                self.model.muted = true;
+                self.model.mic_level = 0.0;
+                self.model.push_log(
+                    LogKind::System,
+                    "VOICE: Text Only — microphone off immediately; any active task finishes first.",
+                );
+                if let Some(run) = &self.active_run {
+                    run.send_voice_op(LiveVoiceOp::TextOnly);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_toggle_mute(&mut self) {
+        self.model.toggle_mute();
+        if self.model.muted {
+            self.model.mic_level = 0.0;
+        }
+        if let Some(run) = &self.active_run {
+            run.send_voice_op(LiveVoiceOp::SetMuted(self.model.muted));
+        }
+    }
+
+    fn start_teach(&mut self) {
+        if self.model.is_running_or_waiting() || self.model.is_teaching() {
+            return;
+        }
+        self.teach_recorder = Some(TeachRecorder::start());
+        self.model.teach_state = TeachState::Watching;
+        self.model.teach_clicks = 0;
+        self.model.status_text = "TEACHING".into();
+        self.model.push_log(
+            LogKind::System,
+            "TEACH: Watching clicks, scrolls, named keys & shortcuts (typed characters are NEVER recorded; frames stay in RAM only).",
+        );
+    }
+
+    fn toggle_teach_pause(&mut self) {
+        if let Some(rec) = &self.teach_recorder {
+            let next = !rec.is_paused();
+            rec.set_paused(next);
+            self.model.teach_state = if next {
+                TeachState::Paused
+            } else {
+                TeachState::Watching
+            };
+            self.model.push_log(
+                LogKind::System,
+                if next {
+                    "TEACH: Paused (nothing recorded; waiting frames discarded)."
+                } else {
+                    "TEACH: Watching again."
+                },
+            );
+        }
+    }
+
+    fn finish_teach(&mut self, ctx: &egui::Context) {
+        let Some(rec) = self.teach_recorder.take() else {
+            return;
+        };
+        let steps = rec.finish();
+        if steps.is_empty() {
+            self.model.teach_state = TeachState::Off;
+            self.model.status_text = "AGENT READY".into();
+            self.model.push_log(
+                LogKind::System,
+                "TEACH: No actions were recorded. Try clicking through the task outside DeskPilot.",
+            );
+            return;
+        }
+        self.model.teach_state = TeachState::Writing;
+        self.model.status_text = "WRITING SKILL...".into();
+        self.model.push_log(
+            LogKind::System,
+            format!(
+                "TEACH: Recorded {} steps. Asking {} to draft a reusable skill (up to 3 min, cancelable)...",
+                steps.len(),
+                self.model.model_slug
+            ),
+        );
+        let cancel = engine::spawn_describe_lesson(
+            steps,
+            self.model.model_slug.clone(),
+            self.tx.clone(),
+            ctx.clone(),
+        );
+        self.teach_describe_cancel = Some(cancel);
+    }
+
+    fn cancel_teach(&mut self) {
+        if let Some(rec) = self.teach_recorder.take() {
+            rec.cancel();
+        }
+        if let Some(c) = self.teach_describe_cancel.take() {
+            c.store(true, Ordering::Release);
+        }
+        self.model.teach_state = TeachState::Off;
+        self.model.teach_clicks = 0;
+        self.model.status_text = "AGENT READY".into();
+        self.model
+            .push_log(LogKind::System, "TEACH: Cancelled and discarded all frames.");
+    }
+
     fn launch_engine_session(&mut self, prompt: String, ctx: &egui::Context) {
         let notes = self.model.current_notes();
-        match ActiveRun::start(prompt, notes, self.tx.clone(), ctx.clone()) {
+        let voice = self.model.run_mode == RunMode::VoiceMode;
+        match ActiveRun::start(
+            prompt,
+            notes,
+            voice,
+            self.model.speech_choice,
+            self.model.fast_mode,
+            self.model.muted,
+            self.tx.clone(),
+            ctx.clone(),
+        ) {
             Ok(run) => self.active_run = Some(run),
             Err(e) => {
                 self.model.push_log(LogKind::Error, e.clone());
@@ -224,8 +432,36 @@ impl DeskPilotApp {
                         );
                     }
                 }
+                EngineEvent::MicLevel(level) => {
+                    self.model.mic_level = if self.model.muted { 0.0 } else { level };
+                }
+                EngineEvent::TeachDraft { name, steps } => {
+                    self.teach_describe_cancel = None;
+                    self.model.teach_state = TeachState::Off;
+                    self.model.teach_clicks = 0;
+                    self.model.status_text = "AGENT READY".into();
+                    self.model.push_log(
+                        LogKind::System,
+                        format!("TEACH: Draft ready (\"{name}\") — review in Memory & Skills before saving."),
+                    );
+                    self.model.open_teach_draft(name, steps);
+                }
+                EngineEvent::TeachError(err) => {
+                    self.teach_describe_cancel = None;
+                    self.model.teach_state = TeachState::Off;
+                    self.model.teach_clicks = 0;
+                    self.model.status_text = "AGENT READY".into();
+                    self.model.push_log(LogKind::Error, format!("TEACH: {err}"));
+                }
                 EngineEvent::Finished { result, summary } => {
                     self.active_run = None;
+                    self.model.mic_level = 0.0;
+                    let switch_to_voice = self.model.pending_voice_after_stop;
+                    self.model.pending_voice_after_stop = false;
+                    if self.model.pending_text_only {
+                        self.model.pending_text_only = false;
+                        self.model.run_mode = RunMode::TextOnly;
+                    }
                     let wd_triggered = self
                         .watchdog
                         .as_ref()
@@ -243,7 +479,11 @@ impl DeskPilotApp {
                                 ),
                             );
                         }
-                        RepeatNextAction::Done(_) => {}
+                        RepeatNextAction::Done(_) => {
+                            if switch_to_voice {
+                                self.start_voice_session(ctx);
+                            }
+                        }
                     }
                 }
             }
@@ -438,6 +678,30 @@ impl DeskPilotApp {
                     .size(12.0)
                     .color(p.text_muted),
                 );
+                if self.model.teach_draft_unsaved {
+                    Frame::new()
+                        .fill(p.input)
+                        .stroke(Stroke::new(1.0_f32, p.accent))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("Unsaved Teach draft — review steps below and click Save to keep it.")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(p.accent),
+                            );
+                            for check in &self.model.teach_check_lines {
+                                ui.label(
+                                    RichText::new(check)
+                                        .size(11.5)
+                                        .strong()
+                                        .color(p.warn),
+                                );
+                            }
+                        });
+                    ui.add_space(6.0);
+                }
                 if !self.model.skills_error.is_empty() {
                     ui.add_space(6.0);
                     Frame::new()
@@ -578,7 +842,9 @@ impl DeskPilotApp {
         }
 
         let status_label = self.model.pill_status_label();
-        let dot_color = if self.model.repeat_waiting_until.is_some() {
+        let dot_color = if self.model.is_teaching() {
+            p.warn
+        } else if self.model.repeat_waiting_until.is_some() {
             p.warn
         } else if self.model.running {
             p.accent
@@ -589,14 +855,16 @@ impl DeskPilotApp {
         };
         let repeat_active = self.model.is_repeating();
         let muted = self.model.muted;
+        let mic_level = self.model.mic_level;
         let running_or_waiting = self.model.is_running_or_waiting();
+        let teach_state = self.model.teach_state;
         let mut actions = PillActions::default();
 
         ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("deskpilot-floating-pill"),
             egui::ViewportBuilder::default()
                 .with_title(PILL_WINDOW_TITLE)
-                .with_inner_size([380.0, 48.0])
+                .with_inner_size([450.0, 48.0])
                 .with_position([540.0, 24.0])
                 .with_decorations(false)
                 .with_always_on_top()
@@ -614,7 +882,9 @@ impl DeskPilotApp {
                             dot_color,
                             repeat_active,
                             muted,
+                            mic_level,
                             running_or_waiting,
+                            teach_state,
                         );
                     });
             },
@@ -828,6 +1098,15 @@ impl eframe::App for DeskPilotApp {
                             if ui.button("Apply Model").clicked() {
                                 apply_model = true;
                             }
+                            if ui
+                                .checkbox(&mut self.model.fast_mode, "⚡ Fast Mode")
+                                .on_hover_text(
+                                    "OpenRouter Auto Fast Mode: sends reasoning: {enabled: false} and automatically falls back to effort: low + exclude: true for mandatory-reasoning models",
+                                )
+                                .changed()
+                            {
+                                self.model.save_state();
+                            }
                         });
 
                         ui.add_space(6.0);
@@ -1025,12 +1304,106 @@ impl eframe::App for DeskPilotApp {
                             });
                         });
 
-                        ui.add_space(8.0);
-                        // Mode + Action Buttons Row
+                        ui.add_space(6.0);
+                        // Stage 5 Voice row: Speech choice selector + Mic mute/level + availability status
                         ui.horizontal_wrapped(|ui| {
-                            ui.radio_value(&mut self.model.run_mode, RunMode::TextOnly, "Text Only");
-                            ui.radio_value(&mut self.model.run_mode, RunMode::VoiceMode, "Voice Mode")
-                                .on_hover_text("Microphone & Whisper voice arrive in Stage 5");
+                            ui.label(
+                                RichText::new("SPEECH")
+                                    .size(10.5)
+                                    .strong()
+                                    .color(p.text_muted),
+                            );
+                            egui::ComboBox::from_id_salt("speech_choice_combo")
+                                .width(200.0)
+                                .selected_text(self.model.speech_choice.label())
+                                .show_ui(ui, |ui| {
+                                    for choice in SpeechChoice::ALL {
+                                        if ui
+                                            .selectable_label(
+                                                self.model.speech_choice == *choice,
+                                                choice.label(),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.model.set_speech_choice(*choice);
+                                        }
+                                    }
+                                });
+
+                            // Mic mute button (always mic icon; slashed circle ONLY when muted) + level meter
+                            let (mic_rect, mic_resp) =
+                                ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::click());
+                            pill::draw_mic_icon(
+                                ui.painter(),
+                                mic_rect.shrink(2.0),
+                                self.model.muted,
+                                if self.model.muted {
+                                    p.text_muted
+                                } else {
+                                    p.text_primary
+                                },
+                            );
+                            if mic_resp
+                                .on_hover_text(if self.model.muted {
+                                    "Microphone muted — click to unmute"
+                                } else {
+                                    "Microphone active — click to mute"
+                                })
+                                .clicked()
+                            {
+                                self.handle_toggle_mute();
+                            }
+                            draw_mic_level_meter(ui, self.model.mic_level, self.model.muted, 48.0, 8.0);
+
+                            let avail_col = if self.model.voice_availability.ready {
+                                p.ok
+                            } else {
+                                p.text_muted
+                            };
+                            ui.label(
+                                RichText::new(&self.model.voice_availability.summary)
+                                    .size(11.0)
+                                    .color(avail_col),
+                            );
+                        });
+
+                        ui.add_space(8.0);
+                        // Mode + Teach + Action Buttons Row
+                        ui.horizontal_wrapped(|ui| {
+                            let is_text = self.model.run_mode == RunMode::TextOnly;
+                            let text_btn = egui::Button::new(
+                                RichText::new("Text Only")
+                                    .size(12.0)
+                                    .color(if is_text { Color32::WHITE } else { p.text_primary }),
+                            )
+                            .fill(if is_text { p.accent } else { p.input })
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .corner_radius(CornerRadius::same(8));
+                            if ui
+                                .add(text_btn)
+                                .on_hover_text("Turn microphone off immediately; any running voice task finishes first")
+                                .clicked()
+                            {
+                                self.handle_text_only_click();
+                            }
+
+                            let is_voice = self.model.run_mode == RunMode::VoiceMode;
+                            let voice_btn = egui::Button::new(
+                                RichText::new("Voice Mode")
+                                    .size(12.0)
+                                    .color(if is_voice { Color32::WHITE } else { p.text_primary }),
+                            )
+                            .fill(if is_voice { p.accent } else { p.input })
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .corner_radius(CornerRadius::same(8));
+                            if ui
+                                .add(voice_btn)
+                                .on_hover_text("Start listening (gracefully stops any typed task first)")
+                                .clicked()
+                            {
+                                self.handle_voice_mode_click(ctx);
+                            }
+
                             if ui
                                 .checkbox(&mut self.model.show_hud, "Show HUD Pill")
                                 .on_hover_text(
@@ -1043,6 +1416,8 @@ impl eframe::App for DeskPilotApp {
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let active_or_waiting = self.model.is_running_or_waiting();
+                                let teaching = self.model.is_teaching();
+
                                 let stop_btn = egui::Button::new(
                                     RichText::new("■  EMERGENCY STOP")
                                         .strong()
@@ -1055,13 +1430,15 @@ impl eframe::App for DeskPilotApp {
                                     p.danger_bg
                                 })
                                 .corner_radius(CornerRadius::same(10))
-                                .min_size(Vec2::new(170.0, 36.0));
+                                .min_size(Vec2::new(165.0, 36.0));
                                 if ui.add_enabled(active_or_waiting, stop_btn).clicked() {
                                     self.stop_task_with_source(ctx, "Stop button");
                                 }
 
-                                let can_run =
-                                    !active_or_waiting && !self.model.prompt.trim().is_empty();
+                                let can_run = !active_or_waiting
+                                    && !teaching
+                                    && (self.model.run_mode == RunMode::VoiceMode
+                                        || !self.model.prompt.trim().is_empty());
                                 let run_btn = egui::Button::new(
                                     RichText::new("▶  Run Task")
                                         .strong()
@@ -1070,9 +1447,61 @@ impl eframe::App for DeskPilotApp {
                                 )
                                 .fill(p.accent)
                                 .corner_radius(CornerRadius::same(10))
-                                .min_size(Vec2::new(135.0, 36.0));
+                                .min_size(Vec2::new(125.0, 36.0));
                                 if ui.add_enabled(can_run, run_btn).clicked() {
                                     run_now = true;
+                                }
+
+                                // Teach button (visible whenever idle, including Voice Mode)
+                                if !active_or_waiting {
+                                    match self.model.teach_state {
+                                        TeachState::Off => {
+                                            let teach_btn = egui::Button::new(
+                                                RichText::new("🎓 Teach")
+                                                    .strong()
+                                                    .size(12.5)
+                                                    .color(p.text_primary),
+                                            )
+                                            .fill(p.input)
+                                            .stroke(Stroke::new(1.0_f32, p.border))
+                                            .corner_radius(CornerRadius::same(10))
+                                            .min_size(Vec2::new(92.0, 36.0));
+                                            if ui
+                                                .add(teach_btn)
+                                                .on_hover_text("Demonstrate a task once so the AI drafts a reusable skill (typed chars never recorded; frames kept in RAM only)")
+                                                .clicked()
+                                            {
+                                                self.start_teach();
+                                            }
+                                        }
+                                        TeachState::Watching | TeachState::Paused => {
+                                            if ui.button("Cancel").clicked() {
+                                                self.cancel_teach();
+                                            }
+                                            let p_lbl = if self.model.teach_state == TeachState::Paused {
+                                                "Resume"
+                                            } else {
+                                                "Pause"
+                                            };
+                                            if ui.button(p_lbl).clicked() {
+                                                self.toggle_teach_pause();
+                                            }
+                                            let done_btn = egui::Button::new(
+                                                RichText::new("✓ Done")
+                                                    .strong()
+                                                    .color(Color32::WHITE),
+                                            )
+                                            .fill(p.accent);
+                                            if ui.add(done_btn).clicked() {
+                                                self.finish_teach(ctx);
+                                            }
+                                        }
+                                        TeachState::Writing => {
+                                            if ui.button("Cancel Write-up").clicked() {
+                                                self.cancel_teach();
+                                            }
+                                        }
+                                    }
                                 }
                             });
                         });
@@ -1236,17 +1665,46 @@ impl eframe::App for DeskPilotApp {
         self.render_api_keys_modal(ctx, &p);
         self.render_skills_modal(ctx, &p);
 
+        // Poll live Teach recorder click count and auto-finish if 15 min / 400 events reached.
+        let mut teach_auto_finish = false;
+        if let Some(rec) = &self.teach_recorder {
+            self.model.teach_clicks = rec.clicks();
+            if rec.is_full() {
+                teach_auto_finish = true;
+            }
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        if teach_auto_finish {
+            self.model.push_log(
+                LogKind::System,
+                "TEACH: Reached limit (15 minutes or 400 events) — drafting skill now.",
+            );
+            self.finish_teach(ctx);
+        }
+
         let pill_actions = self.render_floating_pill(ctx, &p);
         if pill_actions.stop {
             self.stop_task_with_source(ctx, "Pill Stop button");
         }
         if pill_actions.toggle_mute {
-            self.model.toggle_mute();
+            self.handle_toggle_mute();
         }
         if pill_actions.toggle_repeat {
             if self.model.pill_repeat_clicked().is_some() {
                 run_now = true;
             }
+        }
+        if pill_actions.teach_start {
+            self.start_teach();
+        }
+        if pill_actions.teach_done {
+            self.finish_teach(ctx);
+        }
+        if pill_actions.teach_pause {
+            self.toggle_teach_pause();
+        }
+        if pill_actions.teach_cancel {
+            self.cancel_teach();
         }
 
         if recheck_health {
@@ -1261,6 +1719,7 @@ impl eframe::App for DeskPilotApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.cancel_teach();
         self.stop_task();
         if let Some(mut wd) = self.watchdog.take() {
             wd.stop();

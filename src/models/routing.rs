@@ -447,6 +447,11 @@ impl Selected {
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned),
                 disable_thinking: brain::transport::disable_thinking(profile),
+                is_openrouter: profile
+                    .endpoint_url()
+                    .ok()
+                    .and_then(|s| url::Url::parse(s).ok())
+                    .is_some_and(|u| u.host_str() == Some("openrouter.ai")),
             },
             _ => return Err(ModelError::Config("Unknown brain adapter".into())),
         };

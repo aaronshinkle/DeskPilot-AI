@@ -221,6 +221,10 @@ impl Transport {
         matches!(self.base.scheme(), "ws" | "wss")
     }
 
+    pub(in crate::models) fn is_openrouter(&self) -> bool {
+        self.base.host_str() == Some("openrouter.ai")
+    }
+
     fn url(&self, path: &str) -> String {
         let base = self.base.as_str().trim_end_matches('/');
         if path == "/api/chat" {
@@ -392,12 +396,25 @@ fn check_error(value: &Value, prefix: &str) -> Result<(), ModelError> {
     Err(ModelError::Protocol(provider_message(prefix, error)))
 }
 
-async fn http_error(response: reqwest::Response) -> ModelError {
+pub(in crate::models) fn is_mandatory_reasoning_body(code: u16, body: &[u8]) -> bool {
+    if code != 400 {
+        return false;
+    }
+    let lower = String::from_utf8_lossy(body).to_ascii_lowercase();
+    lower.contains("reasoning")
+        && (lower.contains("mandatory")
+            || lower.contains("cannot be disabled")
+            || lower.contains("cannot disable")
+            || lower.contains("must be enabled")
+            || lower.contains("is required"))
+}
+
+async fn http_error_detail(response: reqwest::Response) -> (ModelError, bool) {
     let code = response.status().as_u16();
     let status = format!("HTTP {code}");
     // The transcription streaming probe matches these exact strings to retry.
     if matches!(code, 400 | 422 | 501) && response.url().path().ends_with("/audio/transcriptions") {
-        return ModelError::Transport(status);
+        return (ModelError::Transport(status), false);
     }
     let mut body = Vec::new();
     let mut reader = response
@@ -405,14 +422,19 @@ async fn http_error(response: reqwest::Response) -> ModelError {
         .map_err(io::Error::other)
         .into_async_read()
         .take(4096);
-    if reader.read_to_end(&mut body).await.is_ok()
-        && let Ok(value) = trace::json("http_error", None, body.len(), || {
+    if reader.read_to_end(&mut body).await.is_ok() {
+        let mandatory = is_mandatory_reasoning_body(code, &body);
+        if let Ok(value) = trace::json("http_error", None, body.len(), || {
             serde_json::from_slice(&body)
-        })
-    {
-        return ModelError::Transport(provider_message(&status, &value["error"]));
+        }) {
+            return (
+                ModelError::Transport(provider_message(&status, &value["error"])),
+                mandatory,
+            );
+        }
+        return (ModelError::Transport(status), mandatory);
     }
-    ModelError::Transport(status)
+    (ModelError::Transport(status), false)
 }
 
 fn ws_error(_: WsError) -> ModelError {
@@ -498,6 +520,7 @@ pub struct Records {
 pub(in crate::models) struct AttemptError {
     pub error: ModelError,
     pub limited: bool,
+    pub mandatory_reasoning: bool,
 }
 
 impl From<ModelError> for AttemptError {
@@ -505,6 +528,7 @@ impl From<ModelError> for AttemptError {
         Self {
             error,
             limited: false,
+            mandatory_reasoning: false,
         }
     }
 }
@@ -512,6 +536,7 @@ impl From<ModelError> for AttemptError {
 impl AttemptError {
     pub(in crate::models) fn non_retryable(mut self) -> Self {
         self.limited = false;
+        self.mandatory_reasoning = false;
         self
     }
 
@@ -523,7 +548,11 @@ impl AttemptError {
                     Some("429" | "rate_limit_exceeded" | "rate_limit_error" | "rate_limit")
                 )
         });
-        Self { error, limited }
+        Self {
+            error,
+            limited,
+            mandatory_reasoning: false,
+        }
     }
 }
 
@@ -566,9 +595,11 @@ impl Records {
         trace::http_status(response.status().as_u16());
         if !response.status().is_success() {
             let limited = response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS;
+            let (error, mandatory_reasoning) = http_error_detail(response).await;
             return Err(AttemptError {
-                error: http_error(response).await,
+                error,
                 limited,
+                mandatory_reasoning,
             });
         }
         let single = response
