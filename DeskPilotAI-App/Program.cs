@@ -1,0 +1,313 @@
+using System;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Markup;
+using System.Windows.Threading;
+using System.Collections.Generic;
+
+namespace DeskPilot {
+internal sealed partial class Program {
+ [DllImport("user32")] static extern bool SetWindowDisplayAffinity(IntPtr h,uint a);
+ [DllImport("user32")] static extern bool GetWindowDisplayAffinity(IntPtr h,out uint a);
+ [DllImport("user32")] static extern int GetWindowLong(IntPtr h,int i);
+ [DllImport("user32")] static extern int SetWindowLong(IntPtr h,int i,int value);
+ [DllImport("user32")] static extern IntPtr GetMessageExtraInfo();
+ [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+ [DllImport("user32")] static extern bool SetForegroundWindow(IntPtr h);
+ [DllImport("user32",CharSet=CharSet.Unicode)] static extern bool SetProp(IntPtr h,string name,IntPtr value);
+ const long Marker=0x44445645;
+ const int NoActivate=0x08000000,Transparent=32;
+ readonly DispatcherTimer restore=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(95)};
+ readonly Window main=Load("Main"),pill=Load("Pill");
+ IntPtr handle,target;
+ TextBox entry,task;
+ LogView output;
+ static string config;
+ string status="Ready",state="",prompt="";
+ bool active,editing,paused,closing,continuing;
+ volatile bool cancel;
+ volatile Engine engine;
+ volatile Emergency guard;
+ static Button Btn(Window w,string name){return (Button)w.FindName(name);}
+ static void Show(Window w,string name,bool visible){((UIElement)w.FindName(name)).Visibility=visible?Visibility.Visible:Visibility.Collapsed;}
+ void Style(int bit,bool add){
+    int old=GetWindowLong(handle,-20),next=add?old|bit:old&~bit;
+    if(old!=next)SetWindowLong(handle,-20,next);
+ }
+ IntPtr Hook(IntPtr h,int msg,IntPtr a,IntPtr b,ref bool handled){
+    if(msg==0x312 && a.ToInt32()==912 && h==handle){handled=true;if(!active||!voice)Listen();return IntPtr.Zero;}
+    if(h==handle && msg==0x8000+173 && a.ToInt64()==Marker && active){
+        Style(Transparent,true);restore.Stop();restore.Start();handled=true;return new IntPtr(1);
+    }
+    if(h==handle && msg==0x21 && !entry.IsVisible){
+        handled=true;return new IntPtr(3);
+    }
+    if(((msg>=0x200 && msg<=0x20e)||(msg>=0x100 && msg<=0x109)) && GetMessageExtraInfo().ToInt64()==Marker)handled=true;
+    return IntPtr.Zero;
+ }
+ void Publish(){
+    var g=guard;var button=Btn(pill,"Stop");
+    if(g==null)return;
+    // With the pill hidden there is no Stop button on it to watch.
+    if(!button.IsVisible || button.ActualWidth==0){g.PublishButton(IntPtr.Zero,0,0,0,0);return;}
+    var a=button.PointToScreen(new Point());
+    var b=button.PointToScreen(new Point(button.ActualWidth,button.ActualHeight));
+    g.PublishButton(handle,(int)a.X,(int)a.Y,(int)b.X,(int)b.Y);
+ }
+ void Draw(){
+    bool input=(!active&&!voice&&pillOpen)||editing;
+    ((TextBlock)pill.FindName("Status")).Text=status+(active&&rounds!=0?"  \u00B7  "+(rounds>0?round+"/"+rounds:"round "+round):"");TaskBadge();DrawRepeat();
+    foreach(var w in new[]{main,pill}){
+        Show(w,"Stop",active);Show(w,"Pause",active&&!editing&&!between);Show(w,"Run",w==main?!active||editing:input);
+        Btn(w,"Pause").ToolTip=paused?"Resume":"Pause";
+    }
+    Btn(main,"Pause").Content=paused?"Resume":"Pause";
+    Btn(pill,"Pause").Content=paused?"\uE768":"\uE769";
+    Btn(pill,"Edit").Content=editing?"\uE711":"\uE70F";
+    Btn(pill,"Edit").ToolTip=editing?"Cancel edit and pause":active?"Change the task":pillOpen?"Hide the task box":"Type a task";
+    Show(pill,"Edit",active?!between&&(!paused&&next!=false||editing):!voice);Show(pill,"Entry",input);Show(pill,"Status",!input);
+    ((System.Windows.Shapes.Shape)pill.FindName("Dot")).Fill=Paint(paused||status=="Needs you"?"#FBBF24":active?"#8B7CFF":status=="Failed"?"#F87171":"#34D399");
+    Show(pill,"Hint",input && entry.Text.Length==0);
+    task.IsReadOnly=active&&!editing;
+    DrawVoice();DrawTeach();
+    Style(NoActivate,!input||teach!=TeachState.Off);
+    pill.UpdateLayout();Publish();
+ }
+ internal static System.Windows.Media.Brush Paint(string hex){hex=Theme.Color(hex);var b=(System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFromString(hex);b.Freeze();return b;}
+ readonly System.Text.StringBuilder pending=new System.Text.StringBuilder();
+ void Line(string tag,string s,string kind="SYS"){
+    Flush();Write(tag,s,kind);
+ }
+ void Write(string tag,string s,string kind){output.Append(tag,s,kind,Check("ChkAutoScroll"));}
+ // The answer arrives in pieces; the console shows whole lines.
+ void Answer(string s){
+    pending.Append(s.Replace("\r",""));
+    while(true){
+        var all=pending.ToString();int i=all.IndexOf('\n');if(i<0)return;
+        pending.Remove(0,i+1);if(i>0){Write("TASK",all.Substring(0,i),"OUT");Progress(all.Substring(0,i));}
+    }
+ }
+ void Flush(){var s=pending.ToString();pending.Clear();if(s.Trim().Length>0){Write("TASK",s,"OUT");Progress(s);}}
+ void Stop(){Quiet();if(!active)return;cancel=true;var g=guard;if(g!=null)g.Stop();}
+ void Send(Engine.Op op,string s=""){
+    try{var e=engine;if(e==null||cancel)return;e.Send(op,s);}
+    catch(InvalidOperationException){Line("TASK","The session ended before the command arrived.");}
+ }
+ void Run(string s,bool listen=false,bool again=false){
+    if(!listen && string.IsNullOrWhiteSpace(s)|| (active&&!editing))return;
+    if(teach!=TeachState.Off){Line("TEACH","Teaching is on. Click Done or the X on the pill first.","WARN");return;}
+    if(!active&&!again&&!PlanRepeat(listen))return;
+    prompt=s.Trim();task.Text=prompt;entry.Clear();
+    if(active){editing=false;Send(Engine.Op.Command,prompt);Line("TASK","New instruction: "+prompt,"CMD");Remember(prompt);Progress("New instruction: "+prompt);}
+    else{
+        next=null;spoke=false;pillOpen=true;Quiet();voice=listen;muted=false;relay.Muted=false;speechNow=speech;relay.Large=speech=="large";hushed=false;Environment.SetEnvironmentVariable("DESKPILOT_SPEECH",speech);reply.Clear();active=true;cancel=false;continuing=false;state="";Line("TASK",listen?"Listening for a spoken task.":again?RoundName+": "+prompt:"Task: "+prompt,"CMD");between=again;if(!again)BeginRun(listen);
+        ThreadPool.QueueUserWorkItem(delegate{Worker();});
+    }
+    status=listen?"Starting voice...":"Starting...";Draw();if(again)return;
+#if !FIXTURE
+    if(main.IsActive){minimised=true;main.WindowState=WindowState.Minimized;}
+    if(target==new WindowInteropHelper(main).Handle)target=IntPtr.Zero;
+    if(target!=IntPtr.Zero)SetForegroundWindow(target);
+    target=IntPtr.Zero;StartReplay();
+#endif
+ }
+ void Post(Action f){main.Dispatcher.BeginInvoke(f);}
+ void Worker(){
+    string final="failed",source="Stop button";Emergency g=null;Engine e=null;
+    if(!voice)StayAwake(true);
+    try{
+        if(round>1&&!WaitRound(ref source)){final="stopped";return;}
+        if(manual||recording){Post(delegate{Line("RECORD","Ending the screen recording first; a run and the recorder cannot share the desktop.");});RecorderOff();Post(delegate{SetRecording("IDLE","");});}
+        #if !FIXTURE
+        if(voice&&speechNow=="online")Post(delegate{Line("VOICE","Using online speech recognition: what you say is sent to OpenRouter.");});
+        else if(voice){
+            Post(delegate{Line("VOICE",relay.Large?"Starting local speech recognition (large model).":"Starting local speech recognition.");});
+            var ready=relay.BeginStartup(25000);
+            while(!ready.Wait(50))if(cancel){final="stopped";return;}
+            if(!ready.Result){
+                Post(delegate{Line("VOICE","Speech recognition unavailable. "+relay.LastError+" Voice task not started. Retry or select Text Only.","WARN");if(run!=null)run.Error="Speech recognition unavailable.";});return;
+            }
+        }
+#endif
+        if(cancel){final="stopped";return;}
+        e=new Engine(config,RoundText(prompt),Notes(saved.Rules,saved.Skills),voice);
+        engine=e;g=new Emergency(e);guard=g;
+        var b=bridge;bridge=null;if(b!=null){if((int)b.Trigger!=0)g.Stop();b.Dispose();}
+        if(cancel)g.Stop();
+        Post(Publish);
+        while(true){
+            var item=e.Poll();
+            if(item!=null){
+                if((string)item["event"]=="finished")final=(string)item["result"];
+                else Post(delegate{Event(item);});
+            }else if(e.Done){
+                var tail=e.Poll();
+                if(tail==null)break;
+                if((string)tail["event"]=="finished")final=(string)tail["result"];
+                else Post(delegate{Event(tail);});
+            }else Thread.Sleep(10);
+        }
+#if FIXTURE
+        var sinceStop=g.SinceStop;if(sinceStop>=0)Console.WriteLine("stopped in "+sinceStop+" ms");
+#endif
+        if((int)g.Trigger!=0){final="stopped";source=g.Trigger==Emergency.Source.Button?"Stop button":g.Trigger==Emergency.Source.Escape?"Escape key":"emergency hotkey";}
+    }catch(Exception){
+        if(g!=null)g.Stop();else if(e!=null)e.Stop();
+        Post(delegate{Line("TASK","Could not start or monitor the engine. Check the DLL and emergency controls.","DANGER");if(run!=null&&run.Error.Length==0)run.Error="The engine could not be started.";});
+    }finally{
+        var old=bridge;bridge=null;if(old!=null)old.Dispose();
+        // The stop keys stay watched until the next round has its own guard.
+        if(rounds!=0&&g!=null&&!cancel&&final!="stopped")try{bridge=new Emergency(null);}catch(InvalidOperationException){}
+        bool hit=g!=null&&(int)g.Trigger!=0;
+        if(g!=null)g.Dispose();
+        StayAwake(false);
+        Post(delegate{
+            bool speak=speakNext&&!closing;speakNext=false;if(speak&&final=="stopped")source="switched to Voice Mode";
+            bool more=!speak&&Another(final,hit);
+            Quiet();Flush();if(more)reply.Clear();else if(!spoke||final=="stopped")SpeakReply(final);if(next.HasValue)voice=next.Value;next=null;muted=false;SyncRelay();entry.Clear();engine=null;guard=bridge;active=paused=editing=continuing=false;
+            status=final=="completed"?"Done":final=="needs_input"?"Needs you":final=="stopped"?"Stopped":final=="ended"?"Ready":"Failed";
+            Line("TASK",final=="ended"?"Voice session closed.":"Run ended: "+status+".");EndRun(final,source,more);
+            if(more){round++;Run(prompt,false,true);return;}
+            guard=null;SeriesDone();RestoreMain();Draw();
+            if(closing)main.Close();else if(speak)Run("",true);
+        });
+    }
+ }
+ void Event(Dictionary<string,object> item){
+    switch((string)item["event"]){
+      case "answer": reply.Append((string)item["text"]);Answer((string)item["text"]);return;
+      case "turn": Flush();if(rounds==0)SpeakReply((string)item["result"]);return;
+      case "heard": Hear((string)item["text"]);return;
+      case "level": Level(Convert.ToInt32(item["value"]));return;
+      case "mute": muted=(bool)item["muted"];if(next!=false)Line("VOICE",muted?"Microphone muted: DeskPilot ignores what it hears until you unmute on the pill.":"Microphone unmuted: DeskPilot is listening again.");SyncRelay();Draw();return;
+      case "error": if((""+item["reason"])=="Model deadline exceeded")item["reason"]="The AI did not answer within the time limit.";Line("TASK",""+item["reason"],"DANGER");if(run!=null)run.Error=""+item["reason"];return;
+      case "rejected": continuing=false;Line("TASK","That is not available right now.","WARN");return;
+      case "state":break;
+      default:return;
+    }
+    bool asked=state=="reviewing";state=(string)item["state"];if(state=="running")spoke=false;paused=state=="paused";if(run!=null){run.Worked|=state=="running";run.WasPaused=paused;}editing=state=="editing";
+    status=char.ToUpperInvariant(state[0])+state.Substring(1);
+    if(paused && item.ContainsKey("pause")){
+        // Only a click on Confirm leads to this pause: the screen moved on before the step could run. Nothing was
+        // done, so let the AI look again. A new step that needs confirming gets its own card.
+        if((""+item["pause"])=="Review(TargetChanged)"){continuing=true;Line("TASK","The screen changed before the confirmed step could run. Looking again and carrying on.","WARN");Send(Engine.Op.Resume);}
+        else if((""+item["pause"])=="Review(Expired)")Line("CONFIRM","Nobody confirmed in time, so that step was not done. Press Resume to let the AI try it again.","WARN");
+        else if(asked&&(""+item["pause"])=="Operator")Line("CONFIRM","That step was cancelled and was not done: Cancel or Pause was used, or Confirm was clicked just after the card's time ran out. Press Resume to let the AI try it again.","WARN");
+        else Line("TASK",(item["pause"]==null?"Paused.":"Paused ("+item["pause"]+").")+" Press Resume to go on.","WARN");
+    }
+    if(state=="reviewing"&&(DateTime.Now-confirmAt).TotalSeconds>3){confirmAt=DateTime.Now;Line("CONFIRM","The engine is asking you to confirm an action.","WARN");Alert();}
+    if(continuing && (state=="ready"||state=="listening")){
+        continuing=false;Send(Engine.Op.Command,"Continue the same task from where you paused. Stop if complete or blocked.");
+    }
+    Draw();
+    if(!editing && active)entry.Clear();
+    if(editing){
+        entry.Text=prompt;
+#if !FIXTURE
+        pill.Activate();entry.Focus();entry.SelectAll();
+#endif
+    }
+ }
+ void Start(bool recovered,bool again){
+    task=(TextBox)main.FindName("Task");entry=(TextBox)pill.FindName("Task");output=new LogView((RichTextBox)main.FindName("Output"));
+    target=GetForegroundWindow();
+#if FIXTURE
+    main.ShowActivated=false;
+#endif
+    voice=saved.Get("runMode","text")=="voice";
+    SetupShell();SetupSettings();SetupHistory();SetupVoice();
+    if(recovered)Line("STOP",Emergency.RecoveryMessage,"WARN");
+    main.Closing+=(s,e)=>{
+        if(!MayClose()){e.Cancel=true;return;}
+        SaveState();closing=true;TeachCancel(false);
+        if(active){e.Cancel=true;Stop();}else{second.Stop();recorder.Dispose();pill.Close();}
+    };
+    pill.Closing+=(s,e)=>{if(main.IsVisible && (!closing || active)){e.Cancel=true;main.Dispatcher.BeginInvoke(new Action(()=>{main.Close();}));}};
+
+    pill.Left=SystemParameters.WorkArea.Left+(SystemParameters.WorkArea.Width-pill.Width)/2;
+    pill.Top=SystemParameters.WorkArea.Top+8;
+    handle=new WindowInteropHelper(pill).EnsureHandle();
+    foreach(var w in new[]{main,pill}){
+        HwndSource.FromHwnd(new WindowInteropHelper(w).EnsureHandle()).AddHook(Hook);
+        Btn(w,"Stop").Click+=(s,e)=>{speakNext=false;Stop();};
+        if(w==pill)Btn(w,"Repeat").Click+=(s,e)=>RepeatNow();
+        Btn(w,"Pause").Click+=(s,e)=>{continuing=paused;Send(paused?Engine.Op.Resume:Engine.Op.Pause);};
+        Btn(w,"Run").Click+=(s,e)=>{if(!active&&voice)Listen();else Run(w==pill?entry.Text:task.Text);};
+    }
+    if(!SetWindowDisplayAffinity(handle,17)||!SetProp(handle,"DeskDive.Pill",handle)||!SetProp(handle,"DeskPilot.ExternalPill",handle))throw new InvalidOperationException();
+    restore.Tick+=(s,e)=>{restore.Stop();Style(Transparent,false);};
+    Btn(pill,"Edit").Click+=(s,e)=>{
+        if(!active){pillOpen=!pillOpen;Draw();if(pillOpen){pill.Activate();entry.Focus();}return;}
+#if !FIXTURE
+        if(editing && target!=IntPtr.Zero)SetForegroundWindow(target);
+#endif
+        Send(editing?Engine.Op.CancelEdit:Engine.Op.Edit);
+    };
+    pill.LocationChanged+=(s,e)=>Publish();
+    pill.LayoutUpdated+=(s,e)=>Publish();
+    ((UIElement)pill.FindName("Grip")).MouseLeftButtonDown+=(s,e)=>{if(e.ButtonState==MouseButtonState.Pressed)pill.DragMove();};
+    pill.PreviewMouseDown+=(s,e)=>{var h=GetForegroundWindow();if(h!=handle && h!=new WindowInteropHelper(main).Handle)target=h;};
+    entry.TextChanged+=(s,e)=>Show(pill,"Hint",entry.IsVisible&&entry.Text.Length==0);
+    entry.PreviewKeyDown+=(s,e)=>{
+        if(e.Key==Key.Return){e.Handled=true;Run(entry.Text);}
+        else if(e.Key==Key.Escape&&!active){e.Handled=true;if(entry.Text.Length>0)entry.Clear();else{pillOpen=false;Draw();}}
+    };
+    task.PreviewKeyDown+=(s,e)=>{if(!task.IsReadOnly && e.Key==Key.Return && Keyboard.Modifiers!=ModifierKeys.Shift){e.Handled=true;Run(task.Text);}};
+    RegisterVoice();main.Show();ShowPill();Draw();Started(again);
+#if FIXTURE
+    Test();
+#else
+    pill.Activate();entry.Focus();
+#endif
+ }
+ [STAThread] public static int Main(string[] args){
+    bool again=args.Length==1&&args[0]==ThemeRestart,recovered=Emergency.Recover(args),first;
+    // Any other words are a command, such as "doctor". It runs in this short-lived copy and never opens a window.
+    if(args.Length>0&&!again&&!recovered){
+        if(args[0]=="ui"||args[0]=="tui"){AllocConsole();Console.Title="DeskPilot AI";}
+        return Engine.Command();
+    }
+    #if FIXTURE
+    const string instance="Local\\DeskPilotFixture070";
+#else
+    const string instance="Local\\DeskPilotPreview070";
+#endif
+    using(var mutex=new Mutex(true,instance,out first)){
+        if(!first&&again)try{first=mutex.WaitOne(15000);}catch(AbandonedMutexException){first=true;}
+        if(!first)return 2;
+        var app=new Application{ShutdownMode=ShutdownMode.OnMainWindowClose};
+        try{
+            
+#if FIXTURE
+            config=Smoke.Fixture();State.Own=Path.Combine(Path.GetDirectoryName(config),"gui-state.json");
+#else
+            config=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),@".config\deskdive\deskdive.toml");
+#endif
+            
+#if FIXTURE
+            if(Environment.GetEnvironmentVariable("DP_THEME")=="light")File.WriteAllText(State.Own,"{\"theme\":\"light\"}");
+#endif
+            var state=State.Load();Theme.Light=state.Get("theme","dark")=="light";
+            var p=new Program{saved=state};app.MainWindow=p.main;
+            #if !FIXTURE
+            app.DispatcherUnhandledException+=(s,e)=>{e.Handled=true;p.Line("ERROR","Unexpected problem: "+e.Exception.Message,"DANGER");};
+#endif
+            p.Start(recovered,again);return app.Run();
+        }catch(Exception ex){
+#if FIXTURE
+            Console.WriteLine(ex.GetType().Name+": "+ex.Message+"\n"+string.Join("\n",(ex.StackTrace??"").Split('\n'),0,Math.Min(4,(ex.StackTrace??"").Split('\n').Length)));
+#else
+            GC.KeepAlive(ex);MessageBox.Show("DeskPilot could not start safely. Check the preview files and Windows screen capture support.","DeskPilot AI");
+#endif
+            return 1;
+        }
+    }
+ }
+}
+}

@@ -1,0 +1,40 @@
+# DeskPilot AI default settings. On the first start this file is copied to
+# ~/.config/deskdive/deskdive.toml. Your API key is NOT stored here:
+# the app asks for it once and keeps it in the engine's private credentials file.
+version = 1
+
+[providers.openrouter]
+kind = "openai-compat"
+endpoint = "https://openrouter.ai/api/v1"
+model = "google/gemini-3.8-flash"
+api_key_env = "OPENROUTER_API_KEY"
+credential_name = "openrouter"
+
+[routing]
+speech = "whisper"
+brain = { provider = "openrouter", model = "google/gemini-3.8-flash" }
+decide = "local"
+motor = "direct"
+verify = "os"
+
+[control]
+shell_confirm = "never"
+no_progress_limit = 10
+repeat_action_limit = 8
+verify_failure_limit = 6
+takeover_on_input = "hotkey_only"
+emergency_hotkey = "Ctrl+Alt+Shift+Escape"
+uia_enabled = false
+model_timeout_secs = 60
+action_block_enabled = false
+
+[ui]
+motion_trail = true
+locale = "en"
+hud_scale = 1.0
+
+# Built-in speech-to-text: DeskPilot AI starts a local Whisper server for Voice Mode runs.
+[providers.whisper]
+kind = "openai-transcribe"
+endpoint = "http://127.0.0.1:18767/v1"
+model = "whisper-1"

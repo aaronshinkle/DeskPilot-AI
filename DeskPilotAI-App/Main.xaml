@@ -1,0 +1,1143 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="DeskPilot AI &#x2014; Control Center"
+        Width="1180"
+        Height="900"
+        MinWidth="1000"
+        MinHeight="680"
+        WindowStartupLocation="CenterScreen"
+        Background="#111114"
+        Foreground="#F4F4F5"
+        FontFamily="Segoe UI Variable Text, Segoe UI"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+
+    <Window.Resources>
+        <!-- Colour palette -->
+        <SolidColorBrush x:Key="BgDeepBrush" Color="#111114"/>
+        <SolidColorBrush x:Key="BgCardBrush" Color="#1A1A1F"/>
+        <SolidColorBrush x:Key="BgInputBrush" Color="#0C0C0F"/>
+        <SolidColorBrush x:Key="BorderBrushSubtle" Color="#2C2C34"/>
+        <SolidColorBrush x:Key="AccentCyanBrush" Color="#8B7CFF"/>
+        <SolidColorBrush x:Key="AccentCyanHoverBrush" Color="#A497FF"/>
+        <SolidColorBrush x:Key="AccentCyanPressedBrush" Color="#7363F5"/>
+        <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F4F4F5"/>
+        <SolidColorBrush x:Key="TextMutedBrush" Color="#A1A1AA"/>
+        <SolidColorBrush x:Key="DangerRedBrush" Color="#DC2626"/>
+        <SolidColorBrush x:Key="DangerRedHoverBrush" Color="#EF4444"/>
+        <SolidColorBrush x:Key="DangerRedPressedBrush" Color="#B91C1C"/>
+
+        <!-- Card container -->
+        <Style x:Key="CardStyle" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource BgCardBrush}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource BorderBrushSubtle}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="14"/>
+            <Setter Property="Padding" Value="16"/>
+        </Style>
+
+        <!-- Section header label -->
+        <Style x:Key="SectionTitleStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Foreground" Value="#8B7CFF"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <!-- Status pill -->
+        <Style x:Key="PillStyle" TargetType="Border">
+            <Setter Property="Background" Value="#1A1A1F"/>
+            <Setter Property="BorderBrush" Value="#2C2C34"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="14"/>
+            <Setter Property="Padding" Value="12,5"/>
+            <Setter Property="Margin" Value="0,0,8,0"/>
+        </Style>
+
+        <!-- Primary cyan action button -->
+        <Style x:Key="PrimaryButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource AccentCyanBrush}"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="FontSize" Value="13.5"/>
+            <Setter Property="Padding" Value="20,10"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="10"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentCyanHoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource AccentCyanPressedBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Background" Value="#2B2752"/>
+                                <Setter Property="Foreground" Value="#71717A"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Emergency stop button (big unmistakable red, never disabled) -->
+        <Style x:Key="EmergencyButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="#DC2626"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="FontWeight" Value="ExtraBold"/>
+            <Setter Property="FontSize" Value="13.5"/>
+            <Setter Property="Padding" Value="18,8"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="BorderBrush" Value="#F87171"/>
+            <Setter Property="BorderThickness" Value="1.5"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="10"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#EF4444"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#FCA5A5"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#991B1B"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Small red button (Stop Recording, Kill Stuck, Recycle Latest) -->
+        <Style x:Key="DangerSmallButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="#991B1C"/>
+            <Setter Property="Foreground" Value="#FEE2E3"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Padding" Value="14,8"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="BorderBrush" Value="#EF4444"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="9"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#DC2627"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#7F1D1D"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Start recording button (emerald accent) -->
+        <Style x:Key="RecordStartButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="#0F2E2A"/>
+            <Setter Property="Foreground" Value="#34D399"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Padding" Value="14,8"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="BorderBrush" Value="#10B981"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="9"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#065F46"/>
+                                <Setter Property="Foreground" Value="#ECFDF5"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#064E3B"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Secondary slate button -->
+        <Style x:Key="SecondaryButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="#111114"/>
+            <Setter Property="Foreground" Value="#E4E4E7"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Padding" Value="13,8"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="BorderBrush" Value="#2C2C34"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="9"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#26262D"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#8B7CFF"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#172334"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Compact toolbar button -->
+        <Style x:Key="GhostButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#A1A1AA"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="10,4"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="BorderBrush" Value="#2C2C34"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#26262D"/>
+                                <Setter Property="Foreground" Value="#F4F4F5"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#52525B"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#111114"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Quick preset chip -->
+        <Style x:Key="PresetChipStyle" TargetType="Button">
+            <Setter Property="Background" Value="#111114"/>
+            <Setter Property="Foreground" Value="#D4D4D8"/>
+            <Setter Property="BorderBrush" Value="#2C2C34"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="11,4"/>
+            <Setter Property="Margin" Value="0,0,6,6"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="13"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#12324A"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#8B7CFF"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#1F1B3D"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Segmented mode toggle -->
+        <Style x:Key="SegmentedToggleStyle" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="#A1A1AA"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="14,7"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="#F4F4F5"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#8B7CFF"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                                <Setter Property="FontWeight" Value="Bold"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Dark checkbox -->
+        <Style x:Key="ModernCheckBoxStyle" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="#E4E4E7"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Background="Transparent">
+                            <Border x:Name="Box"
+                                    Width="18"
+                                    Height="18"
+                                    CornerRadius="4"
+                                    Background="#111114"
+                                    BorderBrush="#52525B"
+                                    BorderThickness="1.5"
+                                    VerticalAlignment="Center">
+                                <Path x:Name="CheckMark"
+                                      Data="M 3.5,8.5 L 7,12 L 13.5,4.5"
+                                      Stroke="#FFFFFF"
+                                      StrokeThickness="2.2"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      Visibility="Collapsed"/>
+                            </Border>
+                            <ContentPresenter Margin="8,0,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="#8B7CFF"/>
+                                <Setter TargetName="Box" Property="BorderBrush" Value="#8B7CFF"/>
+                                <Setter TargetName="CheckMark" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="BorderBrush" Value="#8B7CFF"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Dark ComboBox (editable and non-editable) -->
+        <ControlTemplate x:Key="DarkComboToggleTemplate" TargetType="ToggleButton">
+            <Border x:Name="Bd" Background="#0C0C0F" BorderBrush="#2C2C34" BorderThickness="1" CornerRadius="9">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="26"/>
+                    </Grid.ColumnDefinitions>
+                    <Path Grid.Column="1"
+                          Data="M 0,0 L 4,4 L 8,0"
+                          Stroke="#A1A1AA"
+                          StrokeThickness="1.6"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Center"/>
+                </Grid>
+            </Border>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter TargetName="Bd" Property="BorderBrush" Value="#8B7CFF"/>
+                </Trigger>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter TargetName="Bd" Property="BorderBrush" Value="#8B7CFF"/>
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate>
+
+        <Style x:Key="DarkComboItemStyle" TargetType="ComboBoxItem">
+            <Setter Property="Foreground" Value="#E4E4E7"/>
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}" Margin="3,1">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2B2752"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#1F1B3D"/>
+                                <Setter Property="Foreground" Value="#8B7CFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkComboBoxStyle" TargetType="ComboBox">
+            <Setter Property="Foreground" Value="#F4F4F5"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
+            <Setter Property="MaxDropDownHeight" Value="340"/>
+            <Setter Property="ItemContainerStyle" Value="{StaticResource DarkComboItemStyle}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="ToggleButton"
+                                          Template="{StaticResource DarkComboToggleTemplate}"
+                                          Focusable="False"
+                                          ClickMode="Press"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"/>
+                            <ContentPresenter x:Name="ContentSite"
+                                              IsHitTestVisible="False"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
+                                              Margin="10,0,28,0"
+                                              VerticalAlignment="Center"
+                                              HorizontalAlignment="Left"/>
+                            <TextBox x:Name="PART_EditableTextBox"
+                                     Style="{x:Null}"
+                                     Visibility="Hidden"
+                                     IsReadOnly="{TemplateBinding IsReadOnly}"
+                                     Background="Transparent"
+                                     Foreground="#FAFAFA"
+                                     CaretBrush="#8B7CFF"
+                                     SelectionBrush="#6D5EF0"
+                                     BorderThickness="0"
+                                     FontSize="{TemplateBinding FontSize}"
+                                     Margin="7,0,28,0"
+                                     VerticalAlignment="Center"
+                                     Focusable="True"/>
+                            <Popup x:Name="PART_Popup"
+                                   Placement="Bottom"
+                                   IsOpen="{TemplateBinding IsDropDownOpen}"
+                                   AllowsTransparency="True"
+                                   Focusable="False"
+                                   PopupAnimation="Fade">
+                                <Border x:Name="DropDownBorder"
+                                        Background="#16161B"
+                                        BorderBrush="#8B7CFF"
+                                        BorderThickness="1"
+                                        CornerRadius="9"
+                                        Margin="0,3,0,0"
+                                        MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
+                                        MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                                    <ScrollViewer SnapsToDevicePixels="True" Margin="0,3" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEditable" Value="True">
+                                <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="ContentSite" Property="Visibility" Value="Hidden"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Dark context menus (prompt history, preset chips) -->
+        <Style x:Key="DarkContextMenuStyle" TargetType="ContextMenu">
+            <Setter Property="Foreground" Value="#E4E4E7"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="HasDropShadow" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ContextMenu">
+                        <Border Background="#16161B" BorderBrush="#8B7CFF" BorderThickness="1" CornerRadius="4" Padding="4">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="460">
+                                <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                            </ScrollViewer>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkMenuItemStyle" TargetType="MenuItem">
+            <Setter Property="Foreground" Value="#E4E4E7"/>
+            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}" MaxWidth="620">
+                            <ContentPresenter ContentSource="Header" RecognizesAccessKey="False"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2B2752"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="#71717A"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkMenuSeparatorStyle" TargetType="Separator">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Separator">
+                        <Border Height="1" Background="#2C2C34" Margin="6,4"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Implicit dark tooltip -->
+        <Style TargetType="ToolTip">
+            <Setter Property="Background" Value="#16161B"/>
+            <Setter Property="Foreground" Value="#E4E4E7"/>
+            <Setter Property="BorderBrush" Value="#2C2C34"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="9,6"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToolTip">
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="6"
+                                Padding="{TemplateBinding Padding}"
+                                MaxWidth="560">
+                            <ContentPresenter>
+                                <ContentPresenter.Resources>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="TextWrapping" Value="Wrap"/>
+                                    </Style>
+                                </ContentPresenter.Resources>
+                            </ContentPresenter>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Implicit dark scroll bars -->
+        <Style x:Key="DarkScrollPageButton" TargetType="RepeatButton">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RepeatButton">
+                        <Border Background="Transparent"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkScrollThumb" TargetType="Thumb">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border x:Name="ThumbBd" Background="#2C2C34" CornerRadius="4" Margin="2"/>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ThumbBd" Property="Background" Value="#52525B"/>
+                            </Trigger>
+                            <Trigger Property="IsDragging" Value="True">
+                                <Setter TargetName="ThumbBd" Property="Background" Value="#8B7CFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="ScrollBar">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Width" Value="12"/>
+            <Setter Property="MinWidth" Value="12"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Grid Background="{TemplateBinding Background}">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True" Focusable="False">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Style="{StaticResource DarkScrollPageButton}" Command="{x:Static ScrollBar.PageUpCommand}"/>
+                                </Track.DecreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Style="{StaticResource DarkScrollThumb}"/>
+                                </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Style="{StaticResource DarkScrollPageButton}" Command="{x:Static ScrollBar.PageDownCommand}"/>
+                                </Track.IncreaseRepeatButton>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="Orientation" Value="Horizontal">
+                    <Setter Property="Width" Value="Auto"/>
+                    <Setter Property="MinWidth" Value="0"/>
+                    <Setter Property="Height" Value="12"/>
+                    <Setter Property="MinHeight" Value="12"/>
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="ScrollBar">
+                                <Grid Background="{TemplateBinding Background}">
+                                    <Track x:Name="PART_Track" IsDirectionReversed="False" Focusable="False">
+                                        <Track.DecreaseRepeatButton>
+                                            <RepeatButton Style="{StaticResource DarkScrollPageButton}" Command="{x:Static ScrollBar.PageLeftCommand}"/>
+                                        </Track.DecreaseRepeatButton>
+                                        <Track.Thumb>
+                                            <Thumb Style="{StaticResource DarkScrollThumb}"/>
+                                        </Track.Thumb>
+                                        <Track.IncreaseRepeatButton>
+                                            <RepeatButton Style="{StaticResource DarkScrollPageButton}" Command="{x:Static ScrollBar.PageRightCommand}"/>
+                                        </Track.IncreaseRepeatButton>
+                                    </Track>
+                                </Grid>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+    </Window.Resources>
+
+    <ScrollViewer x:Name="SvMain" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+    <Grid Margin="18,14,18,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- ============================================================ -->
+        <!-- ROW 0: Header bar + live status pills                        -->
+        <!-- ============================================================ -->
+        <Grid Grid.Row="0" Margin="0,0,0,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                <Border Width="10" Height="28" CornerRadius="4" Background="#8B7CFF" Margin="0,0,12,0"/>
+                <StackPanel VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="DeskPilot AI" FontSize="22" FontWeight="Bold" Foreground="#FAFAFA"/>
+                        <Border Background="#162A3E" BorderBrush="#8B7CFF" BorderThickness="1" CornerRadius="6"
+                                Padding="7,2" Margin="10,2,0,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="LblVersion" Text="preview" FontSize="11" FontWeight="Bold" Foreground="#8B7CFF"/>
+                        </Border>
+                    </StackPanel>
+                    <TextBlock Text="Desktop Agent Control Center" FontSize="12" Foreground="#A1A1AA" Margin="0,1,0,0"/>
+                </StackPanel>
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <!-- API keys for every supported AI service -->
+                <Button x:Name="BtnApiKeys" Content="API Keys" Style="{StaticResource GhostButtonStyle}"
+                        Padding="12,5" Margin="0,0,8,0" VerticalAlignment="Center"
+                        ToolTip="Add, replace or remove API keys for OpenRouter, OpenAI, Anthropic, Google, xAI, DeepSeek and Mistral."/>
+                <!-- First-launch tutorial (reopen any time) -->
+                <Button x:Name="BtnTour" Content="Tour" Style="{StaticResource GhostButtonStyle}"
+                        Padding="12,5" Margin="0,0,8,0" VerticalAlignment="Center"
+                        ToolTip="Show the quick tour of DeskPilot AI again."/>
+                <!-- Light / dark theme toggle -->
+                <Button x:Name="BtnThemeToggle" Content="Light mode" Style="{StaticResource GhostButtonStyle}"
+                        Padding="12,5" Margin="0,0,10,0" VerticalAlignment="Center"
+                        ToolTip="Switch between the dark and light themes. The window reloads in a couple of seconds."/>
+                <!-- Health pill (click to re-run doctor) -->
+                <Border x:Name="BdrHealthStatus" Style="{StaticResource PillStyle}" Cursor="Hand"
+                        ToolTip="DeskPilot doctor health check. Click to run it again.">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse x:Name="DotHealthStatus" Width="8" Height="8" Fill="#71717A" Margin="0,0,7,0"/>
+                        <TextBlock x:Name="LblHealthStatus" Text="HEALTH: ..." FontSize="11.5" FontWeight="Bold" Foreground="#D4D4D8"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Active model pill -->
+                <Border x:Name="BdrModelStatus" Style="{StaticResource PillStyle}" MaxWidth="330"
+                        ToolTip="Active brain provider and model read from the config file">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse x:Name="DotModelStatus" Width="8" Height="8" Fill="#71717A" Margin="0,0,7,0"/>
+                        <TextBlock x:Name="LblModelStatus" Text="MODEL: ..." FontSize="11.5" FontWeight="Bold"
+                                   Foreground="#D4D4D8" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Task engine pill -->
+                <Border x:Name="BdrTaskStatus" Style="{StaticResource PillStyle}">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse x:Name="DotTaskStatus" Width="8" Height="8" Fill="#10B981" Margin="0,0,7,0"/>
+                        <TextBlock x:Name="Status" Text="AGENT READY" FontSize="11.5" FontWeight="Bold" Foreground="#D4D4D8"/>
+                    </StackPanel>
+                </Border>
+
+                <!-- Recording pill (click to force a poll) -->
+                <Border x:Name="BdrRecStatus" Style="{StaticResource PillStyle}" Margin="0" Cursor="Hand"
+                        ToolTip="Recording status (polled automatically every 4 s). Click to refresh now.">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse x:Name="DotRecStatus" Width="9" Height="9" Fill="#71717A" Margin="0,0,7,0"/>
+                        <TextBlock x:Name="LblRecStatus" Text="REC: IDLE" FontSize="11.5" FontWeight="Bold" Foreground="#D4D4D8"/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Grid>
+
+        <!-- ============================================================ -->
+        <!-- ROW 1: Provider / model switcher + quick config              -->
+        <!-- ============================================================ -->
+        <Grid x:Name="Providers" Grid.Row="1" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Style="{StaticResource CardStyle}" Padding="14,12">
+                <StackPanel>
+                    <Grid Margin="0,0,0,8">
+                        <TextBlock Text="AI PROVIDER &amp; MODEL" Style="{StaticResource SectionTitleStyle}"/>
+                        <TextBlock x:Name="LblModelSource" Text="" FontSize="11" Foreground="#71717A"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" Margin="170,0,0,0"/>
+                    </Grid>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <ComboBox x:Name="CmbProvider" Grid.Column="0" Width="128" Margin="0,0,8,0"
+                                  Style="{StaticResource DarkComboBoxStyle}"
+                                  ToolTip="Provider for [routing].brain. Lists the [providers.*] sections found in config file."/>
+                        <ComboBox x:Name="CmbModel" Grid.Column="1" Margin="0,0,8,0"
+                                  IsEditable="True" IsTextSearchEnabled="False"
+                                  Style="{StaticResource DarkComboBoxStyle}"
+                                  ToolTip="Pick a preset or type any OpenRouter model slug (vendor/model). Enter applies."/>
+                        <Button x:Name="BtnApplyModel" Grid.Column="2" Content="Apply Model"
+                                Style="{StaticResource PrimaryButtonStyle}" FontSize="12.5" Padding="16,7" Margin="0,0,8,0"
+                                ToolTip="Back up the config file, then update the provider model and [routing].brain"/>
+                        <Button x:Name="BtnReloadConfig" Grid.Column="3" Content="&#x21BB;"
+                                Style="{StaticResource SecondaryButtonStyle}" FontSize="14" Padding="11,4"
+                                ToolTip="Reload the config file"/>
+                    </Grid>
+                    <Grid Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="Quick:" FontSize="11" Foreground="#71717A" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <Button x:Name="BtnQuickKimi" Content="Kimi K3.1 Pro" Style="{StaticResource GhostButtonStyle}"
+                                    FontSize="11" Padding="8,3" Margin="0,0,5,0"
+                                    ToolTip="Switch to OpenRouter moonshotai/kimi-k3.1-pro ($0.23/$8.99 per 1M tokens)"/>
+                            <Button x:Name="BtnQuickDeepSeek" Content="DeepSeek Flash" Style="{StaticResource GhostButtonStyle}"
+                                    FontSize="11" Padding="8,3" Margin="0,0,5,0"
+                                    ToolTip="Switch to OpenRouter deepseek/deepseek-v4.1-flash-1214"/>
+                            <Button x:Name="BtnQuickGemini" Content="Gemini 3.8 Flash" Style="{StaticResource GhostButtonStyle}"
+                                    FontSize="11" Padding="8,3" Margin="0,0,8,0"
+                                    ToolTip="Switch to OpenRouter google/gemini-3.8-flash"/>
+                        </StackPanel>
+                        <TextBlock x:Name="LblLastRunQuick" Grid.Column="1" Text="Last run: none yet" FontSize="11"
+                                   Foreground="#A1A1AA" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis" Margin="8,0,0,0"/>
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <TextBlock Text="High-end:" FontSize="11" Foreground="#71717A" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <Button x:Name="BtnQuickOpus" Content="Claude Opus 5.6" Style="{StaticResource GhostButtonStyle}"
+                                FontSize="11" Padding="8,3" Margin="0,0,5,0"
+                                ToolTip="Switch to OpenRouter anthropic/claude-opus-5.6 ($4/$20 per 1M tokens)"/>
+                        <Button x:Name="BtnQuickFable" Content="Claude Fable 5.2" Style="{StaticResource GhostButtonStyle}"
+                                FontSize="11" Padding="8,3" Margin="0,0,5,0"
+                                ToolTip="Switch to OpenRouter anthropic/claude-fable-5.2 ($8/$40 per 1M tokens)"/>
+                        <Button x:Name="BtnQuickGpt" Content="GPT-6.3 Astra" Style="{StaticResource GhostButtonStyle}"
+                                FontSize="11" Padding="8,3" Margin="0,0,5,0"
+                                ToolTip="Switch to OpenRouter openai/gpt-6.3-astra ($8/$40 per 1M tokens)"/>
+                        <Button x:Name="BtnQuickCarbon" Content="Gemini 4 Carbon" Style="{StaticResource GhostButtonStyle}"
+                                FontSize="11" Padding="8,3" Margin="0,0,8,0"
+                                ToolTip="Switch to OpenRouter google/gemini-4-carbon ($4/$20 per 1M tokens)"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Column="2" Style="{StaticResource CardStyle}" Padding="14,12">
+                <StackPanel>
+                    <Grid Margin="0,0,0,8">
+                        <TextBlock Text="QUICK CONFIG" Style="{StaticResource SectionTitleStyle}"/>
+                        <TextBlock x:Name="LblQuickConfigState" Text="" FontSize="11" FontWeight="Bold" Foreground="#71717A"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center" Margin="110,0,0,0"/>
+                    </Grid>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Text="Timeout" Foreground="#A1A1AA" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <ComboBox x:Name="CmbTimeout" Width="84" IsEditable="True" IsTextSearchEnabled="False"
+                                  Style="{StaticResource DarkComboBoxStyle}"
+                                  ToolTip="model_timeout_secs in config file (seconds)"/>
+                        <TextBlock Text="s" Foreground="#71717A" FontSize="12" VerticalAlignment="Center" Margin="5,0,14,0"/>
+                        <CheckBox x:Name="ChkActionBlock" Content="Action Block" FontSize="12.5"
+                                  Style="{StaticResource ModernCheckBoxStyle}" Margin="0,0,14,0"
+                                  ToolTip="action_block_enabled in config file"/>
+                        <Button x:Name="BtnSaveQuickConfig" Content="Save" IsEnabled="False"
+                                Style="{StaticResource SecondaryButtonStyle}" Padding="14,6"
+                                ToolTip="Save changed values to the config file (backup + atomic write)"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- ============================================================ -->
+        <!-- ROW 2: Prompt, presets and run controls                      -->
+        <!-- ============================================================ -->
+        <Border Grid.Row="2" Style="{StaticResource CardStyle}" Margin="0,0,0,12" Padding="16,14">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <Grid Grid.Row="0" Margin="0,0,0,8">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="TASK PROMPT" Style="{StaticResource SectionTitleStyle}"/>
+                        <Button x:Name="BtnPromptHistory" Content="History &#x25BE;" Style="{StaticResource GhostButtonStyle}"
+                                Margin="12,0,0,0"
+                                ToolTip="Recall one of your last 20 prompts. Ctrl+Click an entry to run it immediately."/>
+                        <Button x:Name="BtnRunHistory" Content="Run History" Style="{StaticResource GhostButtonStyle}"
+                                Margin="8,0,0,0"
+                                ToolTip="See past runs: your prompt, every step DeskPilot took, and the result. Load or re-run any of them."/>
+                        <Button x:Name="BtnScoreboard" Content="Scoreboard" Style="{StaticResource GhostButtonStyle}"
+                                Margin="8,0,0,0"
+                                ToolTip="Which models have clicked best on this PC, how often they finished, and what they cost."/>
+                        <CheckBox x:Name="ChkRecordReplay" Content="Record replays" IsChecked="True" VerticalAlignment="Center"
+                                  Style="{StaticResource ModernCheckBoxStyle}" Margin="16,0,0,0"
+                                  ToolTip="Saves a small screenshot about once a second while a task runs, so you can watch it back from Run History. Kept on this PC; only the newest 20 are kept."/>
+                        <CheckBox x:Name="ChkSpeakReplies" Content="Speak replies" IsChecked="True" VerticalAlignment="Center"
+                                  Style="{StaticResource ModernCheckBoxStyle}" Margin="12,0,0,0"
+                                  ToolTip="After a typed or spoken task, read the answer aloud with Windows' built-in voice (works offline, about 30 seconds at most). Untick to silence it."/>
+                    </StackPanel>
+                    <TextBlock Text="Enter or Ctrl+Enter to Run  &#x2022;  Shift+Enter for New Line"
+                               FontSize="11.5" Foreground="#71717A" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                </Grid>
+
+                <Border Grid.Row="1" Background="#0C0C0F" BorderBrush="#2C2C34" BorderThickness="1.2"
+                        CornerRadius="10" Margin="0,0,0,10">
+                    <Grid>
+                        <TextBox x:Name="Task"
+                                 Background="Transparent"
+                                 Foreground="#FAFAFA"
+                                 CaretBrush="#8B7CFF"
+                                 SelectionBrush="#6D5EF0"
+                                 BorderThickness="0"
+                                 FontSize="14"
+                                 Padding="12,10"
+                                 MinHeight="72"
+                                 MaxHeight="150"
+                                 AcceptsReturn="True"
+                                 TextWrapping="Wrap"
+                                 VerticalScrollBarVisibility="Auto"
+                                 VerticalContentAlignment="Top"/>
+                        <TextBlock x:Name="LblPromptPlaceholder"
+                                   Text="Describe what you want DeskPilot AI to do..."
+                                   Foreground="#52525B"
+                                   FontSize="14"
+                                   Padding="14,10"
+                                   IsHitTestVisible="False"/>
+                    </Grid>
+                </Border>
+
+                <Border x:Name="BdrRunProgress" Grid.Row="2" Background="#17151F" BorderBrush="#2E2A55" BorderThickness="1"
+                        CornerRadius="10" Padding="12,8" Margin="0,0,0,10" Visibility="Collapsed">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="LblRunHeading" Grid.Column="0" Text="NOW RUNNING" FontSize="10.5" FontWeight="Bold"
+                                       Foreground="#8B7CFF" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <TextBlock x:Name="LblRunPrompt" Grid.Column="1" Text="" FontSize="13" Foreground="#FAFAFA"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="LblRunMeta" Grid.Column="2" Text="" FontSize="11.5" Foreground="#A1A1AA"
+                                       VerticalAlignment="Center" Margin="10,0,0,0"/>
+                        </Grid>
+                        <TextBlock x:Name="LblRunProgress" Text="" FontSize="12" Foreground="#D4D4D8"
+                                   TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
+                        <ProgressBar x:Name="PrgRun" Height="2" Margin="0,5,0,0" IsIndeterminate="True"
+                                     Background="#1A1A1F" Foreground="#8B7CFF" BorderThickness="0"/>
+                    </StackPanel>
+                </Border>
+
+                <Grid x:Name="Presets" Grid.Row="3" Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="PRESETS" FontSize="10.5" FontWeight="Bold" Foreground="#71717A"
+                               VerticalAlignment="Top" Margin="0,6,12,0"/>
+                    <WrapPanel x:Name="PnlPresets" Grid.Column="1" Orientation="Horizontal"/>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
+                        <Button x:Name="BtnAddPreset" Content="+ Save Prompt" Style="{StaticResource GhostButtonStyle}"
+                                Margin="8,0,6,0" ToolTip="Save the current prompt as a new preset chip"/>
+                        <Button x:Name="BtnEditPresets" Content="Edit Presets" Style="{StaticResource GhostButtonStyle}"
+                                ToolTip="Rename, reorder or delete preset chips"/>
+                    </StackPanel>
+                </Grid>
+
+                <StackPanel x:Name="RepeatRow" Grid.Row="4" Orientation="Horizontal" Margin="0,0,0,10">
+                    <TextBlock Text="REPEAT" FontSize="10.5" FontWeight="Bold" Foreground="#71717A" VerticalAlignment="Center" Margin="0,0,14,0"/>
+                    <ComboBox x:Name="CmbRepeat" Width="150" Margin="0,0,8,0" IsEditable="True" Style="{StaticResource DarkComboBoxStyle}"
+                              ToolTip="How many times to do the typed task. Pick one or type a number. It goes back to Once afterwards."/>
+                    <ComboBox x:Name="CmbRepeatWait" Width="160" Margin="0,0,18,0" Style="{StaticResource DarkComboBoxStyle}" ToolTip="How long to wait between two rounds"/>
+                    <Button x:Name="BtnTeach" Content="Teach a Skill" Style="{StaticResource GhostButtonStyle}" Margin="0,0,8,0"
+                            ToolTip="Do a task once while DeskPilot watches. The AI then writes the steps for you to check and save as a skill."/>
+                    <Button x:Name="BtnSkills" Content="Memory &amp; Skills" Style="{StaticResource GhostButtonStyle}"
+                            ToolTip="Standing instructions the AI always gets, and named skills you can ask for by typing or speaking"/>
+                </StackPanel>
+
+                <Grid Grid.Row="5">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Background="#111114" BorderBrush="#2C2C34" BorderThickness="1" CornerRadius="10"
+                                Padding="3" Margin="0,0,18,0">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="RdoTextOnly" Content="Text Only" GroupName="RunMode" IsChecked="True"
+                                             Style="{StaticResource SegmentedToggleStyle}" ToolTip="Passes --text-only (default)"/>
+                                <RadioButton x:Name="RdoVoiceMode" Content="Voice Mode" GroupName="RunMode" IsChecked="False"
+                                             Style="{StaticResource SegmentedToggleStyle}" ToolTip="Speak a task instead of typing it"/>
+                            </StackPanel>
+                        </Border>
+                        <ComboBox x:Name="CmbSpeech" Width="190" Margin="0,0,18,0" VerticalAlignment="Center"
+                                  Style="{StaticResource DarkComboBoxStyle}" ToolTip="How spoken tasks are understood"/>
+                        <CheckBox x:Name="ChkShowHud" Content="Show HUD Pill" IsChecked="True"
+                                  Style="{StaticResource ModernCheckBoxStyle}" ToolTip="When unchecked, passes --headless"/>
+                        <Border x:Name="BdrMicLevel" Visibility="Collapsed" Background="#111114" BorderBrush="#2C2C34" BorderThickness="1"
+                                CornerRadius="10" Padding="10,4" Margin="18,0,0,0" VerticalAlignment="Center"
+                                ToolTip="Live microphone level while a Voice Mode run is listening. Nothing is recorded.">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="MIC" Foreground="#8B7CFF" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <Canvas x:Name="CnvMicLevel" Width="158" Height="24" ClipToBounds="True"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="Pause" Content="&#x25B6;&#x25B6;  Resume" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,10,0"
+                                Visibility="Collapsed" ToolTip="The engine reported a pause. Tells the same session to carry on with its task."/>
+                        <Button x:Name="Run" Content="&#x25B6;  Run Task" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,10,0"/>
+                        <Button x:Name="Stop" Style="{StaticResource EmergencyButtonStyle}"
+                                ToolTip="Immediately kills the active run and every DeskPilot engine process. Works globally through the hotkey shown.">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#x25A0;  EMERGENCY STOP" VerticalAlignment="Center"/>
+                                <Border Background="#7F1D1D" BorderBrush="#FCA5A5" BorderThickness="1" CornerRadius="4"
+                                        Padding="6,1" Margin="10,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock x:Name="LblEmergencyHotkey" Text="Ctrl+Alt+Shift+Esc" FontSize="11"
+                                               FontWeight="SemiBold" Foreground="#FEE2E2"/>
+                                </Border>
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Grid>
+        </Border>
+
+        <!-- ============================================================ -->
+        <!-- ROW 3: Screen recording + utilities                          -->
+        <!-- ============================================================ -->
+        <Grid x:Name="Tools" Grid.Row="3" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="12"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Style="{StaticResource CardStyle}" Padding="14,12">
+                <StackPanel>
+                    <Grid Margin="0,0,0,9">
+                        <TextBlock Text="SCREEN RECORDING" Style="{StaticResource SectionTitleStyle}"/>
+                        <TextBlock x:Name="LblRecInlineState" Text="IDLE" FontSize="11" FontWeight="Bold" Foreground="#A1A1AA"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    </Grid>
+                    <WrapPanel Orientation="Horizontal">
+                        <Button x:Name="BtnRecStart" Content="&#x25CF;  Start Recording" Style="{StaticResource RecordStartButtonStyle}" Margin="0,0,8,6"/>
+                        <Button x:Name="BtnRecStop" Content="&#x25A0;  Stop Recording" Style="{StaticResource DangerSmallButtonStyle}" Margin="0,0,8,6"/>
+                        <Button x:Name="BtnOpenRecordings" Content="Recordings Folder" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,0,6"
+                                ToolTip="Open the recordings folder (the latest file is pre-selected)"/>
+                    </WrapPanel>
+                    <Border Background="#0C0C0F" BorderBrush="#26262D" BorderThickness="1" CornerRadius="9" Padding="10,6" Margin="0,2,0,0">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
+                                <TextBlock Text="LATEST RECORDING" FontSize="10" FontWeight="Bold" Foreground="#71717A"/>
+                                <TextBlock x:Name="LblLatestRecording" Text="Scanning..." FontSize="12" Foreground="#D4D4D8"
+                                           TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button x:Name="BtnOpenLatest" Content="Open Latest" Style="{StaticResource GhostButtonStyle}"
+                                        Margin="0,0,6,0" IsEnabled="False" ToolTip="Open the newest recording with its default app"/>
+                                <Button x:Name="BtnRecycleLatest" Content="Recycle Latest" Style="{StaticResource GhostButtonStyle}"
+                                        IsEnabled="False" ToolTip="Send the newest recording to the Windows Recycle Bin (never a permanent delete)"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Column="2" Style="{StaticResource CardStyle}" Padding="14,12">
+                <StackPanel>
+                    <TextBlock Text="UTILITIES &amp; DIAGNOSTICS" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,9"/>
+                    <WrapPanel Orientation="Horizontal">
+                        <Button x:Name="BtnDoctor" Content="Doctor Check" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,8"
+                                ToolTip="Runs DeskPilot doctor and streams the output"/>
+                        <Button x:Name="BtnUsage" Content="Usage / Cost" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,8"
+                                ToolTip="Runs DeskPilot usage"/>
+                        <Button x:Name="BtnHistory" Content="Agent History" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,8"
+                                ToolTip="Runs DeskPilot history"/>
+                        <Button x:Name="BtnOpenConfig" Content="Open Config" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,8"
+                                ToolTip="Open the config file in Notepad (the GUI reloads it automatically after you save)"/>
+                        <Button x:Name="BtnOpenTui" Content="Terminal UI" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,8"
+                                ToolTip="Runs DeskPilot ui in a new PowerShell window"/>
+                        <Button x:Name="BtnKillStuck" Content="Kill Stuck DeskPilot AI" Style="{StaticResource DangerSmallButtonStyle}" Margin="0,0,8,8"
+                                ToolTip="Find DeskPilot engine processes the GUI does not manage and terminate them after confirmation"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- ============================================================ -->
+        <!-- ROW 4: Live output console                                   -->
+        <!-- ============================================================ -->
+        <Border Grid.Row="4" Style="{StaticResource CardStyle}" Padding="14,12">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <Grid Grid.Row="0" Margin="0,0,0,8">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="LIVE OUTPUT CONSOLE" Style="{StaticResource SectionTitleStyle}"/>
+                        <TextBlock x:Name="LblConsoleMeta" Text="" FontSize="11.5" Foreground="#71717A" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <CheckBox x:Name="ChkAutoScroll" Content="Auto-scroll" IsChecked="True"
+                                  Style="{StaticResource ModernCheckBoxStyle}" FontSize="12" Margin="0,0,12,0"/>
+                        <Button x:Name="BtnCopyLog" Content="Copy Log" Style="{StaticResource GhostButtonStyle}" Margin="0,0,8,0"/>
+                        <Button x:Name="BtnSaveLog" Content="Save Log..." Style="{StaticResource GhostButtonStyle}" Margin="0,0,8,0"/>
+                        <Button x:Name="BtnClearLog" Content="Clear Log" Style="{StaticResource GhostButtonStyle}"/>
+                    </StackPanel>
+                </Grid>
+
+                <Border Grid.Row="1" Background="#0C0C0F" BorderBrush="#26262D" BorderThickness="1" CornerRadius="10" Height="520">
+                    <RichTextBox x:Name="Output" Foreground="#E4E4E7" Background="Transparent" BorderThickness="0" Padding="12" IsReadOnly="True" IsDocumentEnabled="False" FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="12.5" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"/>
+                </Border>
+            </Grid>
+        </Border>
+
+        <!-- ============================================================ -->
+        <!-- ROW 5: Footer status bar                                     -->
+        <!-- ============================================================ -->
+        <Grid Grid.Row="5" Margin="2,10,2,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="LblFooterLeft" Grid.Column="0" FontSize="11.5" Foreground="#71717A" TextTrimming="CharacterEllipsis"/>
+            <TextBlock x:Name="LblFooterRight" Grid.Column="1" FontSize="11.5" Foreground="#71717A" Margin="16,0,0,0"/>
+        </Grid>
+    </Grid>
+    </ScrollViewer>
+</Window>
