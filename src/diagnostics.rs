@@ -306,10 +306,27 @@ pub async fn probe(url: &Url) -> Result<(), ProbeFailure> {
                 candidate.set_path(&path);
                 candidate
             });
+        // OpenAI-compatible base addresses such as OpenRouter's
+        // https://openrouter.ai/api/v1 answer 404 themselves, while
+        // <base>/models answers 200.
+        let child_models = url
+            .path_segments()
+            .and_then(|segments| segments.filter(|s| !s.is_empty()).last())
+            .filter(|last| {
+                last.strip_prefix('v')
+                    .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+            })
+            .map(|_| {
+                let mut candidate = url.clone();
+                let path = url.path().trim_end_matches('/');
+                candidate.set_path(&format!("{path}/models"));
+                candidate
+            });
         let mut health = url.clone();
         health.set_path("/healthz");
         for candidate in sibling
             .into_iter()
+            .chain(child_models)
             .chain((health != *url).then_some(health))
             .filter(|candidate| candidate != url)
         {

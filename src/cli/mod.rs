@@ -28,8 +28,14 @@ macro_rules! examples {
     };
 }
 
+/// The Linux build number (linux/VERSION) on Linux builds; otherwise the Windows version.
+pub const DESKPILOT_VERSION: &str = match option_env!("DESKPILOT_VERSION") {
+    Some(version) => version,
+    None => "0.6.2",
+};
+
 #[derive(Parser)]
-#[command(name="deskpilot", version="0.6.2", color=clap::ColorChoice::Never, about = "Control your desktop with text or voice.",
+#[command(name="deskpilot", version=DESKPILOT_VERSION, color=clap::ColorChoice::Never, about = "Control your desktop with text or voice.",
     after_help = examples!("doctor", "run --text-only", "mcp --print-config"))]
 pub struct Cli {
     #[arg(long, global = true)]

@@ -753,12 +753,18 @@ pub(crate) async fn models(
     #[cfg(target_os = "linux")]
     if audio {
         for program in ["arecord", "aplay"] {
-            report.check(
-                program,
-                executable(Command::new(program).arg("--version")).await,
-                "voice audio tool",
-                "sudo apt-get install alsa-utils",
-            );
+            let present = executable(Command::new(program).arg("--version")).await;
+            if present {
+                report.check(program, true, "voice audio tool", "");
+            } else {
+                // Optional: only later voice features use it, and the engine needs no root.
+                report.check(
+                    program,
+                    true,
+                    "not installed (optional, only needed later for voice)",
+                    "",
+                );
+            }
         }
     }
     #[cfg(not(target_os = "linux"))]

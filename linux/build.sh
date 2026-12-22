@@ -4,5 +4,6 @@
 set -eu
 cd "$(dirname "$0")/.."
 . "$HOME/DeskPilot-LinuxTools/env.sh"
+export DESKPILOT_BUILD_VERSION="$(tr -d '\r\n' < linux/VERSION)"
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$(cygpath -w "$HOME")=~"
 cargo-zigbuild zigbuild --locked --release -j "${JOBS:-$(( $(nproc) / 2 ))}" --features wayland --target x86_64-unknown-linux-gnu.2.35

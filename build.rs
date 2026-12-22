@@ -1,4 +1,5 @@
 fn main() {
+    deskpilot_build_version();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let file = "src/desktop/macos/screenshot.m";
         println!("cargo:rerun-if-changed={file}");
@@ -40,5 +41,32 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-arg=-fapple-link-rtlib");
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
+    }
+}
+
+/// Linux builds report the Linux build number from linux/VERSION (or from
+/// DESKPILOT_BUILD_VERSION when linux/build.sh sets it). Other builds, such as
+/// the Windows engine, keep their own version strings.
+fn deskpilot_build_version() {
+    println!("cargo:rerun-if-env-changed=DESKPILOT_BUILD_VERSION");
+    println!("cargo:rerun-if-changed=linux/VERSION");
+    let explicit = std::env::var("DESKPILOT_BUILD_VERSION")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    let linux = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux");
+    let version = explicit.or_else(|| {
+        linux
+            .then(|| std::fs::read_to_string("linux/VERSION").ok())
+            .flatten()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    });
+    if let Some(version) = version {
+        assert!(
+            version.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'),
+            "build version may only contain letters, digits, dots and dashes"
+        );
+        println!("cargo:rustc-env=DESKPILOT_VERSION={version}");
     }
 }
