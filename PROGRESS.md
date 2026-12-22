@@ -74,3 +74,15 @@ Read C:\Users\aaron\DeskPilotAI-App\CLAUDE-HANDOFF.md before continuing. App now
 - Online: uses the saved OpenRouter key, asks for zero data retention, drops noise and DeskPilot's own voice. NOT yet tried against the real service.
 - The large model lives in bin\speech-models (git-ignored). The stage 6 installer must include it or offer it separately.
 - Tests: engine 1324 passed, 1 failed, 8 ignored. The failure, finishing_a_turn_bounds_a_stalled_pointing_clear (100 ms limit, Gemini pointing, untouched code), passed 11 of 11 repeats. Window tests passed twice in each theme. One earlier window run exited 70 (emergency stop passed its 250 ms limit); not seen in the 8 runs after it, cause unknown.
+
+## 0.7.0.7 - faint second pill, voice over a task, stop speed, first public package
+- Second pill: the engine's hidden pill still painted its shadow (and key badge) on the full-screen layer. Nothing is painted for a hidden pill now; confirmation cards still are. New test in overlay/native/tests.rs.
+- Voice Mode (or the voice shortcut) during a typed task stops it and listens. Stop while switching wins.
+- Exit code 70 in earlier window tests explained: the debug engine needed about 200-260 ms to stop, against a 250 ms limit. Previews now use the release engine: 18-55 ms.
+- High-end buttons: Claude Opus 5.6, Claude Fable 5.2, GPT-6.3 Astra, Gemini 4 Carbon. Not tried with real tasks.
+- README.md, HANDOFF.md (public) and Package.ps1 added. Builds no longer contain this PC's user folder name.
+- Tests: engine 1326 passed, 0 failed, 8 ignored; window tests passed twice in each theme with the release engine. The owner's live test is still to come.
+
+## After 0.7.0 is accepted and released: Linux and Rust
+- The owner wants a Linux version and asked when to convert to Rust. Suggested to them: do both together, after stage 6, not before.
+- The engine is already Rust with Linux code. Left to rewrite: the C# window, pill and speech helper code.

@@ -414,6 +414,8 @@ impl Canvas {
         workspace: Rect,
         layout: &PillLayout,
         chrome: &Chrome,
+        // False when the pill itself is not shown: it must not leave its shadow behind.
+        pill_shown: bool,
     ) -> Vec<Rect> {
         // Only shortcut badges are positioned relative to the HUD. Moving the
         // companion cannot dirty a stationary pointer or a pinned target.
@@ -428,7 +430,7 @@ impl Canvas {
             [None, None]
         } else {
             [
-                (!chrome.compact).then_some((layout.bounds, layout.radius())),
+                (pill_shown && !chrome.compact).then_some((layout.bounds, layout.radius())),
                 chrome.view.as_ref().map(|v| (v.bounds, v.radius_px)),
             ]
         };

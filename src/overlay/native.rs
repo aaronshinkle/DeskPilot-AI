@@ -563,6 +563,8 @@ struct Hud<S> {
     expired_presentation: Option<u64>,
     last_panel_gen: Option<u64>,
     options: HudOptions,
+    /// The host program shows its own pill. Only confirmation cards are drawn here.
+    external: fn() -> bool,
 }
 
 impl<S: Surfaces> Hud<S> {
@@ -618,6 +620,7 @@ impl<S: Surfaces> Hud<S> {
             expired_presentation: None,
             last_panel_gen: Some(0),
             options,
+            external: super::meter::embedded,
             shared,
             context: HudContext::default(),
             animation: Animation::default(),
@@ -1371,6 +1374,13 @@ impl<S: Surfaces> Hud<S> {
                     .map_err(|e| OverlayError::Backend(e.to_string()))?,
             );
         }
+        let trusted = matches!(state, PillState::Reviewing(_))
+            || matches!(self.context.presentation, HudPresentation::Trusted(_));
+        let pill_shown = trusted || !(self.external)();
+        if !pill_shown {
+            // The key badge hangs from the pill, so it would float on its own.
+            cues.shortcut = None;
+        }
         self.fading = !cues.trail.is_empty();
         if let Some(replay) = &self.replay
             && (!self.transient || !replay.paint(now, &mut cues))
@@ -1479,13 +1489,12 @@ impl<S: Surfaces> Hud<S> {
             self.workspace,
             layout,
             &self.chrome,
+            pill_shown,
         );
         let pill = self.pill.as_ref().unwrap();
         let panel_dirty = self.last_panel_gen != Some(self.chrome.panel_gen);
         if full || repaint || panel_dirty || !damage.is_empty() {
-            let face = if matches!(state, PillState::Reviewing(_))
-                || matches!(self.context.presentation, HudPresentation::Trusted(_))
-            {
+            let face = if trusted {
                 FaceKind::Trusted
             } else if self.chrome.compact {
                 FaceKind::Companion

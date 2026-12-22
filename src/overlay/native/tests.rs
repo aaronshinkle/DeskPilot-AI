@@ -172,6 +172,36 @@ fn has_marks(p: &Pixmap) -> bool {
     })
 }
 
+#[test]
+fn a_hidden_pill_leaves_nothing_on_the_screen_but_a_confirmation_does() {
+    let painted = |hud: &Hud<TestSurfaces>| {
+        let canvas = hud.windows.canvas.as_ref().unwrap();
+        canvas.pixels().iter().any(|p| p.alpha() > 0)
+    };
+    let review = || {
+        PillState::Reviewing(ReviewPrompt {
+            review_id: 1,
+            presentation_id: 101,
+            details: ReviewDetails::from_summary("Delete"),
+            deadline: Instant::now() + Duration::from_secs(30),
+        })
+    };
+    let mut hud = Hud::new(TestSurfaces::default(), Events::default());
+    hud.present(scene(PillState::Running), true).unwrap();
+    assert!(painted(&hud), "the engine's own pill keeps its shadow");
+
+    let mut hud = Hud::new(TestSurfaces::default(), Events::default());
+    hud.external = || true;
+    for state in [PillState::Ready, PillState::Listening, PillState::Running] {
+        hud.present(scene(state), true).unwrap();
+        assert!(!painted(&hud));
+    }
+    hud.present(scene(review()), true).unwrap();
+    assert!(painted(&hud), "the card keeps its shadow");
+    hud.present(scene(PillState::Running), true).unwrap();
+    assert!(!painted(&hud), "and takes it away again");
+}
+
 fn click(region: Option<Rect>) -> UiInput {
     let (x, y) = center(region.unwrap());
     UiInput::Click(x, y, InputSource::Physical, Instant::now())
