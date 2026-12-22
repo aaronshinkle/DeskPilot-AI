@@ -1,0 +1,4 @@
+/linux/*.sh text eol=lf
+/linux/*.txt text eol=lf
+/linux/*.toml text eol=lf
+/linux/VERSION text eol=lf

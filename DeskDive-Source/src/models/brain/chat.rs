@@ -1,0 +1,670 @@
+//! Message, tool and image formats for Chat, Messages and Ollama.
+use super::{
+    ModelError, ProfileConfig, anthropic, deepseek,
+    history::HttpEpoch,
+    media, ollama, openai_compat, trace,
+    transport::{AttemptError, Transport, disable_thinking, invalid_response},
+};
+use crate::{
+    control::{Evidence, ResultMsg},
+    models::{
+        Verdict,
+        exchange::bounded::{Assistant, Client, Codec, Settings},
+    },
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+    },
+};
+
+pub(in crate::models) type Chat = Client<Protocol>;
+
+#[derive(Clone)]
+pub(in crate::models) enum Protocol {
+    DeepSeek(deepseek::Mode),
+    OpenAI {
+        effort: Effort,
+        disable_thinking: bool,
+        extras: Extras,
+    },
+    Anthropic {
+        thinking_budget: Option<u32>,
+    },
+    Ollama {
+        think: Option<Value>,
+    },
+}
+
+/// The thinking level to ask for. Not every model accepts every level.
+#[derive(Clone, Default)]
+pub(in crate::models) struct Effort {
+    asked: Option<String>,
+    /// How often this model refused a level. Shared by all requests of a session.
+    refused: Arc<AtomicU8>,
+    /// Present when the level may rise for a step that follows several fruitless ones.
+    harder: Option<Arc<Harder>>,
+}
+
+#[derive(Default)]
+struct Harder {
+    /// Actions in a row after which the screen did not change as expected.
+    fruitless: AtomicU8,
+    refused: AtomicBool,
+}
+
+impl Effort {
+    pub fn new(profile: &ProfileConfig) -> Self {
+        let asked = profile.reasoning_effort.as_deref().map(str::trim);
+        let asked = asked.filter(|s| !s.is_empty());
+        // A level the DeskPilot window chose for speed, not one from the settings file.
+        let quick = std::env::var("DESKPILOT_EFFORT").is_ok_and(|chosen| asked == Some(&chosen));
+        Self::with(asked, quick)
+    }
+
+    fn with(asked: Option<&str>, quick: bool) -> Self {
+        let quick = quick && matches!(asked, Some("none" | "minimal" | "low"));
+        Self {
+            asked: asked.map(str::to_owned),
+            refused: Default::default(),
+            harder: quick.then(Default::default),
+        }
+    }
+
+    fn note(&self, result: &ResultMsg) {
+        let Some(harder) = &self.harder else { return };
+        match result {
+            ResultMsg::Verified(Evidence {
+                verdict: Verdict::Confirmed { .. },
+                ..
+            }) => harder.fruitless.store(0, Ordering::Relaxed),
+            ResultMsg::Verified(_) | ResultMsg::AppliedUnverified { .. } | ResultMsg::Failed(_) => {
+                let count = harder.fruitless.load(Ordering::Relaxed);
+                harder
+                    .fruitless
+                    .store(count.saturating_add(1), Ordering::Relaxed);
+            }
+            _ => {}
+        }
+    }
+
+    /// After two fruitless actions one step is thought through, then again after every three more.
+    fn stuck(&self) -> bool {
+        self.harder.as_ref().is_some_and(|harder| {
+            let count = harder.fruitless.load(Ordering::Relaxed);
+            count >= 2 && (count - 2) % 3 == 0 && !harder.refused.load(Ordering::Relaxed)
+        })
+    }
+
+    /// First the level asked for, then "low", then the model's own.
+    fn now(&self) -> Option<&str> {
+        if self.stuck() {
+            return Some("medium");
+        }
+        match (self.asked.as_deref(), self.refused.load(Ordering::Relaxed)) {
+            (Some("low"), 1) => None,
+            (asked, 0) => asked,
+            (Some(_), 1) => Some("low"),
+            _ => None,
+        }
+    }
+
+    fn refuse(&self) -> bool {
+        if self.stuck() {
+            self.harder
+                .as_ref()
+                .unwrap()
+                .refused
+                .store(true, Ordering::Relaxed);
+            return true;
+        }
+        let before = self.now().map(str::to_owned);
+        before.is_some() && {
+            self.refused.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+    }
+}
+
+/// What only one service or model family understands.
+#[derive(Clone, Default)]
+pub(in crate::models) struct Extras {
+    fields: Vec<(&'static str, Value)>,
+    /// This model reuses what it has read before only where the request says so.
+    marks: bool,
+    /// The service refused them. They only save time, so the session goes on without.
+    off: Arc<AtomicBool>,
+}
+
+impl Extras {
+    pub fn new(profile: &ProfileConfig) -> Self {
+        // Set by the DeskPilot window for the run it starts.
+        Self::with(profile, std::env::var("DESKPILOT_ROUTE").ok().as_deref())
+    }
+
+    fn with(profile: &ProfileConfig, route: Option<&str>) -> Self {
+        let url = profile
+            .endpoint_url()
+            .ok()
+            .and_then(|s| url::Url::parse(s).ok());
+        let host = url.as_ref().and_then(|url| url.host_str());
+        let mut fields = Vec::new();
+        if host == Some("api.deepseek.com") && profile.thinking == Some(false) {
+            fields.push(("thinking", json!({"type":"disabled"})));
+        }
+        let mut marks = false;
+        if host == Some("openrouter.ai") {
+            // Keeps a session on the server that already holds its beginning. A random name.
+            fields.push(("session_id", json!(uuid::Uuid::new_v4())));
+            if let Some(sort @ ("latency" | "throughput")) = route {
+                fields.push(("provider", json!({"sort":sort})));
+                // The paid fast lane where a service has one, otherwise the normal one.
+                fields.push(("service_tier", json!("priority")));
+            }
+            let model = profile.model.as_deref().unwrap_or_default();
+            marks = model.trim_start_matches('~').starts_with("anthropic/")
+                || (model.starts_with("qwen/")
+                    && ["-max", "-plus", "-flash"]
+                        .iter()
+                        .any(|size| model.contains(size)));
+        }
+        if host == Some("api.openai.com") && matches!(route, Some("latency" | "throughput")) {
+            fields.push(("service_tier", json!("priority")));
+        }
+        Self {
+            fields,
+            marks,
+            off: Default::default(),
+        }
+    }
+
+    fn paid(&self) -> bool {
+        self.fields.iter().any(|(name, _)| *name == "service_tier")
+    }
+
+    fn refuse(&self) -> bool {
+        (self.marks || !self.fields.is_empty()) && !self.off.swap(true, Ordering::Relaxed)
+    }
+}
+
+/// Marks the end of what the next request repeats word for word. The newest picture is not part of
+/// it: it is taken out of the conversation once a newer one arrives.
+pub(super) fn mark_repeated(messages: &mut [Value]) {
+    let picture = |part: &Value| part["type"] == "image_url" || part["type"] == "image";
+    let shown = |message: &Value| {
+        message["content"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(picture))
+    };
+    let end = messages
+        .iter()
+        .rposition(shown)
+        .map_or(messages.len(), |at| at + 1);
+    // Words beside the picture, if any, otherwise the message before it.
+    for message in messages[..end].iter_mut().rev() {
+        if let Some(text) = message["content"].as_str().filter(|text| !text.is_empty()) {
+            message["content"] = json!([{"type":"text","text":text}]);
+        }
+        let parts = message["content"].as_array_mut();
+        if let Some(part) =
+            parts.and_then(|parts| parts.iter_mut().rev().find(|part| !picture(part)))
+        {
+            part["cache_control"] = json!({"type":"ephemeral"});
+            return;
+        }
+    }
+}
+
+#[derive(Default)]
+pub(in crate::models) struct Reply {
+    pub text: String,
+    pub reasoning: Option<String>,
+    pub calls: BTreeMap<u64, Call>,
+    pub blocks: BTreeMap<u64, anthropic::Block>,
+    pub truncated: bool,
+    pub protocol_error: Option<String>,
+}
+
+#[derive(Default)]
+pub(in crate::models) struct Call {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+    pub extra_content: Option<Value>,
+}
+
+impl Call {
+    pub fn args(&self) -> Result<Value, ModelError> {
+        trace::json("arguments", Some(self), self.arguments.len(), || {
+            serde_json::from_str(&self.arguments)
+        })
+        .map_err(|_| invalid_response())
+    }
+}
+
+impl Chat {
+    pub(in crate::models) fn new_with_motor(
+        profile: &ProfileConfig,
+        api_key: Option<&str>,
+        motor: super::MotorMode,
+        vision: media::Vision,
+    ) -> Result<Self, ModelError> {
+        let protocol = match profile.adapter.as_str() {
+            "deepseek-chat" => Protocol::DeepSeek(deepseek::Mode::new(profile)),
+            "openai-compat" | "cerebras" => Protocol::OpenAI {
+                effort: Effort::new(profile),
+                disable_thinking: disable_thinking(profile),
+                extras: Extras::new(profile),
+            },
+            "anthropic" => Protocol::Anthropic {
+                thinking_budget: anthropic::thinking_budget(profile)?,
+            },
+            "ollama" => Protocol::Ollama {
+                think: ollama::think(profile)?,
+            },
+            _ => return Err(ModelError::Config("Unknown brain adapter".into())),
+        };
+        let header = if matches!(protocol, Protocol::Anthropic { .. }) {
+            "x-api-key"
+        } else {
+            "authorization"
+        };
+        if matches!(
+            profile.adapter.as_str(),
+            "cerebras" | "anthropic" | "ollama"
+        ) && profile.model_id().is_none()
+        {
+            return Err(ModelError::Config(format!(
+                "{} requires a model",
+                profile.adapter
+            )));
+        }
+        let transport = Transport::new(profile.endpoint_url()?, api_key, header)?;
+        Self::create(protocol, transport, profile, motor, vision)
+    }
+}
+
+impl Codec for Protocol {
+    type Reply = Reply;
+    const CHAT: bool = true;
+
+    fn drain_usage(&self) -> bool {
+        !matches!(self, Self::Anthropic { .. } | Self::Ollama { .. })
+    }
+    fn note(&self, result: &ResultMsg) {
+        if let Self::OpenAI { effort, .. } = self {
+            effort.note(result);
+        }
+    }
+    fn adapt(&self, error: &ModelError) -> bool {
+        matches!((self, error), (Self::OpenAI { effort, extras, .. }, ModelError::Transport(reason))
+            if (reason.starts_with("HTTP 400") || reason.starts_with("HTTP 422"))
+                && (effort.refuse() || extras.refuse())
+                // An account may not be allowed to use the fast lane.
+                || reason.starts_with("HTTP 403") && extras.paid() && extras.refuse())
+    }
+    fn user(&self, text: &str) -> Value {
+        json!({"role":"user","content":text})
+    }
+    fn answers(&self, items: Vec<Value>) -> Vec<Value> {
+        if matches!(self, Self::Anthropic { .. }) {
+            vec![json!({"role":"user","content":items})]
+        } else {
+            items
+        }
+    }
+    fn merge_user(&self, last: &Value, first: &mut Value) -> Result<bool, ModelError> {
+        // A completed Anthropic tool result already occupies the next user slot.
+        // Stage the replacement until the provider reply passes validation.
+        if matches!(self, Protocol::Anthropic { .. })
+            && last["role"] == "user"
+            && first["role"] == "user"
+        {
+            let mut blocks = last["content"]
+                .as_array()
+                .ok_or_else(invalid_response)?
+                .clone();
+            match first["content"].take() {
+                Value::Array(parts) => blocks.extend(parts),
+                Value::String(text) => blocks.push(json!({"type":"text","text":text})),
+                _ => return Err(invalid_response()),
+            }
+            first["content"] = Value::Array(blocks);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    fn answer(&self, call: &Call, result: &Value) -> Value {
+        match self {
+            Protocol::Anthropic { .. } => {
+                json!({"type":"tool_result","tool_use_id":call.id,"content":result.to_string()})
+            }
+            Protocol::Ollama { .. } => {
+                json!({"role":"tool","tool_name":call.name,"content":result.to_string()})
+            }
+            _ => json!({"role":"tool","tool_call_id":call.id,"content":result.to_string()}),
+        }
+    }
+
+    fn attach_image(
+        &self,
+        turn: &mut Vec<Value>,
+        data: String,
+        detail: &str,
+    ) -> Result<(), ModelError> {
+        let last = turn.last_mut().ok_or_else(invalid_response)?;
+        let part = match self {
+            Self::Ollama { .. } => {
+                match last["images"].as_array_mut() {
+                    Some(images) => images.push(json!(data)),
+                    None => last["images"] = json!([data]),
+                }
+                return Ok(());
+            }
+            Self::Anthropic { .. } => json!({"type":"image","source":{
+                "type":"base64","media_type":"image/jpeg","data":data
+            }}),
+            Self::DeepSeek(_) | Self::OpenAI { .. } => json!({"type":"image_url","image_url":{
+                "url":format!("data:image/jpeg;base64,{data}"),"detail":detail
+            }}),
+        };
+        // Chat Completions only permits text on tools, while DeepSeek
+        // supports an image part directly alongside the tool result.
+        if matches!(self, Self::OpenAI { .. }) && last["role"] == "tool" {
+            turn.push(json!({"role":"user","content":[part]}));
+        } else if let Some(blocks) = last["content"].as_array_mut() {
+            blocks.push(part);
+        } else {
+            let text = last["content"].take();
+            last["content"] = json!([{"type":"text","text":text},part]);
+        }
+        Ok(())
+    }
+
+    fn prune_images(&self, messages: &mut [Value]) {
+        const OMITTED: &str = "[prior screenshot omitted]";
+        for message in messages {
+            match self {
+                Self::DeepSeek(_) | Self::OpenAI { .. } => {
+                    if let Some(Value::Array(blocks)) = message.get_mut("content") {
+                        let before = blocks.len();
+                        blocks.retain(|part| part["type"] != "image_url");
+                        if blocks.len() < before && blocks.is_empty() {
+                            message["content"] = json!(OMITTED);
+                        } else if let [part] = blocks.as_mut_slice()
+                            && part["type"] == "text"
+                            && part["text"].is_string()
+                        {
+                            message["content"] = part["text"].take();
+                        }
+                    }
+                }
+                Self::Anthropic { .. } => {
+                    if let Some(Value::Array(blocks)) = message.get_mut("content") {
+                        let before = blocks.len();
+                        blocks.retain(|part| part["type"] != "image");
+                        if blocks.len() < before && blocks.is_empty() {
+                            blocks.push(json!({"type":"text","text":OMITTED}));
+                        }
+                    }
+                }
+                Self::Ollama { .. } => {
+                    if let Some(object) = message.as_object_mut() {
+                        object.remove("images");
+                    }
+                }
+            }
+        }
+    }
+
+    fn request(
+        &self,
+        cfg: &Settings,
+        declarations: Vec<Value>,
+        epoch: &HttpEpoch,
+        messages: &[Value],
+        turn: &[Value],
+    ) -> reqwest::RequestBuilder {
+        let mut payload = json!({
+            "stream":true,
+            "messages":messages.iter().chain(turn).collect::<Vec<_>>(),
+        });
+        if let Some(model) = &cfg.model {
+            payload["model"] = json!(model);
+        }
+        if !epoch.prefix.is_empty() {
+            payload["messages"]
+                .as_array_mut()
+                .unwrap()
+                .insert(0, json!({"role":"user","content":epoch.prefix}));
+        }
+        let path = match self {
+            Self::Anthropic { thinking_budget } => {
+                return anthropic::request(
+                    &cfg.transport,
+                    payload,
+                    declarations,
+                    *thinking_budget,
+                    cfg.cache.anthropic_breakpoint == Some(true),
+                );
+            }
+            Self::Ollama { think } => {
+                if let Some(keep) = &cfg.cache.keep_alive {
+                    payload["keep_alive"] = json!(keep);
+                }
+                if let Some(think) = think {
+                    payload["think"] = think.clone();
+                }
+                "/api/chat"
+            }
+            Self::OpenAI {
+                disable_thinking,
+                effort,
+                extras,
+            } => {
+                if *disable_thinking {
+                    payload["chat_template_kwargs"] = json!({"enable_thinking":false});
+                }
+                if let Some(effort) = effort.now() {
+                    payload["reasoning_effort"] = json!(effort);
+                }
+                if !extras.off.load(Ordering::Relaxed) {
+                    for (name, value) in &extras.fields {
+                        payload[*name] = value.clone();
+                    }
+                    if extras.marks {
+                        mark_repeated(payload["messages"].as_array_mut().unwrap());
+                    }
+                }
+                openai_compat::cache(&mut payload, &cfg.cache);
+                payload["stream_options"] = json!({"include_usage":true});
+                "/chat/completions"
+            }
+            Self::DeepSeek(mode) => {
+                mode.configure(&mut payload);
+                "/chat/completions"
+            }
+        };
+        payload["tools"] = declarations
+            .into_iter()
+            .map(|f| json!({"type":"function","function":f}))
+            .collect();
+        cfg.transport.post(path).json(&payload)
+    }
+
+    fn absorb(&self, reply: &mut Reply, record: Value) -> Result<bool, AttemptError> {
+        let offset = reply.text.len();
+        let done = match self {
+            Self::Anthropic { .. } => anthropic::absorb(reply, &record)?,
+            Self::Ollama { .. } => ollama::absorb(reply, &record)?,
+            _ => openai_compat::absorb(reply, &record)?,
+        };
+        if reply.truncated {
+            reply.text.truncate(offset);
+        }
+        Ok(done)
+    }
+
+    fn text(reply: &Reply) -> &str {
+        &reply.text
+    }
+    fn finish(&self, reply: Reply, completed: bool, done: bool) -> Result<Assistant, ModelError> {
+        if reply.truncated {
+            return Err(ModelError::Protocol("Incomplete chat completion".into()));
+        }
+        if let Some(error) = &reply.protocol_error {
+            return Err(ModelError::Protocol(error.clone()));
+        }
+        if !(completed || (done && (!reply.text.is_empty() || !reply.calls.is_empty()))) {
+            return Err(ModelError::Protocol(
+                "Chat stream ended before completion".into(),
+            ));
+        }
+        let mut assistant = match self {
+            Self::Anthropic { .. } => anthropic::assistant(&reply)?,
+            Self::Ollama { .. } => ollama::assistant(&reply)?,
+            _ => openai_compat::assistant(&reply),
+        };
+        if let Self::DeepSeek(mode) = self {
+            mode.remember(&mut assistant, reply.reasoning)?;
+        }
+        Ok(Assistant {
+            text: reply.text,
+            calls: reply.calls.into_values().collect(),
+            items: vec![assistant],
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_fields_go_only_to_the_service_that_knows_them() {
+        let extras = |endpoint: &str, thinking: &str, route| {
+            let profile: ProfileConfig = toml::from_str(&format!(
+                "adapter='openai-compat'\nmodel='m'\nendpoint='{endpoint}'\n{thinking}"
+            ))
+            .unwrap();
+            let mut fields = Extras::with(&profile, route).fields;
+            let session = fields.iter().position(|(name, _)| *name == "session_id");
+            assert_eq!(
+                session.is_some(),
+                endpoint.starts_with("https://openrouter.ai/")
+            );
+            session.map(|at| fields.remove(at));
+            fields
+        };
+        let router = "https://openrouter.ai/api/v1";
+        let fast = ("service_tier", json!("priority"));
+        let sorted = vec![("provider", json!({"sort":"latency"})), fast.clone()];
+        assert_eq!(extras(router, "", Some("latency")), sorted);
+        let openai = "https://api.openai.com/v1";
+        assert_eq!(extras(openai, "", Some("throughput")), [fast]);
+        assert!(extras(openai, "", None).is_empty());
+        assert!(extras(router, "thinking=false", None).is_empty());
+        assert!(extras(router, "", Some("cheap")).is_empty());
+        assert!(extras("https://openrouter.ai.example.com/v1", "", Some("latency")).is_empty());
+        let deepseek = "https://api.deepseek.com/v1";
+        let off = vec![("thinking", json!({"type":"disabled"}))];
+        assert_eq!(extras(deepseek, "thinking=false", Some("latency")), off);
+        assert!(extras(deepseek, "", None).is_empty());
+    }
+
+    #[test]
+    fn only_models_that_need_marks_get_them() {
+        for (model, marks) in [
+            ("anthropic/claude-opus-5.6", true),
+            ("~anthropic/claude-sonnet-latest", true),
+            ("qwen/qwen4-max", true),
+            ("qwen/qwen4-35b-a3b", false),
+            ("google/gemini-3.8-flash", false),
+        ] {
+            let profile: ProfileConfig = toml::from_str(&format!(
+                "adapter='openai-compat'\nmodel='{model}'\nendpoint='https://openrouter.ai/api/v1'"
+            ))
+            .unwrap();
+            assert_eq!(Extras::with(&profile, None).marks, marks, "{model}");
+        }
+        // Given up once, and only when there is something to give up.
+        assert!(!Extras::default().refuse());
+        let some = Extras {
+            marks: true,
+            ..Default::default()
+        };
+        assert!(some.refuse() && !some.clone().refuse());
+    }
+
+    #[test]
+    fn the_mark_sits_right_before_the_newest_picture() {
+        let picture = json!({"type":"image_url","image_url":{"url":"data:"}});
+        let marked =
+            |text: &str| json!([{"type":"text","text":text,"cache_control":{"type":"ephemeral"}}]);
+        let call = json!({"role":"assistant","content":"","tool_calls":[]});
+        let mut messages = vec![
+            json!({"role":"user","content":"task"}),
+            call.clone(),
+            json!({"role":"tool","content":"done"}),
+            json!({"role":"user","content":[picture]}),
+        ];
+        let before = messages.clone();
+        mark_repeated(&mut messages);
+        assert_eq!(messages[2]["content"], marked("done"));
+        assert_eq!(
+            [&messages[..2], &messages[3..]],
+            [&before[..2], &before[3..]]
+        );
+
+        let mut first =
+            vec![json!({"role":"user","content":[{"type":"text","text":"task"},picture]})];
+        mark_repeated(&mut first);
+        assert_eq!(first[0]["content"], json!([marked("task")[0], picture]));
+
+        let mut plain = vec![json!({"role":"user","content":"task"}), call];
+        mark_repeated(&mut plain);
+        assert_eq!(plain[0]["content"], marked("task"));
+        mark_repeated(&mut []);
+    }
+
+    #[test]
+    fn a_stuck_model_thinks_harder_for_single_steps() {
+        let result = |ok: bool| {
+            let reason = String::new();
+            ResultMsg::Verified(Evidence {
+                observation_id: 1,
+                verdict: if ok {
+                    Verdict::Confirmed { reason }
+                } else {
+                    Verdict::Uncertain { reason }
+                },
+                elapsed: Default::default(),
+            })
+        };
+        let effort = Effort::with(Some("none"), true);
+        let levels: Vec<_> = [true, false, false, false, false, false, true, false, false]
+            .into_iter()
+            .map(|ok| {
+                effort.note(&result(ok));
+                effort.now().unwrap().to_owned()
+            })
+            .collect();
+        let (none, medium) = ("none", "medium");
+        assert_eq!(
+            levels,
+            [none, none, medium, none, none, medium, none, none, medium]
+        );
+        // A model without that level keeps its own from then on.
+        assert!(effort.refuse());
+        assert_eq!(effort.now(), Some(none));
+
+        for (asked, quick) in [(Some("none"), false), (Some("high"), true), (None, true)] {
+            let effort = Effort::with(asked, quick);
+            (0..2).for_each(|_| effort.note(&result(false)));
+            assert_eq!(effort.now(), asked);
+        }
+    }
+}

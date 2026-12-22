@@ -1,0 +1,6 @@
+/test/
+/bin/
+/obj/
+*.log
+gui-state.json
+*.bak
