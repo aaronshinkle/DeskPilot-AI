@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Makes DeskPilotAI-<version>-linux-x64.tar.gz in a new folder. Usage: linux/package.sh <new folder>
+# Makes DeskPilotAI-<version>-linux-x64.tar.gz in a new folder. Usage: linux/package.sh "<new folder>"
 set -eu
-out=$1; [ ! -e "$out" ] || { echo "$out already exists"; exit 1; }
+out="$1"; [ ! -e "$out" ] || { echo "$out already exists"; exit 1; }
 cd "$(dirname "$0")/.."
 version=$(tr -d '\r\n' < linux/VERSION)
-bin=target/linux/x86_64-unknown-linux-gnu/release/deskdive
-name=DeskPilotAI-$version-linux-x64
+bin=target/linux/x86_64-unknown-linux-gnu/release/deskpilot
+name="DeskPilotAI-$version-linux-x64"
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
-d=$stage/$name; mkdir -p "$d"
+d="$stage/$name"; mkdir -p "$d"
 cp "$bin" "$d/deskpilot"
 cp linux/try-deskpilot.sh linux/first-task.txt linux/default-config.toml linux/README.txt linux/VERSION LICENSE-MIT LICENSE-APACHE NOTICE "$d/"
 cp -r THIRD_PARTY_LICENSES "$d/"

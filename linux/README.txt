@@ -1,27 +1,26 @@
-DeskPilot AI for Linux - first test build
+DeskPilot AI for Linux - Stage 3 unified window build (0.8.0.3)
 
-This is only the engine, run from a terminal. The window, the pill with the mute button,
-and voice come in later builds. It has not been run on a real Linux computer before.
+One self-contained Rust program with the DeskPilot AI window and engine built in.
+The floating pill & global stop keys come in Stage 4, and voice comes in Stage 5.
 
-Needs: Linux Mint 21 or newer with Cinnamon (the normal login, not "Wayland"),
-64-bit Intel or AMD. No admin password.
+Needs: Linux Mint 21 or newer with Cinnamon (X11 login, not Wayland), 64-bit Intel or AMD.
+No admin or root password required.
 
-How to test
-1. Copy the .tar.gz file to the Mint computer, for example into Downloads.
+How to run the window
+1. Copy DeskPilotAI-0.8.0.3-linux-x64.tar.gz to your Linux computer (for example Downloads).
 2. Right-click it and choose "Extract Here".
-3. Open the new folder, right-click an empty spot and choose "Open in Terminal".
-4. Type this and press Enter:
+3. Open the extracted folder and run:
 
+   ./deskpilot
+
+4. Click "API Keys" in the top-right corner to enter your OpenRouter API key.
+   Keys are stored only in ~/.config/deskdive/env (permissions 0600) and never logged.
+
+Terminal diagnostics (still included in the same binary)
+   ./deskpilot --version
+   ./deskpilot doctor
+   ./deskpilot self-check
    ./try-deskpilot.sh
 
-5. The first time, it asks for your OpenRouter API key. Nothing shows while you paste.
-   In the terminal, paste with Ctrl+Shift+V.
-6. It checks the computer, then describes your screen. It should not click or type.
-
-To stop it: Ctrl+C in the terminal, or Escape twice.
-
-Afterwards, send back the file report-....txt from the same folder. It holds the check
-results and the AI's description of your screen, so close anything private first.
-Your API key is not in it.
-
-To remove it: delete the folder. Settings and your key are in ~/.config/deskdive.
+To remove it: delete the extracted folder. Settings live in ~/.config/deskdive and
+~/.local/share/deskpilot-ai/gui-state.json.
