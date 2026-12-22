@@ -91,3 +91,8 @@ Read C:\Users\aaron\DeskPilotAI-App\CLAUDE-HANDOFF.md before continuing. App now
 ## After 0.7.0 is accepted and released: Linux and Rust
 - The owner wants a Linux version and asked when to convert to Rust. Suggested to them: do both together, after stage 6, not before.
 - The engine is already Rust with Linux code. Left to rewrite: the C# window, pill and speech helper code.
+
+## Linux and all-Rust version started (owner asked to start now, 2026-12-21)
+- Plan: DeskDive-Source/docs/linux-app.md. Target: Linux Mint, Cinnamon, X11; exact Mint version still to be confirmed.
+- Stage 1 done: DeskDive-Source/app-core, 20 tests passed on Windows, a real settings file (51 runs) unchanged by load and save. Not yet compiled for Linux.
+- Next: Linux build tools (owner to approve the download), then compile the engine for Linux.
