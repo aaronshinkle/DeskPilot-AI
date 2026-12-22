@@ -23,6 +23,27 @@ fn sanitized_id(value: &str) -> String {
     out
 }
 
+/// One question with pictures, outside any desktop session. Returns the answer and its known cost.
+pub async fn describe(
+    app: &AppConfig,
+    store: &EnvFileStore,
+    ledger: Arc<JsonlLedger>,
+    parts: Vec<crate::models::DescribePart>,
+) -> Result<(String, Option<u64>), ModelError> {
+    let plan = RoutePlan::resolve(app, &Catalog::builtin())?;
+    let meter = SessionMeter::new(app.control.max_session_micro_usd);
+    let record = crate::telemetry::usage::auxiliary_usage_sink(ledger);
+    let cost = Arc::new(std::sync::Mutex::new(None));
+    let seen = cost.clone();
+    meter.set_usage_sink(Arc::new(move |event| {
+        *seen.lock().unwrap() = event.cost_micro_usd;
+        record(event);
+    }));
+    let text = plan.describe(app, store, &meter, parts).await?;
+    let cost = *cost.lock().unwrap();
+    Ok((text, cost))
+}
+
 pub fn bind_runtime(
     app: &AppConfig,
     store: &EnvFileStore,

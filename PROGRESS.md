@@ -106,6 +106,13 @@ Read C:\Users\aaron\DeskPilotAI-App\CLAUDE-HANDOFF.md before continuing. App now
 - The screen stays awake during typed tasks. Closing Voice Mode without speaking no longer leaves "NOW RUNNING" on the card.
 - Tests: engine 1330 passed, 0 failed, 8 ignored; window tests passed in both themes. Installed 2026-12-21; 0.7.0.8 is in DeskPilotAI-backups\0.7.0.8-before-0.7.0.9. Not yet tried with a real AI model.
 
+## 0.7.0.10 - Teach (owner said "Build Teach", 2026-12-21)
+- Teach button on the pill and in the main window. Records clicks (picture from just before the click, ring on the spot), scrolling, named keys and Ctrl/Alt/Windows shortcuts. For typing it only notes that something was typed. Pictures stay in memory. Limits: 15 minutes, 400 events, 20 pictures sent (8 for Mistral).
+- Done sends the pictures and the notes to the configured model through dp_describe (no tools offered) and opens the answer in Memory & Skills, unsaved, for the owner to check. The first use explains what is sent and asks.
+- The write-up is logged in the usage file under the role "verify", because the brain role is only written by a session.
+- Fixed: after Stop, the pill's Repeat button stayed hidden until the next task (0.7.0.9).
+- Tests: engine 1332 passed, 0 failed, 8 ignored; window tests passed in both themes; the real recorder ran for a few seconds on the owner's PC. Not yet tried with a real AI model. Built, not yet installed.
+
 ## After 0.7.0 is accepted and released: Linux and Rust
 - The owner wants a Linux version and asked when to convert to Rust. Suggested to them: do both together, after stage 6, not before.
 - The engine is already Rust with Linux code. Left to rewrite: the C# window, pill and speech helper code.

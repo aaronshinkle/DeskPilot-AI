@@ -15,6 +15,7 @@ pub mod aggregate;
 pub mod brain;
 pub mod catalog;
 pub mod decider;
+mod describe;
 pub mod exchange;
 pub mod motor;
 pub mod routing;
@@ -28,6 +29,7 @@ pub use catalog::{
     RoutePlan, SessionMeter, SpeechPlan, SpendReservation, Tariff, UsageEvent, UsageSink,
     VerificationPlan, WireProtocol,
 };
+pub use describe::DescribePart;
 pub use decider::{
     AddressabilityVerdict, ConditionInput, ConditionVerdict, Decider, LocalDecider, NoopDecider,
     RerankInput, RerankVerdict, RiskEscalation, RiskInput, VerifyFramesInput,

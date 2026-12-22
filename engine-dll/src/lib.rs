@@ -5,6 +5,7 @@
 mod commands;
 
 mod speech;
+mod teach;
 
 use deskdive::{
     audio::{self, AudioBackend},
