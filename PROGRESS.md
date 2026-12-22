@@ -111,7 +111,7 @@ Read C:\Users\aaron\DeskPilotAI-App\CLAUDE-HANDOFF.md before continuing. App now
 - Done sends the pictures and the notes to the configured model through dp_describe (no tools offered) and opens the answer in Memory & Skills, unsaved, for the owner to check. The first use explains what is sent and asks.
 - The write-up is logged in the usage file under the role "verify", because the brain role is only written by a session.
 - Fixed: after Stop, the pill's Repeat button stayed hidden until the next task (0.7.0.9).
-- Tests: engine 1332 passed, 0 failed, 8 ignored; window tests passed in both themes; the real recorder ran for a few seconds on the owner's PC. Not yet tried with a real AI model. Built, not yet installed.
+- Tests: engine 1332 passed, 0 failed, 8 ignored; window tests passed in both themes; the real recorder ran for a few seconds on the owner's PC. Not yet tried with a real AI model. Installed 2026-12-21; 0.7.0.9 is in DeskPilotAI-backups\0.7.0.9-before-0.7.0.10.
 
 ## After 0.7.0 is accepted and released: Linux and Rust
 - The owner wants a Linux version and asked when to convert to Rust. Suggested to them: do both together, after stage 6, not before.
