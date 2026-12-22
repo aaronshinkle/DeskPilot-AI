@@ -14,6 +14,8 @@ pub const MAX_PROMPTS: usize = 20;
 pub const MAX_PRESETS: usize = 24;
 pub const MAX_MODELS: usize = 15;
 pub const MAX_RUNS: usize = 60;
+pub const MAX_SKILLS: usize = 20;
+pub const MAX_NOTE: usize = 4000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunEntry {
@@ -27,6 +29,8 @@ pub struct RunEntry {
     pub replay: String,
     pub steps: Vec<String>,
     pub voice: bool,
+    /// Rounds of one repeated task share this. Runtime only, not saved.
+    pub series: String,
     pub clicks: Option<i64>,
     pub landed: Option<i64>,
     pub cost: Option<f64>,
@@ -41,6 +45,9 @@ pub struct State {
     pub models: Vec<String>,
     /// Label, prompt.
     pub presets: Vec<(String, String)>,
+    pub rules: String,
+    /// Name, steps.
+    pub skills: Vec<(String, String)>,
     pub runs: Vec<RunEntry>,
     /// Something the user should be told about loading.
     pub note: String,
@@ -167,13 +174,33 @@ impl State {
                     .filter_map(|s| s.as_str().map(Into::into))
                     .collect(),
                 voice: d.get("voice").and_then(Value::as_bool).unwrap_or(false),
+                series: String::new(),
                 clicks: whole(d, "clicks"),
                 landed: whole(d, "landed"),
                 cost: number(d, "cost"),
                 frames: whole(d, "frames").unwrap_or(0),
             })
             .collect();
-        (self.prompts, self.models, self.presets, self.runs) = (prompts, models, presets, runs);
+        let rules = field(&self.data, "instructions").trim().to_owned();
+        let skills: Vec<(String, String)> = self
+            .items("skills")
+            .iter()
+            .filter_map(Value::as_object)
+            .filter_map(|d| {
+                let n = field(d, "name").trim().to_owned();
+                let t = field(d, "steps").trim().to_owned();
+                (!n.is_empty() && !t.is_empty()).then_some((n, t))
+            })
+            .take(MAX_SKILLS)
+            .collect();
+        (
+            self.prompts,
+            self.models,
+            self.presets,
+            self.rules,
+            self.skills,
+            self.runs,
+        ) = (prompts, models, presets, rules, skills, runs);
     }
     /// `now` is the local time as text, such as `2026-12-21T19:30:00-06:00`.
     pub fn save(&mut self, path: &Path, now: &str) -> io::Result<()> {
@@ -191,12 +218,19 @@ impl State {
                     "landed": r.landed, "cost": r.cost, "replay": r.replay, "frames": r.frames})
             })
             .collect();
+        let skills: Vec<_> = self
+            .skills
+            .iter()
+            .map(|(n, t)| json!({"name": n, "steps": t}))
+            .collect();
         for (k, v) in [
             ("version", json!(1)),
             ("savedAt", json!(now)),
             ("promptHistory", json!(self.prompts)),
             ("customModels", json!(self.models)),
             ("presets", json!(presets)),
+            ("instructions", json!(self.rules)),
+            ("skills", json!(skills)),
             ("runHistory", json!(runs)),
         ] {
             self.data.insert(k.into(), v);
@@ -318,5 +352,19 @@ mod tests {
             s.prompts.len()
         );
         assert!(differs.is_empty(), "changed: {differs:?}");
+    }
+
+    #[test]
+    fn rules_and_skills_roundtrip_preserving_unknown_fields() {
+        let (_d, p) = at(r#"{"theme":"dark","extraFlag":42,"instructions":"  Be concise.  ","skills":[{"name":"Inbox","steps":"Check mail"},{"name":"","steps":"ignored"}]}"#);
+        let mut s = State::load(&p).unwrap();
+        assert_eq!(s.rules, "Be concise.");
+        assert_eq!(s.skills, vec![("Inbox".into(), "Check mail".into())]);
+        s.skills.push(("Weather".into(), "Check radar".into()));
+        s.save(&p, "now").unwrap();
+        let t = State::load(&p).unwrap();
+        assert_eq!(t.rules, "Be concise.");
+        assert_eq!(t.skills.len(), 2);
+        assert_eq!(t.data["extraFlag"], json!(42));
     }
 }

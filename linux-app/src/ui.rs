@@ -3,11 +3,18 @@ use crate::{
     engine::{self, ActiveRun, EngineEvent},
     model::{
         APP_VERSION, AppModel, BottomTab, HIGH_END_MODELS, HealthLevel, LogKind, QUICK_MODELS,
-        RunMode,
+        RepeatNextAction, RunMode,
     },
+    pill::{self, PILL_WINDOW_TITLE, PillActions, PillExclusion},
     theme::{self, Palette},
+    watchdog::{EmergencyWatchdog, StopTrigger},
 };
-use deskpilot_app_core::catalog;
+use deskpilot_app_core::{
+    catalog,
+    repeat::{REPEAT_CHOICES, WAIT_CHOICES},
+    state::{MAX_NOTE, MAX_SKILLS},
+};
+use std::time::{Duration, Instant};
 use egui::{
     Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, ScrollArea, Stroke, TextEdit,
     Vec2,
@@ -19,6 +26,8 @@ pub struct DeskPilotApp {
     tx: mpsc::Sender<EngineEvent>,
     rx: mpsc::Receiver<EngineEvent>,
     active_run: Option<ActiveRun>,
+    watchdog: Option<EmergencyWatchdog>,
+    pill_exclusion: PillExclusion,
     theme_applied: Option<bool>,
     startup_health_sent: bool,
 }
@@ -60,6 +69,8 @@ impl DeskPilotApp {
             tx,
             rx,
             active_run: None,
+            watchdog: None,
+            pill_exclusion: PillExclusion::default(),
             theme_applied: None,
             startup_health_sent: false,
         }
@@ -90,31 +101,93 @@ impl DeskPilotApp {
         }
     }
 
-    fn start_task(&mut self, ctx: &egui::Context) {
-        let prompt = self.model.prompt.trim().to_owned();
-        if prompt.is_empty() || self.model.running {
+    fn ensure_watchdog(&mut self, ctx: &egui::Context) {
+        if self.watchdog.is_some() {
             return;
+        }
+        let tx = self.tx.clone();
+        let ctx_clone = ctx.clone();
+        let wd = EmergencyWatchdog::start(move |trigger| {
+            let _ = tx.send(EngineEvent::WatchdogStop(trigger));
+            ctx_clone.request_repaint();
+        });
+        self.watchdog = Some(wd);
+    }
+
+    fn watchdog_armed(&self) -> bool {
+        self.watchdog
+            .as_ref()
+            .map(|w| w.is_armed())
+            .unwrap_or(false)
+    }
+
+    fn start_task(&mut self, ctx: &egui::Context) {
+        if self.model.is_running_or_waiting() {
+            return;
+        }
+        let raw_prompt = self.model.prompt.trim().to_owned();
+        let round_prompt = match self.model.plan_run(&raw_prompt) {
+            Ok(p) => p,
+            Err(e) => {
+                self.model.push_log(LogKind::Error, e);
+                return;
+            }
+        };
+        if let Some(wd) = &self.watchdog {
+            wd.clear_trigger();
         }
         // Persist current provider/model before starting.
         let _ = engine::apply_provider_model(&self.model.provider_id, &self.model.model_slug);
-        self.model.begin_run(&prompt);
-        match ActiveRun::start(prompt, self.tx.clone(), ctx.clone()) {
+        self.model.begin_run(&raw_prompt);
+        self.launch_engine_session(round_prompt, ctx);
+    }
+
+    fn launch_engine_session(&mut self, prompt: String, ctx: &egui::Context) {
+        let notes = self.model.current_notes();
+        match ActiveRun::start(prompt, notes, self.tx.clone(), ctx.clone()) {
             Ok(run) => self.active_run = Some(run),
             Err(e) => {
                 self.model.push_log(LogKind::Error, e.clone());
-                self.model.finish_run("failed", &e);
+                let _ = self
+                    .model
+                    .finish_run_with_repeat("failed", &e, false, self.watchdog_armed());
             }
         }
     }
 
     fn stop_task(&mut self) {
         if let Some(run) = self.active_run.take() {
+            self.model.stop_requested = true;
             self.model.push_log(LogKind::System, "■ Emergency Stop requested.");
             run.stop();
         }
+        if self.model.repeat_waiting_until.is_some() {
+            self.model.stop_requested = true;
+            self.model.end_repeat_series("you stopped it");
+            self.model.status_text = "STOPPED".into();
+        }
     }
 
-    fn drain_events(&mut self) {
+    fn stop_task_with_source(&mut self, ctx: &egui::Context, source: &str) {
+        if !self.model.is_running_or_waiting() && self.active_run.is_none() {
+            return;
+        }
+        self.model.stop_requested = true;
+        self.model.stop_source = source.to_owned();
+        self.model.push_log(
+            LogKind::System,
+            format!("■ Emergency stop ({source}) — releasing inputs (250 ms fallback armed)..."),
+        );
+        if let Some(run) = self.active_run.take() {
+            run.stop_with_fallback(source.to_owned(), self.tx.clone(), ctx.clone());
+        }
+        if self.model.repeat_waiting_until.is_some() {
+            self.model.end_repeat_series(&format!("stopped via {source}"));
+            self.model.status_text = "STOPPED".into();
+        }
+    }
+
+    fn drain_events(&mut self, ctx: &egui::Context) {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 EngineEvent::Health(h) => {
@@ -131,9 +204,47 @@ impl DeskPilotApp {
                 EngineEvent::Log(l) => self.model.push_log(LogKind::Info, l),
                 EngineEvent::Answer(a) => self.model.push_log(LogKind::Answer, a),
                 EngineEvent::Error(e) => self.model.push_log(LogKind::Error, e),
+                EngineEvent::WatchdogStop(trigger) => {
+                    if self.model.is_running_or_waiting() || self.active_run.is_some() {
+                        self.stop_task_with_source(ctx, trigger.label());
+                    }
+                }
+                EngineEvent::ForceStopped(source) => {
+                    if self.model.running {
+                        self.active_run = None;
+                        self.model.push_log(
+                            LogKind::System,
+                            format!("■ Emergency stop 250 ms fallback triggered ({source})."),
+                        );
+                        let _ = self.model.finish_run_with_repeat(
+                            "stopped",
+                            &format!("Force-stopped via {source} (250 ms fallback)"),
+                            true,
+                            self.watchdog_armed(),
+                        );
+                    }
+                }
                 EngineEvent::Finished { result, summary } => {
                     self.active_run = None;
-                    self.model.finish_run(&result, &summary);
+                    let wd_triggered = self
+                        .watchdog
+                        .as_ref()
+                        .is_some_and(|w| w.trigger() != StopTrigger::None);
+                    let armed = self.watchdog_armed();
+                    match self
+                        .model
+                        .finish_run_with_repeat(&result, &summary, wd_triggered, armed)
+                    {
+                        RepeatNextAction::Wait(secs) => {
+                            self.model.push_log(
+                                LogKind::System,
+                                format!(
+                                    "Next repeat round in {secs}s (stop keys remain armed)..."
+                                ),
+                            );
+                        }
+                        RepeatNextAction::Done(_) => {}
+                    }
                 }
             }
         }
@@ -305,6 +416,215 @@ impl DeskPilotApp {
             self.trigger_health_check(ctx);
         }
     }
+
+    fn render_skills_modal(&mut self, ctx: &egui::Context, p: &Palette) {
+        if !self.model.show_skills {
+            return;
+        }
+        let mut open = self.model.show_skills;
+        let mut save_clicked = false;
+        let mut cancel_clicked = false;
+        egui::Window::new("Memory & Skills")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(620.0)
+            .default_height(520.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(
+                        "Standing instructions and named skills are stored in gui-state.json and sent to the AI with every task. Do not put passwords or API keys here.",
+                    )
+                    .size(12.0)
+                    .color(p.text_muted),
+                );
+                if !self.model.skills_error.is_empty() {
+                    ui.add_space(6.0);
+                    Frame::new()
+                        .fill(p.danger_bg)
+                        .stroke(Stroke::new(1.0_f32, p.danger))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(&self.model.skills_error)
+                                    .size(12.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            );
+                        });
+                }
+                ui.add_space(8.0);
+                ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                    let rules_len = self.model.draft_rules.chars().count();
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Standing Instructions")
+                                .strong()
+                                .size(13.0)
+                                .color(p.text_primary),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let col = if rules_len > MAX_NOTE { p.danger } else { p.text_muted };
+                            ui.label(
+                                RichText::new(format!("{rules_len} / {MAX_NOTE}"))
+                                    .size(11.0)
+                                    .color(col),
+                            );
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui.add(
+                        TextEdit::multiline(&mut self.model.draft_rules)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Rules the AI should follow on every task (e.g., always confirm before sending email)..."),
+                    );
+
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Named Skills ({} / {MAX_SKILLS})",
+                                self.model.draft_skills.len()
+                            ))
+                            .strong()
+                            .size(13.0)
+                            .color(p.text_primary),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add_enabled(
+                                    self.model.draft_skills.len() < MAX_SKILLS,
+                                    egui::Button::new("+ Add Skill"),
+                                )
+                                .clicked()
+                            {
+                                self.model.add_draft_skill();
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+
+                    let mut remove_idx: Option<usize> = None;
+                    for (idx, (name, steps)) in self.model.draft_skills.iter_mut().enumerate() {
+                        Self::card_frame(p).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Name:").size(11.5).color(p.text_muted));
+                                ui.add(
+                                    TextEdit::singleline(name)
+                                        .desired_width(240.0)
+                                        .hint_text("Skill name (max 60 chars)"),
+                                );
+                                let steps_len = steps.chars().count();
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.button("Remove").clicked() {
+                                        remove_idx = Some(idx);
+                                    }
+                                    let col = if steps_len > MAX_NOTE { p.danger } else { p.text_muted };
+                                    ui.label(
+                                        RichText::new(format!("{steps_len} / {MAX_NOTE}"))
+                                            .size(11.0)
+                                            .color(col),
+                                    );
+                                });
+                            });
+                            ui.add_space(4.0);
+                            ui.add(
+                                TextEdit::multiline(steps)
+                                    .desired_rows(2)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("Steps to follow when this skill is requested by name..."),
+                            );
+                        });
+                        ui.add_space(6.0);
+                    }
+                    if let Some(i) = remove_idx {
+                        self.model.draft_skills.remove(i);
+                    }
+                });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let save_btn = egui::Button::new(
+                            RichText::new("Save").strong().color(Color32::WHITE),
+                        )
+                        .fill(p.accent);
+                        if ui.add(save_btn).clicked() {
+                            save_clicked = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            cancel_clicked = true;
+                        }
+                    });
+                });
+            });
+        self.model.show_skills = open;
+        if cancel_clicked {
+            self.model.show_skills = false;
+            self.model.skills_error.clear();
+        }
+        if save_clicked {
+            let _ = self.model.save_skills_modal();
+        }
+    }
+
+    fn render_floating_pill(&mut self, ctx: &egui::Context, p: &Palette) -> PillActions {
+        let should_show = self.model.show_hud;
+        if !should_show {
+            self.pill_exclusion.sync(false);
+            return PillActions::default();
+        }
+
+        let status_label = self.model.pill_status_label();
+        let dot_color = if self.model.repeat_waiting_until.is_some() {
+            p.warn
+        } else if self.model.running {
+            p.accent
+        } else if self.model.status_text == "FAILED" || self.model.status_text == "STOPPED" {
+            p.danger
+        } else {
+            p.ok
+        };
+        let repeat_active = self.model.is_repeating();
+        let muted = self.model.muted;
+        let running_or_waiting = self.model.is_running_or_waiting();
+        let mut actions = PillActions::default();
+
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("deskpilot-floating-pill"),
+            egui::ViewportBuilder::default()
+                .with_title(PILL_WINDOW_TITLE)
+                .with_inner_size([380.0, 48.0])
+                .with_position([540.0, 24.0])
+                .with_decorations(false)
+                .with_always_on_top()
+                .with_resizable(false)
+                .with_taskbar(false)
+                .with_transparent(false),
+            |ctx, _class| {
+                egui::CentralPanel::default()
+                    .frame(Frame::new().fill(p.bg).inner_margin(Margin::same(2)))
+                    .show(ctx, |ui| {
+                        actions = pill::render_pill_ui(
+                            ui,
+                            p,
+                            &status_label,
+                            dot_color,
+                            repeat_active,
+                            muted,
+                            running_or_waiting,
+                        );
+                    });
+            },
+        );
+
+        // Register the pill window with DeskDive's X11 HUD capture-exclusion registry.
+        self.pill_exclusion.sync(true);
+        actions
+    }
+
 }
 
 impl eframe::App for DeskPilotApp {
@@ -313,11 +633,40 @@ impl eframe::App for DeskPilotApp {
             theme::apply(ctx, self.model.light_mode);
             self.theme_applied = Some(self.model.light_mode);
         }
+        self.ensure_watchdog(ctx);
         if !self.startup_health_sent {
             self.startup_health_sent = true;
             self.trigger_health_check(ctx);
         }
-        self.drain_events();
+        self.drain_events(ctx);
+
+        // Between-rounds Repeat countdown with stop-key watchdog acting as bridge.
+        if let Some(until) = self.model.repeat_waiting_until {
+            let trigger = self
+                .watchdog
+                .as_ref()
+                .map(|w| w.trigger())
+                .unwrap_or(StopTrigger::None);
+            if trigger != StopTrigger::None || self.model.stop_requested {
+                let src = if trigger != StopTrigger::None {
+                    trigger.label()
+                } else {
+                    "Stop button"
+                };
+                self.model.end_repeat_series(&format!("stopped via {src}"));
+                self.model.status_text = "STOPPED".into();
+            } else if Instant::now() >= until {
+                let next_prompt = self.model.begin_next_repeat_round();
+                self.launch_engine_session(next_prompt, ctx);
+            } else {
+                let left = until
+                    .saturating_duration_since(Instant::now())
+                    .as_secs()
+                    .max(1);
+                self.model.status_text = format!("NEXT IN {left}s");
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+        }
 
         let p = Palette::for_mode(self.model.light_mode);
         let mut run_now = false;
@@ -370,6 +719,15 @@ impl eframe::App for DeskPilotApp {
                                 self.model.key_saved = engine::refresh_key_status();
                                 self.model.key_notice.clear();
                                 self.model.show_api_keys = true;
+                            }
+                            let sk_count = self.model.skills_badge_count();
+                            let sk_label = if sk_count > 0 {
+                                format!("Memory & Skills ({sk_count})")
+                            } else {
+                                "Memory & Skills".into()
+                            };
+                            if ui.button(sk_label).clicked() {
+                                self.model.open_skills_modal();
                             }
                         });
                     });
@@ -593,7 +951,81 @@ impl eframe::App for DeskPilotApp {
                             }
                         });
 
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
+                        // Repeat controls row (typed tasks only)
+                        let repeat_enabled =
+                            !(self.model.running && self.model.run_mode == RunMode::VoiceMode);
+                        ui.add_enabled_ui(repeat_enabled, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new("REPEAT")
+                                        .size(10.5)
+                                        .strong()
+                                        .color(p.text_muted),
+                                );
+                                let mut repeat_changed = false;
+                                egui::ComboBox::from_id_salt("repeat_combo")
+                                    .width(130.0)
+                                    .selected_text(&self.model.repeat_choice)
+                                    .show_ui(ui, |ui| {
+                                        for choice in REPEAT_CHOICES {
+                                            if ui
+                                                .selectable_label(
+                                                    self.model.repeat_choice == *choice,
+                                                    *choice,
+                                                )
+                                                .clicked()
+                                            {
+                                                self.model.repeat_choice = (*choice).to_owned();
+                                                repeat_changed = true;
+                                            }
+                                        }
+                                    });
+                                let custom_resp = ui.add(
+                                    TextEdit::singleline(&mut self.model.repeat_choice)
+                                        .desired_width(90.0)
+                                        .hint_text("1..1000"),
+                                );
+                                if custom_resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                {
+                                    repeat_changed = true;
+                                }
+                                if repeat_changed && self.model.running {
+                                    self.model.apply_live_repeat_change();
+                                }
+
+                                ui.label(
+                                    RichText::new("WAIT")
+                                        .size(10.5)
+                                        .strong()
+                                        .color(p.text_muted),
+                                );
+                                let wait_label = WAIT_CHOICES
+                                    .iter()
+                                    .find(|(_, s)| *s == self.model.repeat_wait_secs)
+                                    .map(|(l, _)| *l)
+                                    .unwrap_or("No wait");
+                                egui::ComboBox::from_id_salt("repeat_wait_combo")
+                                    .width(135.0)
+                                    .selected_text(wait_label)
+                                    .show_ui(ui, |ui| {
+                                        for (label, secs) in WAIT_CHOICES {
+                                            if ui
+                                                .selectable_label(
+                                                    self.model.repeat_wait_secs == *secs,
+                                                    *label,
+                                                )
+                                                .clicked()
+                                            {
+                                                self.model.repeat_wait_secs = *secs;
+                                            }
+                                        }
+                                    });
+                            });
+                        });
+
+                        ui.add_space(8.0);
                         // Mode + Action Buttons Row
                         ui.horizontal_wrapped(|ui| {
                             ui.radio_value(&mut self.model.run_mode, RunMode::TextOnly, "Text Only");
@@ -601,32 +1033,35 @@ impl eframe::App for DeskPilotApp {
                                 .on_hover_text("Microphone & Whisper voice arrive in Stage 5");
                             if ui
                                 .checkbox(&mut self.model.show_hud, "Show HUD Pill")
-                                .on_hover_text("Floating X11 pill arrives in Stage 4")
+                                .on_hover_text(
+                                    "Show single floating X11 pill (excluded from screenshots via DeskDive X11 HUD registry)",
+                                )
                                 .changed()
                             {
                                 self.model.save_state();
                             }
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let active_or_waiting = self.model.is_running_or_waiting();
                                 let stop_btn = egui::Button::new(
                                     RichText::new("■  EMERGENCY STOP")
                                         .strong()
                                         .size(13.0)
                                         .color(Color32::WHITE),
                                 )
-                                .fill(if self.model.running {
+                                .fill(if active_or_waiting {
                                     p.danger
                                 } else {
                                     p.danger_bg
                                 })
                                 .corner_radius(CornerRadius::same(10))
                                 .min_size(Vec2::new(170.0, 36.0));
-                                if ui.add_enabled(self.model.running, stop_btn).clicked() {
-                                    self.stop_task();
+                                if ui.add_enabled(active_or_waiting, stop_btn).clicked() {
+                                    self.stop_task_with_source(ctx, "Stop button");
                                 }
 
                                 let can_run =
-                                    !self.model.running && !self.model.prompt.trim().is_empty();
+                                    !active_or_waiting && !self.model.prompt.trim().is_empty();
                                 let run_btn = egui::Button::new(
                                     RichText::new("▶  Run Task")
                                         .strong()
@@ -799,6 +1234,20 @@ impl eframe::App for DeskPilotApp {
             });
 
         self.render_api_keys_modal(ctx, &p);
+        self.render_skills_modal(ctx, &p);
+
+        let pill_actions = self.render_floating_pill(ctx, &p);
+        if pill_actions.stop {
+            self.stop_task_with_source(ctx, "Pill Stop button");
+        }
+        if pill_actions.toggle_mute {
+            self.model.toggle_mute();
+        }
+        if pill_actions.toggle_repeat {
+            if self.model.pill_repeat_clicked().is_some() {
+                run_now = true;
+            }
+        }
 
         if recheck_health {
             self.trigger_health_check(ctx);
@@ -813,6 +1262,10 @@ impl eframe::App for DeskPilotApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.stop_task();
+        if let Some(mut wd) = self.watchdog.take() {
+            wd.stop();
+        }
+        self.pill_exclusion.sync(false);
         self.model.save_state();
     }
 }

@@ -1,5 +1,5 @@
 //! In-process Rust engine bridge: config, credentials, async health check, and task runs.
-use crate::model::{HealthLevel, HealthStatus};
+use crate::{model::{HealthLevel, HealthStatus}, watchdog::StopTrigger};
 use deskdive::{
     config::{
         AppConfig, CredentialsStore, EnvFileStore, ModelEdit, ProviderConfig, RoleRoute,
@@ -16,7 +16,7 @@ use std::{
     collections::HashMap,
     fs,
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc},
     time::Duration,
 };
 use tokio::sync::watch;
@@ -31,6 +31,8 @@ pub enum EngineEvent {
     Answer(String),
     Error(String),
     Finished { result: String, summary: String },
+    WatchdogStop(StopTrigger),
+    ForceStopped(String),
 }
 
 pub fn config_path() -> Result<PathBuf, String> {
@@ -251,11 +253,13 @@ pub fn spawn_health_check(
 pub struct ActiveRun {
     cancel: watch::Sender<bool>,
     desktop: Arc<Mutex<Option<Arc<dyn DesktopBackend>>>>,
+    finished: Arc<AtomicBool>,
 }
 
 impl ActiveRun {
     pub fn start(
         prompt: String,
+        notes: String,
         tx: mpsc::Sender<EngineEvent>,
         ctx: egui::Context,
     ) -> Result<Self, String> {
@@ -263,6 +267,8 @@ impl ActiveRun {
         let desktop_slot: Arc<Mutex<Option<Arc<dyn DesktopBackend>>>> =
             Arc::new(Mutex::new(None));
         let desktop_worker = desktop_slot.clone();
+        let finished = Arc::new(AtomicBool::new(false));
+        let finished_worker = finished.clone();
 
         std::thread::Builder::new()
             .name("deskpilot-engine-run".into())
@@ -315,10 +321,12 @@ impl ActiveRun {
                         .map_err(|e| format!("desktop unavailable: {e}"))?;
                     *desktop_inner.lock().unwrap() = Some(desk.clone());
 
-                    // Stage 3 uses NoopOverlay inside the window; Stage 4 wires the floating X11 pill.
+                    // Keep the engine's built-in overlay pill hidden so there is strictly ONE pill
+                    // (our floating X11 pill in linux-app, excluded via ExternalPillRegistration).
                     let view: Arc<dyn Overlay> = Arc::new(overlay::NoopOverlay::new());
                     let settings = ControlConfig {
                         review_timeout: Duration::from_secs(60),
+                        notes,
                         ..ControlConfig::from(&app)
                     };
                     let ctl = ControlHandle::start_with_runtime(
@@ -416,6 +424,7 @@ impl ActiveRun {
                     Ok((outcome.to_owned(), answer))
                 });
 
+                finished_worker.store(true, Ordering::Release);
                 match outcome {
                     Ok((result, summary)) => emit(EngineEvent::Finished { result, summary }),
                     Err(e) => {
@@ -433,6 +442,7 @@ impl ActiveRun {
         Ok(Self {
             cancel: cancel_tx,
             desktop: desktop_slot,
+            finished,
         })
     }
 
@@ -449,5 +459,37 @@ impl ActiveRun {
                 }
             });
         }
+    }
+
+    /// Stops immediately, releases all inputs, and enforces a 250 ms fallback if the engine
+    /// has not yet signaled completion.
+    pub fn stop_with_fallback(
+        &self,
+        source_label: String,
+        tx: mpsc::Sender<EngineEvent>,
+        ctx: egui::Context,
+    ) {
+        self.stop();
+        let finished = self.finished.clone();
+        let desktop = self.desktop.clone();
+        std::thread::Builder::new()
+            .name("deskpilot-stop-fallback".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(250));
+                if !finished.load(Ordering::Acquire) {
+                    let desk = desktop.lock().ok().and_then(|g| g.clone());
+                    if let Some(d) = desk {
+                        if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                        {
+                            let _ = rt.block_on(d.release_all_inputs());
+                        }
+                    }
+                    let _ = tx.send(EngineEvent::ForceStopped(source_label));
+                    ctx.request_repaint();
+                }
+            })
+            .ok();
     }
 }

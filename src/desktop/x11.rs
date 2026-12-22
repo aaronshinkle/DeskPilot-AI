@@ -270,6 +270,84 @@ impl Drop for HudRegistration {
         HUD.lock().unwrap().windows.retain(|w| w.id != self.id);
     }
 }
+/// Public capture-exclusion registration for an external in-process X11 pill window
+/// (such as `linux-app`'s floating egui pill).
+///
+/// Uses the engine's exact `HUD` registry, `_DESKDIVE_PILL` atom, XComposite exclusion, and
+/// synchronized unmap/remap fallback so screenshots never capture the pill.
+pub struct ExternalPillRegistration {
+    inner: HudRegistration,
+    window: Window,
+}
+
+impl ExternalPillRegistration {
+    pub fn register(window: Window) -> Result<Self, String> {
+        let (conn, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
+        let root = conn.setup().roots[screen].root;
+        let pill_atom = conn
+            .intern_atom(false, PILL_ATOM)
+            .map_err(|e| e.to_string())?
+            .reply()
+            .map_err(|e| e.to_string())?
+            .atom;
+        if let Ok(cookie) = conn.change_property(
+            xproto::PropMode::REPLACE,
+            window,
+            pill_atom,
+            AtomEnum::CARDINAL,
+            32,
+            1,
+            &1u32.to_ne_bytes(),
+        ) {
+            let _ = cookie.check();
+        }
+
+        let hook_conn = Arc::new(conn);
+        let hook_win = window;
+        let id_slot: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+        let hook_id = id_slot.clone();
+        let hook: HideHook = Arc::new(move |hide| {
+            use x11rb::wrapper::ConnectionExt as _;
+            let res: Result<(), String> = if hide {
+                hook_conn
+                    .unmap_window(hook_win)
+                    .map_err(|e| e.to_string())
+                    .and_then(|c| c.check().map_err(|e| e.to_string()))
+            } else {
+                hook_conn
+                    .map_window(hook_win)
+                    .map_err(|e| e.to_string())
+                    .and_then(|c| c.check().map_err(|e| e.to_string()))
+            };
+            let _ = hook_conn.sync();
+            if res.is_ok() {
+                if let Some(id) = *hook_id.lock().unwrap() {
+                    if let Some(hud) = HUD.lock().unwrap().windows.iter_mut().find(|h| h.id == id) {
+                        hud.visible = !hide;
+                        hud.epoch += 1;
+                    }
+                }
+            }
+            res
+        });
+
+        // Always mark guarded=true so even uncomposited displays (e.g. Xvfb)
+        // exclude the pill via synchronized unmap/remap when XComposite is unavailable.
+        let inner = HudRegistration::new(screen, root, window, window, None, true, hook);
+        *id_slot.lock().unwrap() = Some(inner.id);
+        inner.visible(true);
+        Ok(Self { inner, window })
+    }
+
+    pub fn set_visible(&self, visible: bool) {
+        self.inner.visible(visible);
+    }
+
+    pub fn window(&self) -> Window {
+        self.window
+    }
+}
+
 
 #[derive(Clone)]
 pub struct X11Desktop {

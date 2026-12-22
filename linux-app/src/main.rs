@@ -6,8 +6,10 @@ mod commands;
 
 mod engine;
 mod model;
+mod pill;
 mod theme;
 mod ui;
+mod watchdog;
 
 use deskpilot_app_core::state::default_path;
 use model::{APP_VERSION, should_launch_gui};

@@ -1,0 +1,414 @@
+//! Dedicated X11 emergency-stop watchdog watching physical Escape and Ctrl+Alt+Shift+Escape.
+//!
+//! Uses its own independent X11 connection and subscribes ONLY to XI2 raw keyboard events.
+//! Mouse movement, clicks, and scrolls are never subscribed to and never stop a run.
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+    },
+    thread::JoinHandle,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum StopTrigger {
+    None = 0,
+    Escape = 1,
+    Chord = 2,
+    Button = 3,
+}
+
+impl StopTrigger {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Escape,
+            2 => Self::Chord,
+            3 => Self::Button,
+            _ => Self::None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Escape => "Escape key",
+            Self::Chord => "emergency hotkey (Ctrl+Alt+Shift+Escape)",
+            Self::Button => "Stop button",
+        }
+    }
+}
+
+/// Key classification for pure, unit-testable watchdog logic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchKey {
+    Escape,
+    Ctrl,
+    Alt,
+    Shift,
+    Other,
+}
+
+/// Pure modifier + Escape state machine. Never reacts to mouse input or synthetic XTEST keys.
+#[derive(Debug, Default)]
+pub struct WatchdogLogic {
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+}
+
+impl WatchdogLogic {
+    pub fn on_key(
+        &mut self,
+        key: WatchKey,
+        pressed: bool,
+        is_repeat: bool,
+        is_synthetic: bool,
+    ) -> Option<StopTrigger> {
+        if is_synthetic {
+            return None;
+        }
+        match key {
+            WatchKey::Ctrl => {
+                self.ctrl = pressed;
+                None
+            }
+            WatchKey::Alt => {
+                self.alt = pressed;
+                None
+            }
+            WatchKey::Shift => {
+                self.shift = pressed;
+                None
+            }
+            WatchKey::Escape => {
+                if !pressed || is_repeat {
+                    return None;
+                }
+                if self.ctrl && self.alt && self.shift {
+                    Some(StopTrigger::Chord)
+                } else {
+                    Some(StopTrigger::Escape)
+                }
+            }
+            WatchKey::Other => None,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.ctrl = false;
+        self.alt = false;
+        self.shift = false;
+    }
+}
+
+/// Background X11 stop-key watchdog handle.
+pub struct EmergencyWatchdog {
+    armed: Arc<AtomicBool>,
+    triggered: Arc<AtomicU8>,
+    shutdown: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl EmergencyWatchdog {
+    /// Starts the dedicated watchdog thread. `on_trigger` is called immediately on the watchdog
+    /// thread whenever physical Escape or Ctrl+Alt+Shift+Escape is pressed.
+    pub fn start<F>(on_trigger: F) -> Self
+    where
+        F: Fn(StopTrigger) + Send + Sync + 'static,
+    {
+        let armed = Arc::new(AtomicBool::new(false));
+        let triggered = Arc::new(AtomicU8::new(StopTrigger::None as u8));
+        let shutdown = Arc::new(AtomicBool::new(false));
+
+        #[cfg(target_os = "linux")]
+        let handle = {
+            let armed_t = armed.clone();
+            let triggered_t = triggered.clone();
+            let shutdown_t = shutdown.clone();
+            let cb = Arc::new(on_trigger);
+            std::thread::Builder::new()
+                .name("deskpilot-x11-watchdog".into())
+                .spawn(move || {
+                    linux_x11::run_loop(armed_t, triggered_t, shutdown_t, cb);
+                })
+                .ok()
+        };
+
+        #[cfg(not(target_os = "linux"))]
+        let handle: Option<JoinHandle<()>> = {
+            let _ = on_trigger;
+            armed.store(true, Ordering::Release);
+            None
+        };
+
+        Self {
+            armed,
+            triggered,
+            shutdown,
+            handle,
+        }
+    }
+
+    pub fn is_armed(&self) -> bool {
+        self.armed.load(Ordering::Acquire)
+    }
+
+    pub fn trigger(&self) -> StopTrigger {
+        StopTrigger::from_u8(self.triggered.load(Ordering::Acquire))
+    }
+
+    pub fn clear_trigger(&self) {
+        self.triggered
+            .store(StopTrigger::None as u8, Ordering::Release);
+    }
+
+    pub fn stop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+impl Drop for EmergencyWatchdog {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_x11 {
+    use super::*;
+    use deskdive::desktop::InputSource;
+    use deskdive::desktop::x11::XInputSources;
+    use std::time::Duration;
+    use x11rb::{
+        connection::Connection,
+        protocol::{
+            Event,
+            xinput::{self, ConnectionExt as _, Device, EventMask, XIEventMask as Mask},
+            xproto::ConnectionExt as _,
+        },
+        rust_connection::RustConnection,
+    };
+
+    const XK_ESCAPE: u32 = 0xff1b;
+    const XK_SHIFT_L: u32 = 0xffe1;
+    const XK_SHIFT_R: u32 = 0xffe2;
+    const XK_CONTROL_L: u32 = 0xffe3;
+    const XK_CONTROL_R: u32 = 0xffe4;
+    const XK_ALT_L: u32 = 0xffe9;
+    const XK_ALT_R: u32 = 0xffea;
+
+    struct KeyCodes {
+        escape: Vec<u32>,
+        ctrl: Vec<u32>,
+        alt: Vec<u32>,
+        shift: Vec<u32>,
+    }
+
+    impl KeyCodes {
+        fn load(conn: &RustConnection) -> Result<Self, String> {
+            let setup = conn.setup();
+            let min = setup.min_keycode;
+            let count = setup.max_keycode.saturating_sub(min).saturating_add(1);
+            let map = conn
+                .get_keyboard_mapping(min, count)
+                .map_err(|e| e.to_string())?
+                .reply()
+                .map_err(|e| e.to_string())?;
+            let per = usize::from(map.keysyms_per_keycode);
+            let mut out = Self {
+                escape: Vec::new(),
+                ctrl: Vec::new(),
+                alt: Vec::new(),
+                shift: Vec::new(),
+            };
+            if per == 0 {
+                return Ok(out);
+            }
+            for (idx, chunk) in map.keysyms.chunks_exact(per).enumerate() {
+                let kc = u32::from(min) + idx as u32;
+                for &sym in chunk {
+                    match sym {
+                        XK_ESCAPE if !out.escape.contains(&kc) => out.escape.push(kc),
+                        XK_CONTROL_L | XK_CONTROL_R if !out.ctrl.contains(&kc) => out.ctrl.push(kc),
+                        XK_ALT_L | XK_ALT_R if !out.alt.contains(&kc) => out.alt.push(kc),
+                        XK_SHIFT_L | XK_SHIFT_R if !out.shift.contains(&kc) => out.shift.push(kc),
+                        _ => {}
+                    }
+                }
+            }
+            Ok(out)
+        }
+
+        fn classify(&self, detail: u32) -> WatchKey {
+            if self.escape.contains(&detail) {
+                WatchKey::Escape
+            } else if self.ctrl.contains(&detail) {
+                WatchKey::Ctrl
+            } else if self.alt.contains(&detail) {
+                WatchKey::Alt
+            } else if self.shift.contains(&detail) {
+                WatchKey::Shift
+            } else {
+                WatchKey::Other
+            }
+        }
+    }
+
+    pub fn run_loop(
+        armed: Arc<AtomicBool>,
+        triggered: Arc<AtomicU8>,
+        shutdown: Arc<AtomicBool>,
+        cb: Arc<dyn Fn(StopTrigger) + Send + Sync>,
+    ) {
+        let Ok((conn, screen)) = x11rb::connect(None) else {
+            return;
+        };
+        let root = conn.setup().roots[screen].root;
+        let Some(ver) = conn
+            .xinput_xi_query_version(2, 1)
+            .ok()
+            .and_then(|c| c.reply().ok())
+        else {
+            return;
+        };
+        if (ver.major_version, ver.minor_version) < (2, 1) {
+            return;
+        }
+        let Some(devs) = conn
+            .xinput_xi_query_device(Device::ALL)
+            .ok()
+            .and_then(|c| c.reply().ok())
+        else {
+            return;
+        };
+        let mut sources = XInputSources::from_devices(&devs.infos);
+        let Ok(mut keys) = KeyCodes::load(&conn) else {
+            return;
+        };
+
+        // Subscribe ONLY to raw keyboard press/release and hierarchy changes.
+        // Never subscribe to mouse motion, buttons, or scroll.
+        if conn
+            .xinput_xi_select_events(
+                root,
+                &[
+                    EventMask {
+                        deviceid: Device::ALL_MASTER.into(),
+                        mask: vec![Mask::RAW_KEY_PRESS | Mask::RAW_KEY_RELEASE],
+                    },
+                    EventMask {
+                        deviceid: Device::ALL.into(),
+                        mask: vec![Mask::HIERARCHY],
+                    },
+                ],
+            )
+            .ok()
+            .and_then(|c| c.check().ok())
+            .is_none()
+        {
+            return;
+        }
+
+        armed.store(true, Ordering::Release);
+        let mut logic = WatchdogLogic::default();
+
+        while !shutdown.load(Ordering::Acquire) {
+            let mut got_event = false;
+            loop {
+                match conn.poll_for_event() {
+                    Ok(Some(ev)) => {
+                        got_event = true;
+                        match ev {
+                            Event::XinputHierarchy(_) => {
+                                if let Some(d) = conn
+                                    .xinput_xi_query_device(Device::ALL)
+                                    .ok()
+                                    .and_then(|c| c.reply().ok())
+                                {
+                                    sources = XInputSources::from_devices(&d.infos);
+                                }
+                            }
+                            Event::MappingNotify(_) => {
+                                if let Ok(k) = KeyCodes::load(&conn) {
+                                    keys = k;
+                                }
+                            }
+                            Event::XinputRawKeyPress(e) => {
+                                let is_synthetic =
+                                    sources.classify(e.sourceid) == InputSource::Synthetic;
+                                let is_repeat =
+                                    e.flags.contains(xinput::KeyEventFlags::KEY_REPEAT);
+                                let wk = keys.classify(e.detail);
+                                if let Some(t) = logic.on_key(wk, true, is_repeat, is_synthetic) {
+                                    triggered.store(t as u8, Ordering::Release);
+                                    cb(t);
+                                }
+                            }
+                            Event::XinputRawKeyRelease(e) => {
+                                let is_synthetic =
+                                    sources.classify(e.sourceid) == InputSource::Synthetic;
+                                let wk = keys.classify(e.detail);
+                                logic.on_key(wk, false, false, is_synthetic);
+                            }
+                            _ => {}
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        armed.store(false, Ordering::Release);
+                        return;
+                    }
+                }
+            }
+            if !got_event {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        armed.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn physical_escape_triggers_escape_stop() {
+        let mut w = WatchdogLogic::default();
+        assert_eq!(
+            w.on_key(WatchKey::Escape, true, false, false),
+            Some(StopTrigger::Escape)
+        );
+    }
+
+    #[test]
+    fn physical_ctrl_alt_shift_escape_triggers_chord_stop() {
+        let mut w = WatchdogLogic::default();
+        assert_eq!(w.on_key(WatchKey::Ctrl, true, false, false), None);
+        assert_eq!(w.on_key(WatchKey::Alt, true, false, false), None);
+        assert_eq!(w.on_key(WatchKey::Shift, true, false, false), None);
+        assert_eq!(
+            w.on_key(WatchKey::Escape, true, false, false),
+            Some(StopTrigger::Chord)
+        );
+        // Releasing Shift drops back to plain Escape.
+        assert_eq!(w.on_key(WatchKey::Shift, false, false, false), None);
+        assert_eq!(
+            w.on_key(WatchKey::Escape, true, false, false),
+            Some(StopTrigger::Escape)
+        );
+    }
+
+    #[test]
+    fn synthetic_and_repeat_escape_are_ignored() {
+        let mut w = WatchdogLogic::default();
+        assert_eq!(w.on_key(WatchKey::Escape, true, false, true), None);
+        assert_eq!(w.on_key(WatchKey::Escape, true, true, false), None);
+        assert_eq!(w.on_key(WatchKey::Escape, false, false, false), None);
+        assert_eq!(w.on_key(WatchKey::Other, true, false, false), None);
+    }
+}
