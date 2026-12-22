@@ -113,6 +113,10 @@ Read C:\Users\aaron\DeskPilotAI-App\CLAUDE-HANDOFF.md before continuing. App now
 - Fixed: after Stop, the pill's Repeat button stayed hidden until the next task (0.7.0.9).
 - Tests: engine 1332 passed, 0 failed, 8 ignored; window tests passed in both themes; the real recorder ran for a few seconds on the owner's PC. Not yet tried with a real AI model. Installed 2026-12-21; 0.7.0.9 is in DeskPilotAI-backups\0.7.0.9-before-0.7.0.10.
 
+## 0.7.0.11 - Teach button missing in Voice Mode (owner, 2026-12-21)
+- The pill hid the Teach button in Voice Mode. It now shows whenever nothing is running.
+- Window tests passed in both themes; the engine is unchanged since 0.7.0.10. Installed 2026-12-21; 0.7.0.10 is in DeskPilotAI-backups\0.7.0.10-before-0.7.0.11.
+
 ## After 0.7.0 is accepted and released: Linux and Rust
 - The owner wants a Linux version and asked when to convert to Rust. Suggested to them: do both together, after stage 6, not before.
 - The engine is already Rust with Linux code. Left to rewrite: the C# window, pill and speech helper code.
