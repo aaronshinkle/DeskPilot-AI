@@ -17,6 +17,7 @@ mod instant;
 mod motion;
 mod native;
 mod owner;
+mod settle;
 pub mod validation;
 mod work;
 
@@ -500,6 +501,8 @@ pub struct ControlConfig {
     pub execution_mode: ExecutionMode,
     pub pacing: ActionPacing,
     pub action_block_enabled: bool,
+    /// Wait for the screen to react to an action before taking the model's picture.
+    pub settle: bool,
     pub motion_trail: bool,
     pub wake_enabled: bool,
     pub wake_words: Vec<String>,
@@ -552,6 +555,7 @@ impl From<&crate::config::ControlSettings> for ControlConfig {
             execution_mode: settings.execution_mode,
             pacing: settings.pacing,
             action_block_enabled: settings.action_block_enabled,
+            settle: false,
             motion_trail: false,
             wake_enabled: settings.wake_enabled,
             wake_words: settings.wake_words.clone(),

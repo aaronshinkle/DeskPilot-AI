@@ -21,6 +21,8 @@ pub(super) struct Work {
     pub ctx: Ctx,
     pub pacing: ActionPacing,
     pub post_action: PostAction,
+    /// How long the screen may take to react before `after` takes its picture.
+    pub settle: Option<super::settle::Patience>,
     pub entry: Option<TextEntryEvidence>,
     pub enter_without_review: bool,
     pub desktop: Arc<dyn DesktopBackend>,
@@ -194,7 +196,8 @@ impl Work {
 
     // A failed refresh after an input cannot leave its original frame current.
     pub async fn after(&mut self, receipt: Receipt) -> Result<Observation, ResultMsg> {
-        self.last = None;
+        let before = self.last.take();
+        self.settle(before.as_ref(), receipt.completed_at).await;
         self.capture(self.capture_request.clone())
             .await
             .map_err(|err| ResultMsg::AppliedUnverified {

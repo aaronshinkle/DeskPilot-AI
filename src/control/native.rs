@@ -65,6 +65,7 @@ pub(super) async fn reconcile_foreground(
     use crate::desktop::{FocusMatch, win32_plan};
 
     work.last = None;
+    let limit = work.ctx.deadline;
     work.ctx.deadline = work
         .ctx
         .deadline
@@ -88,6 +89,7 @@ pub(super) async fn reconcile_foreground(
     };
 
     let mut activated = false;
+    let mut settled = work.settle.is_none();
     loop {
         let frame = work.capture_raw(work.capture_request.clone(), None).await?;
         // Let the owner process takeover queued during capture or HUD restore
@@ -98,6 +100,13 @@ pub(super) async fn reconcile_foreground(
         })
         .await?;
         let verdict = verify_focused_window_id(&frame, &id);
+        if matches!(verdict, Verdict::Confirmed { .. }) && !settled {
+            // The window is there but may still be empty. Let it draw first.
+            settled = true;
+            work.ctx.deadline = limit.min(Instant::now() + Duration::from_secs(5));
+            work.settle(None, Instant::now()).await;
+            continue;
+        }
         if matches!(verdict, Verdict::Confirmed { .. }) {
             let observation_id = frame.observation_id;
             work.last = Some(frame);

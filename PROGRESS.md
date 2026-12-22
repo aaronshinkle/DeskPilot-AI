@@ -117,6 +117,17 @@ Read C:\Users\aaron\DeskPilotAI-App\CLAUDE-HANDOFF.md before continuing. App now
 - The pill hid the Teach button in Voice Mode. It now shows whenever nothing is running.
 - Window tests passed in both themes; the engine is unchanged since 0.7.0.10. Installed 2026-12-21; 0.7.0.10 is in DeskPilotAI-backups\0.7.0.10-before-0.7.0.11.
 
+## 0.7.0.12 - speed and bug search (owner, 2026-12-21)
+- Owner: slow on websites; later "whatever model I use, it should be on the fastest setting".
+- Logs (1,443 steps, 3 days): almost all time is the model, asked once per action (1.7 s DeepSeek Flash to 5.2 s Kimi). 10% of steps only looked again because the picture was taken before the page changed.
+- Thinking level: OpenRouter ignored the engine's "no thinking" switch. The window now sends each model's lowest accepted level (public model list, cached in model-prices.json field "e") as DESKPILOT_EFFORT; engine-dll/src/pace.rs applies it in memory. Speed box: Fastest (default), Balanced, Careful. The owner's settings file is not touched.
+- src/control/settle.rs: the picture after an action waits until the page reacted and is calm, with limits. DLL only (ControlConfig::settle); the engine's remote control still takes exactly one picture per action (host_suite checks this).
+- Edited and follow-up typed tasks now also say to open websites directly.
+- Fixed: a run ended when more than 256 engine messages piled up; held keys or buttons were not released after an engine error; gui-state.json busy at start led to an empty history being saved over it; starting DeskPilot twice did nothing; engine start errors hid the reason.
+- Reviewed without further findings: every window .cs file except the test files and the second half of Helpers.cs (skimmed), and all engine changes since DeskDive v0.4.2. DeskDive's own older code was not reviewed.
+- Not tried with a real model yet. Suggested to the owner, not changed: Action Block (their setting), OpenRouter ":nitro" (can cost more).
+- Tests: engine 1336 passed, 0 failed, 8 ignored; window tests passed in both themes (stops in 14 to 32 ms). Built and put in Dropbox; not installed until the owner says so.
+
 ## After 0.7.0 is accepted and released: Linux and Rust
 - The owner wants a Linux version and asked when to convert to Rust. Suggested to them: do both together, after stage 6, not before.
 - The engine is already Rust with Linux code. Left to rewrite: the C# window, pill and speech helper code.

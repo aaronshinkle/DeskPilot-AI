@@ -7838,3 +7838,162 @@ async fn deskpilot_mouse_does_not_abort_and_escape_stops() {
     until_state(&control,SessionState::Terminated).await;
     assert!(pending.await.unwrap().is_err());
 }
+
+/// A page that changes by itself after the last action. `look` gives the shade of each row.
+struct Page {
+    io: Arc<Harness>,
+    look: fn(u128, u32) -> u8,
+    acted: std::sync::Mutex<Option<tokio::time::Instant>>,
+}
+
+impl DesktopBackend for Page {
+    fn observe(&self, request: CaptureRequest) -> BoxFuture<'_, Result<Observation, DesktopError>> {
+        Box::pin(async move {
+            let mut frame = self.io.observe(request).await?;
+            let since = self.acted.lock().unwrap().map(|at| at.elapsed().as_millis());
+            if let Some(ms) = since {
+                for (_, y, pixel) in Arc::make_mut(&mut frame.frame).enumerate_pixels_mut() {
+                    *pixel = image::Rgba([(self.look)(ms, y), 0, 0, 255]);
+                }
+            }
+            Ok(frame)
+        })
+    }
+
+    fn apply(
+        &self,
+        id: u64,
+        primitive: Primitive,
+        token: tokio_util::sync::CancellationToken,
+    ) -> BoxFuture<'_, Result<Receipt, DesktopError>> {
+        Box::pin(async move {
+            let receipt = self.io.apply(id, primitive, token).await?;
+            *self.acted.lock().unwrap() = Some(receipt.completed_at);
+            Ok(receipt)
+        })
+    }
+
+    fn events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>> {
+        DesktopBackend::events(self.io.as_ref())
+    }
+
+    fn release_all_inputs(&self) -> BoxFuture<'_, Result<(), DesktopError>> {
+        self.io.release_all_inputs()
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.io.capabilities()
+    }
+}
+
+async fn start_page(
+    settle: bool,
+    look: fn(u128, u32) -> u8,
+) -> (Arc<Harness>, Arc<Page>, ControlHandle) {
+    let io = Arc::new(Harness::default());
+    let page = Arc::new(Page {
+        io: io.clone(),
+        look,
+        acted: Default::default(),
+    });
+    let control = start_control(
+        ControlConfig {
+            settle,
+            enter_without_review: true,
+            ..config()
+        },
+        page.clone(),
+        io.clone(),
+        Some(io.clone()),
+        ModelBundle {
+            decider: Arc::new(NoopDecider),
+            speech: io.clone(),
+            brain: io.clone(),
+            motor: io.clone(),
+            verify: io.clone(),
+            capabilities: io.capabilities,
+        },
+    )
+    .await
+    .unwrap();
+    (io, page, control)
+}
+
+fn point_click() -> Update {
+    Update::Ready(Action::Click {
+        target: Target::Point(NormPoint { x: 0.5, y: 0.5 }),
+        button: MouseButton::Left,
+        count: 1,
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_picture_after_a_click_waits_for_the_page_but_never_for_long() {
+    let loads: fn(u128, u32) -> u8 = |ms, _| if ms < 500 { 0 } else { 200 };
+    let nothing: fn(u128, u32) -> u8 = |_, _| 0;
+    let tick_box: fn(u128, u32) -> u8 = |_, y| if y == 20 { 200 } else { 0 };
+    let film: fn(u128, u32) -> u8 = |ms, _| (ms / 50 * 60 % 240) as u8;
+    let hover_then_loads: fn(u128, u32) -> u8 = |ms, y| match (ms, y) {
+        (350.., _) => 200,
+        (_, 20) => 120,
+        _ => 0,
+    };
+    for (name, settle, look, times, shade) in [
+        ("loads after half a second", true, loads, 800..1000, Some(200)),
+        ("never changes", true, nothing, 900..1000, Some(0)),
+        ("only a tick box", true, tick_box, 400..500, Some(0)),
+        ("always moving", true, film, 1800..1900, None),
+        ("hover colour first", true, hover_then_loads, 650..800, Some(200)),
+        ("switched off", false, loads, 0..50, Some(0)),
+    ] {
+        let (io, page, control) = start_page(settle, look).await;
+        submit(&control, point_click()).await.unwrap();
+        let check = io.checks.lock().unwrap().pop().expect(name);
+        let acted = page.acted.lock().unwrap().unwrap();
+        let waited = check.after.captured_at.duration_since(acted).as_millis();
+        assert!(times.contains(&waited), "{name}: {waited} ms");
+        if let Some(shade) = shade {
+            assert_eq!(check.after.frame.get_pixel(3, 40).0[0], shade, "{name}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn typing_and_plain_keys_wait_less_than_enter() {
+    let nothing: fn(u128, u32) -> u8 = |_, _| 0;
+    let key = |key: &str| {
+        Update::Ready(Action::Key {
+            chord: vec![key.into()],
+        })
+    };
+    for (update, times) in [
+        (Update::Ready(Action::Text("hello".into())), 100..250),
+        (key("Tab"), 350..500),
+        (key("Enter"), 1100..1300),
+    ] {
+        let name = format!("{update:?}");
+        let (_io, _page, control) = start_page(true, nothing).await;
+        let started = tokio::time::Instant::now();
+        submit(&control, update).await.unwrap();
+        let waited = started.elapsed().as_millis();
+        assert!(times.contains(&waited), "{name}: {waited} ms");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_ends_the_wait_for_a_page_at_once() {
+    let nothing: fn(u128, u32) -> u8 = |_, _| 0;
+    let (_io, page, control) = start_page(true, nothing).await;
+    let clicking = tokio::spawn({
+        let control = control.clone();
+        async move { submit(&control, point_click()).await }
+    });
+    while page.acted.lock().unwrap().is_none() {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let stopped = tokio::time::Instant::now();
+    control.stop().await.unwrap();
+    let _ = clicking.await.unwrap();
+    assert!(stopped.elapsed() < Duration::from_millis(50), "{:?}", stopped.elapsed());
+}

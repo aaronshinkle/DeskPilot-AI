@@ -4,6 +4,7 @@
 #[path = "../../src/main.rs"]
 mod commands;
 
+mod pace;
 mod speech;
 mod teach;
 
@@ -27,7 +28,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
 type Result<T> = std::result::Result<T, String>;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static SLOT: Mutex<Option<Arc<Run>>> = Mutex::new(None);
@@ -59,6 +60,22 @@ impl Run {
         self.done.store(true, Ordering::Release);
     }
 }
+/// Lets go of every key and mouse button the run may still hold.
+fn release(run: &Run) -> bool {
+    let desk = run
+        .desktop
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let Some(desk) = desk else { return true };
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .is_ok_and(|rt| rt.block_on(desk.release_all_inputs()).is_ok())
+}
+/// Said with every request, typed or spoken, so a website is one step instead of three.
+const WEBSITES: &str =
+    "To go to a website, use open_url with its full https address instead of typing it.";
 fn lookup(id: u64) -> Option<Arc<Run>> {
     SLOT.lock().ok()?.as_ref().filter(|r| r.id == id).cloned()
 }
@@ -88,11 +105,11 @@ pub unsafe extern "C" fn dp_start(
     voice: i32,
 ) -> u64 {
     protect(|| {
-        let (Some(path), Some(text), Some(notes)) = (
-            unsafe { string(path) },
-            unsafe { string(prompt) },
-            unsafe { string(notes) },
-        ) else {
+        let (Some(path), Some(text), Some(notes)) =
+            (unsafe { string(path) }, unsafe { string(prompt) }, unsafe {
+                string(notes)
+            })
+        else {
             return 0;
         };
         let mut slot = SLOT.lock().unwrap();
@@ -125,7 +142,8 @@ pub unsafe extern "C" fn dp_start(
  }));
  match result {
  Ok(Ok(outcome))=>r.finish(outcome),
- other=>{r.emit(json!({"event":"error","reason":other.ok().and_then(|v|v.err()).unwrap_or_else(||"engine panic".into())}));r.finish("failed")}
+ // An error skips the normal ending, so let go of the inputs here.
+ other=>{release(&r);r.emit(json!({"event":"error","reason":other.ok().and_then(|v|v.err()).unwrap_or_else(||"engine panic".into())}));r.finish("failed")}
  }
  }).is_err(){return 0}
         *slot = Some(run);
@@ -162,19 +180,7 @@ pub extern "C" fn dp_stop(id: u64) -> i32 {
     protect(|| {
         let Some(r) = lookup(id) else { return 0 };
         let _ = r.cancel.send(true);
-        let desk = r.desktop.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        if let Some(d) = desk {
-            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            else {
-                return 0;
-            };
-            if rt.block_on(d.release_all_inputs()).is_err() {
-                return 0;
-            }
-        }
-        1
+        release(&r) as i32
     })
 }
 #[unsafe(no_mangle)]
@@ -220,6 +226,10 @@ async fn session(
     if !r.voice {
         app.routing.speech = "disabled".into();
     }
+    pace::apply(
+        &mut app,
+        &std::env::var("DESKPILOT_EFFORT").unwrap_or_default(),
+    );
     // People pause inside a sentence, above all before a name. 600 ms cut
     // "go to ... drudgereport.com" into separate requests.
     app.control.min_silence_ms = app.control.min_silence_ms.max(1400);
@@ -279,19 +289,13 @@ async fn session(
     // Ten seconds is too short to read a card that shows a long text.
     let settings = ControlConfig {
         review_timeout: Duration::from_secs(60),
-        notes,
+        settle: true,
+        notes: format!("{notes}\n{WEBSITES}").trim().into(),
         ..ControlConfig::from(&app)
     };
-    let ctl = ControlHandle::start_with_runtime(
-        settings,
-        desk.clone(),
-        view,
-        mic,
-        models,
-        runtime,
-    )
-    .await
-    .map_err(|_| "control startup")?;
+    let ctl = ControlHandle::start_with_runtime(settings, desk.clone(), view, mic, models, runtime)
+        .await
+        .map_err(|_| "control startup")?;
     let mut events = ctl.events().await.map_err(|_| "events")?;
     let initial = ctl.status().await.map_err(|_| "initial state")?;
     r.emit(json!({"event":"state","state":initial.state,"voice":r.voice,"muted":false}));
@@ -348,7 +352,7 @@ async fn session(
     if typed && !*stop.borrow() {
         let task = if app.control.continuous_mode != Some(false) {
             format!(
-                "{text}\nTo go to a website, use open_url with its full https address instead of typing it. For this task keep using tools until done. End a finished answer with TASK_COMPLETE. If blocked or you need the user, say NEEDS_INPUT and explain why. Only for an unfinished progress update needing another turn, end with a separate line CONTINUE_TASK."
+                "{text}\nFor this task keep using tools until done. End a finished answer with TASK_COMPLETE. If blocked or you need the user, say NEEDS_INPUT and explain why. Only for an unfinished progress update needing another turn, end with a separate line CONTINUE_TASK."
             )
         } else {
             text
@@ -358,7 +362,12 @@ async fn session(
     loop {
         tokio::select! {biased;
         _=stop.changed()=>break,
-        event=events.recv()=>match event.map_err(|_|"event channel")?{
+        event=events.recv()=>match match event{
+        Ok(event)=>event,
+        // Too many messages at once: some were dropped. Catch up from the current state instead of ending the run.
+        Err(RecvError::Lagged(_))=>SessionEvent::State(ctl.status().await.map_err(|_|"status")?.state),
+        Err(RecvError::Closed)=>return Err("event channel".into()),
+        }{
         SessionEvent::State(state)=>{
         let pause=if state==SessionState::Paused{ctl.status().await.ok().and_then(|s|s.pause_cause).map(|s|format!("{s:?}"))}else{None};
         r.emit(json!({"event":"state","state":state,"pause":pause}));

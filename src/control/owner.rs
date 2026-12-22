@@ -1113,6 +1113,7 @@ impl Owner {
             ctx: self.context(self.token.child_token()),
             pacing: self.config.pacing,
             post_action: PostAction::Automatic,
+            settle: None,
             entry: None,
             enter_without_review: self.config.enter_without_review,
             verify: self.models.verify.clone(),
@@ -1521,6 +1522,8 @@ impl Owner {
         work.post_action = reply.options.post_action;
         work.entry = entry;
         let managed = work.post_action == PostAction::ClientManaged;
+        work.settle = (self.config.settle && acts && !instant && !managed)
+            .then(|| super::settle::Patience::of(&update));
         let defer = self.config.limits[0] >= 3 && self.progress.can_defer()
             && !reply.options.return_observation
             && (managed
