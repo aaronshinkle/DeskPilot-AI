@@ -12,6 +12,7 @@ use crate::{
         exchange::bounded::{Assistant, Client, Codec, Settings},
     },
 };
+use crate::desktop::listing;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -61,7 +62,7 @@ impl Effort {
         let asked = profile.reasoning_effort.as_deref().map(str::trim);
         let asked = asked.filter(|s| !s.is_empty());
         // A level the DeskPilot window chose for speed, not one from the settings file.
-        let quick = std::env::var("DESKPILOT_EFFORT").is_ok_and(|chosen| asked == Some(&chosen));
+        let quick = crate::pace::effort().is_some_and(|chosen| asked == Some(&chosen));
         Self::with(asked, quick)
     }
 
@@ -142,7 +143,7 @@ pub(in crate::models) struct Extras {
 impl Extras {
     pub fn new(profile: &ProfileConfig) -> Self {
         // Set by the DeskPilot window for the run it starts.
-        Self::with(profile, std::env::var("DESKPILOT_ROUTE").ok().as_deref())
+        Self::with(profile, crate::pace::route().as_deref())
     }
 
     fn with(profile: &ProfileConfig, route: Option<&str>) -> Self {
@@ -193,7 +194,9 @@ impl Extras {
 /// Marks the end of what the next request repeats word for word. The newest picture is not part of
 /// it: it is taken out of the conversation once a newer one arrives.
 pub(super) fn mark_repeated(messages: &mut [Value]) {
-    let picture = |part: &Value| part["type"] == "image_url" || part["type"] == "image";
+    // The list of controls goes away together with its picture.
+    let picture =
+        |part: &Value| part["type"] == "image_url" || part["type"] == "image" || listed(part);
     let shown = |message: &Value| {
         message["content"]
             .as_array()
@@ -216,6 +219,11 @@ pub(super) fn mark_repeated(messages: &mut [Value]) {
             return;
         }
     }
+}
+
+/// The list that `attach_list` put beside a picture.
+pub(super) fn listed(part: &Value) -> bool {
+    part["text"].as_str().is_some_and(|text| text.starts_with(listing::HEAD))
 }
 
 #[derive(Default)]
@@ -384,6 +392,13 @@ impl Codec for Protocol {
         Ok(())
     }
 
+    /// Words that belong to the picture that was attached last.
+    fn attach_list(&self, turn: &mut [Value], text: String) {
+        if let Some(blocks) = turn.last_mut().and_then(|last| last["content"].as_array_mut()) {
+            blocks.push(json!({"type":"text","text":text}));
+        }
+    }
+
     fn prune_images(&self, messages: &mut [Value]) {
         const OMITTED: &str = "[prior screenshot omitted]";
         for message in messages {
@@ -391,7 +406,7 @@ impl Codec for Protocol {
                 Self::DeepSeek(_) | Self::OpenAI { .. } => {
                     if let Some(Value::Array(blocks)) = message.get_mut("content") {
                         let before = blocks.len();
-                        blocks.retain(|part| part["type"] != "image_url");
+                        blocks.retain(|part| part["type"] != "image_url" && !listed(part));
                         if blocks.len() < before && blocks.is_empty() {
                             message["content"] = json!(OMITTED);
                         } else if let [part] = blocks.as_mut_slice()
@@ -405,7 +420,7 @@ impl Codec for Protocol {
                 Self::Anthropic { .. } => {
                     if let Some(Value::Array(blocks)) = message.get_mut("content") {
                         let before = blocks.len();
-                        blocks.retain(|part| part["type"] != "image");
+                        blocks.retain(|part| part["type"] != "image" && !listed(part));
                         if blocks.len() < before && blocks.is_empty() {
                             blocks.push(json!({"type":"text","text":OMITTED}));
                         }
@@ -602,6 +617,15 @@ mod tests {
     #[test]
     fn the_mark_sits_right_before_the_newest_picture() {
         let picture = json!({"type":"image_url","image_url":{"url":"data:"}});
+        // The list of controls leaves with its picture, so the mark goes before both.
+        let list = json!({"type":"text","text":format!("{} 1 Save", listing::HEAD)});
+        let mut with_list = vec![
+            json!({"role":"system","content":"rules"}),
+            json!({"role":"user","content":[picture.clone(), list]}),
+        ];
+        mark_repeated(&mut with_list);
+        assert!(with_list[0]["content"][0]["cache_control"].is_object(), "{with_list:?}");
+        assert!(!with_list[1].to_string().contains("cache_control"));
         let marked =
             |text: &str| json!([{"type":"text","text":text,"cache_control":{"type":"ephemeral"}}]);
         let call = json!({"role":"assistant","content":"","tool_calls":[]});

@@ -21,7 +21,7 @@ use windows_sys::Win32::{
 use windows_sys::core::w;
 
 /// Shorter text is typed.
-pub(super) const FROM: usize = 120;
+pub(super) const FROM: usize = 60;
 /// Time for the program to fetch the text before the old content returns.
 const RETURN_AFTER: Duration = Duration::from_millis(1500);
 const MAX_KEPT: usize = 16 << 20;
@@ -159,7 +159,11 @@ unsafe fn put(format: u32, bytes: &[u8]) -> io::Result<()> {
             GlobalLock(memory)
         };
         if start.is_null() {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            if !memory.is_null() {
+                GlobalFree(memory);
+            }
+            return Err(error);
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), start.cast(), bytes.len());
         GlobalUnlock(memory);

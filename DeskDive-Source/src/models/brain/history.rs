@@ -51,6 +51,9 @@ pub(in crate::models) fn declarations_for_mode(
     still: bool,
 ) -> Vec<Value> {
     let mut declarations = tools::declarations(motor);
+    if crate::reader::allowed() {
+        declarations.push(tools::read_page());
+    }
     declarations.retain(|tool| {
         tool["name"]
             .as_str()

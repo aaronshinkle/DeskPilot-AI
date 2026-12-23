@@ -1,26 +1,33 @@
 //! Pure UI state, presets, history, Memory & Skills, Repeat series, and CLI/GUI dispatch logic
 //! (unit-testable without a display).
+use crate::{
+    teach::TeachState,
+    voice::{SpeechChoice, VoiceAvailability, probe_availability},
+};
 use deskpilot_app_core::{
     catalog,
     repeat::{
         self, ENDLESS, KEEP_ROUNDS, MAX_ROUNDS, parse_times, repeat_end, round_name, round_prompt,
         trim_series_history,
     },
-    skills,
+    skills, speed,
     state::{MAX_PRESETS, MAX_PROMPTS, MAX_RUNS, MAX_SKILLS, RunEntry, State},
+    teach::extract_check_lines,
     text::preset_label,
 };
-use serde_json::json;
+use deskdive::learned::{Learned, Way};
+use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub const APP_VERSION: &str = env!("DESKPILOT_VERSION");
 
-/// Quick model buttons matching DeskPilot AI 0.7.0.
+/// Quick model buttons, the same as on Windows.
 pub const QUICK_MODELS: &[(&str, &str)] = &[
+    ("GPT-6.1 Terra", "openai/gpt-6.1-terra"),
     ("Kimi K3.1 Pro", "moonshotai/kimi-k3.1-pro"),
     ("DeepSeek Flash", "deepseek/deepseek-v4.1-flash-1214"),
     ("Gemini 3.8 Flash", "google/gemini-3.8-flash"),
@@ -118,6 +125,10 @@ pub struct AppModel {
     // Memory & Skills modal state
     pub show_skills: bool,
     pub draft_rules: String,
+    pub draft_remember: bool,
+    pub draft_ways: Vec<Way>,
+    /// Deleted in the open window, not yet saved.
+    pub forgotten: BTreeSet<String>,
     pub draft_skills: Vec<(String, String)>,
     pub skills_error: String,
 
@@ -135,9 +146,33 @@ pub struct AppModel {
     pub stop_requested: bool,
     pub stop_source: String,
     series_counter: u64,
+
+    /// The Speed setting, one of `speed::SPEEDS`.
+    pub speed: &'static str,
+
+    // Stage 5 Voice state
+    pub speech_choice: SpeechChoice,
+    pub voice_availability: VoiceAvailability,
+    pub mic_level: f32,
+    pub pending_voice_after_stop: bool,
+    pub pending_text_only: bool,
+
+    // Teach state
+    pub teach_state: TeachState,
+    pub teach_clicks: usize,
+    pub teach_check_lines: Vec<String>,
+    pub teach_draft_unsaved: bool,
+
+    /// The settings file is there but could not be read. It is then left alone.
+    pub settings_locked: bool,
+    #[cfg(test)]
+    pub fake_voice: Option<bool>,
 }
 
 /// Returns true when the binary should open the GUI window instead of running a CLI subcommand.
+/// Shown as the task of a spoken session.
+pub const VOICE_SESSION: &str = "Voice session";
+
 pub fn should_launch_gui(args: &[String]) -> bool {
     match args.len() {
         0 | 1 => true,
@@ -173,7 +208,8 @@ pub fn timestamp_iso() -> String {
 impl AppModel {
     pub fn load(state_path: PathBuf) -> Self {
         let mut logs = Vec::new();
-        let state = match State::load(&state_path) {
+        let mut settings_locked = false;
+        let mut state = match State::load(&state_path) {
             Ok(s) => {
                 if !s.note.is_empty() {
                     logs.push(LogLine {
@@ -186,11 +222,18 @@ impl AppModel {
             Err(e) => {
                 logs.push(LogLine {
                     kind: LogKind::Error,
-                    text: format!("Could not load settings ({}): {e}", state_path.display()),
+                    text: format!(
+                        "Could not read your settings and history ({}): {e}. The file is left as it is, so changes made now are not saved. Close DeskPilot, fix the file and open it again.",
+                        state_path.display()
+                    ),
                 });
+                settings_locked = true;
                 State::default()
             }
         };
+
+        // Up to 0.8.0.6 a spoken session was remembered as if it were a typed task.
+        state.prompts.retain(|p| p != VOICE_SESSION);
 
         let light_mode = state.get("theme", "dark").eq_ignore_ascii_case("light");
         let provider_id = state.get("provider", "openrouter");
@@ -201,6 +244,11 @@ impl AppModel {
         let show_hud = state.flag("showHud", true);
         let auto_scroll = state.flag("autoScroll", true);
         let muted = state.flag("muted", false);
+        // Up to 0.8.0.7 there was only a Fast Mode switch. Switched off meant "let the model decide".
+        let before = if state.flag("fastMode", true) { "fastest" } else { "careful" };
+        let speed = speed::speed(&state.get("pace", before)).id;
+        let speech_choice = SpeechChoice::from_id(&state.get("speechChoice", "small"));
+        let voice_availability = probe_availability(speech_choice, false);
 
         logs.push(LogLine {
             kind: LogKind::System,
@@ -236,6 +284,9 @@ impl AppModel {
             config_notice: String::new(),
             show_skills: false,
             draft_rules: String::new(),
+            draft_remember: true,
+            draft_ways: Vec::new(),
+            forgotten: BTreeSet::new(),
             draft_skills: Vec::new(),
             skills_error: String::new(),
             repeat_choice: "Once".into(),
@@ -251,7 +302,25 @@ impl AppModel {
             stop_requested: false,
             stop_source: String::new(),
             series_counter: 0,
+            speed,
+            speech_choice,
+            voice_availability,
+            mic_level: 0.0,
+            pending_voice_after_stop: false,
+            pending_text_only: false,
+            teach_state: TeachState::Off,
+            teach_clicks: 0,
+            teach_check_lines: Vec::new(),
+            teach_draft_unsaved: false,
+            settings_locked,
+            #[cfg(test)]
+            fake_voice: None,
         }
+    }
+
+    /// The microphone is off: muted, or on the way to Text Only.
+    pub fn mic_off(&self) -> bool {
+        self.muted || self.pending_text_only
     }
 
     pub fn push_log(&mut self, kind: LogKind, text: impl Into<String>) {
@@ -259,6 +328,7 @@ impl AppModel {
         if text.is_empty() {
             return;
         }
+        let text = skills::scrub(&text).into_owned();
         if self.logs.len() >= 1000 {
             self.logs.drain(0..200);
         }
@@ -313,7 +383,67 @@ impl AppModel {
         self.draft_rules = self.state.rules.clone();
         self.draft_skills = self.state.skills.clone();
         self.skills_error.clear();
+        self.teach_check_lines.clear();
+        self.teach_draft_unsaved = false;
         self.show_skills = true;
+        self.draft_learned();
+    }
+
+    /// The list of how tasks were done, beside the window's own settings.
+    pub fn learned(&self) -> Learned {
+        Learned::new(self.state_path.with_file_name("learned.json"))
+    }
+
+    pub fn remembers(&self) -> bool {
+        self.state.data.get("learn").and_then(Value::as_bool).unwrap_or(true)
+    }
+
+    fn draft_learned(&mut self) {
+        self.draft_remember = self.remembers();
+        self.forgotten.clear();
+        self.draft_ways = self.learned().all().unwrap_or_else(|error| {
+            self.skills_error = format!("The remembered tasks could not be read: {error}");
+            Vec::new()
+        });
+        self.draft_ways.reverse();
+    }
+
+    /// Opens an unsaved Teach draft in the Memory & Skills modal so the user can review CHECK: lines before saving.
+    pub fn open_teach_draft(&mut self, name: String, steps: String) {
+        // An open window may hold changes that are not saved yet.
+        if !self.show_skills {
+            self.draft_rules = self.state.rules.clone();
+            self.draft_skills = self.state.skills.clone();
+            self.draft_learned();
+        }
+        self.teach_check_lines = extract_check_lines(&steps);
+        self.teach_draft_unsaved = true;
+        // With all places taken, saving asks to remove one. Never replace a skill unasked.
+        self.draft_skills.push((name, steps));
+        self.skills_error.clear();
+        self.show_skills = true;
+    }
+
+    pub fn refresh_voice_availability(&mut self) {
+        #[cfg(test)]
+        if let Some(ready) = self.fake_voice {
+            self.voice_availability.ready = ready;
+            return;
+        }
+        let has_or = self.key_saved.get("openrouter").copied().unwrap_or(false);
+        self.voice_availability = probe_availability(self.speech_choice, has_or);
+    }
+
+    pub fn set_speech_choice(&mut self, choice: SpeechChoice) {
+        if self.speech_choice != choice {
+            self.speech_choice = choice;
+            self.refresh_voice_availability();
+            self.save_state();
+        }
+    }
+
+    pub fn is_teaching(&self) -> bool {
+        self.teach_state != TeachState::Off
     }
 
     pub fn add_draft_skill(&mut self) {
@@ -328,6 +458,12 @@ impl AppModel {
         let rules = self.draft_rules.trim().to_owned();
         match skills::check_skills(&rules, &mut candidate) {
             Ok(()) => {
+                if let Err(error) = self.learned().forget(&self.forgotten) {
+                    self.skills_error = format!("The remembered tasks could not be changed: {error}");
+                    return Err(self.skills_error.clone());
+                }
+                self.forgotten.clear();
+                self.state.data.insert("learn".into(), self.draft_remember.into());
                 self.state.rules = rules;
                 self.state.skills = candidate;
                 self.skills_error.clear();
@@ -488,7 +624,8 @@ impl AppModel {
 
     pub fn begin_run(&mut self, display_prompt: &str) {
         let clean = display_prompt.trim().to_owned();
-        if !clean.is_empty() {
+        // A spoken session has no task text that could be repeated.
+        if !clean.is_empty() && self.run_mode != RunMode::VoiceMode {
             self.state.prompts.retain(|p| p != &clean);
             self.state.prompts.insert(0, clean.clone());
             self.state.prompts.truncate(MAX_PROMPTS);
@@ -523,6 +660,9 @@ impl AppModel {
         watchdog_triggered: bool,
         watchdog_armed: bool,
     ) -> RepeatNextAction {
+        // A spoken session that Text Only closed.
+        let result = if result == "ended" { "completed" } else { result };
+        let summary = &*skills::scrub(summary);
         let elapsed = self
             .run_started
             .map(|t| format!("{:.1}s", t.elapsed().as_secs_f32()))
@@ -642,7 +782,11 @@ impl AppModel {
     /// Pill Repeat button logic matching RepeatNow() in Repeat.cs.
     /// Returns `Some(prompt)` if clicking it should immediately start a repeating run.
     pub fn pill_repeat_clicked(&mut self) -> Option<String> {
-        if self.run_mode == RunMode::VoiceMode {
+        if self.run_mode == RunMode::VoiceMode || self.is_teaching() {
+            return None;
+        }
+        if self.running && self.stop_requested {
+            // Already stopping. "Until I stop it" would only take effect in the next task.
             return None;
         }
         if !self.is_running_or_waiting() {
@@ -676,6 +820,14 @@ impl AppModel {
     }
 
     pub fn pill_status_label(&self) -> String {
+        match self.teach_state {
+            TeachState::Watching => {
+                return format!("Teaching ({} click{})", self.teach_clicks, if self.teach_clicks == 1 { "" } else { "s" });
+            }
+            TeachState::Paused => return "Teach paused".into(),
+            TeachState::Writing => return "Writing skill...".into(),
+            TeachState::Off => {}
+        }
         if let Some(until) = self.repeat_waiting_until {
             let left = until
                 .saturating_duration_since(Instant::now())
@@ -705,7 +857,26 @@ impl AppModel {
         }
     }
 
+    pub fn set_speed(&mut self, id: &str) {
+        let chosen = speed::speed(id);
+        self.speed = chosen.id;
+        let later = if self.is_running_or_waiting() { " Takes effect at the next task." } else { "" };
+        self.push_log(
+            LogKind::Info,
+            format!("Speed: {}. {}{later}", chosen.label, chosen.hint),
+        );
+        self.save_state();
+    }
+
+    /// OpenRouter's model list, kept next to the settings.
+    pub fn model_list_path(&self) -> PathBuf {
+        self.state_path.with_file_name("model-prices.json")
+    }
+
     pub fn save_state(&mut self) {
+        if self.settings_locked {
+            return;
+        }
         self.state.data.insert(
             "theme".into(),
             json!(if self.light_mode { "light" } else { "dark" }),
@@ -722,6 +893,12 @@ impl AppModel {
         self.state
             .data
             .insert("autoScroll".into(), json!(self.auto_scroll));
+        self.state
+            .data
+            .insert("pace".into(), json!(self.speed));
+        self.state
+            .data
+            .insert("speechChoice".into(), json!(self.speech_choice.id()));
         self.state.data.insert("muted".into(), json!(self.muted));
         let now = timestamp_iso();
         if let Err(e) = self.state.save(&self.state_path, &now) {
@@ -832,7 +1009,7 @@ mod tests {
 
     #[test]
     fn quick_and_high_end_model_buttons_match_catalog() {
-        assert_eq!(QUICK_MODELS.len(), 3);
+        assert_eq!(QUICK_MODELS.len(), 4);
         assert_eq!(HIGH_END_MODELS.len(), 4);
         for (_, slug) in QUICK_MODELS.iter().chain(HIGH_END_MODELS.iter()) {
             assert!(
@@ -840,6 +1017,30 @@ mod tests {
                 "missing from catalog: {slug}"
             );
         }
+    }
+
+    #[test]
+    fn remembered_tasks_are_forgotten_only_when_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui-state.json");
+        let mut m = AppModel::load(path.clone());
+        assert!(m.remembers());
+        let tasks = ["water the garden plants", "file the monthly report"];
+        for task in tasks {
+            assert!(m.learned().keep(task, "Open the program and press Start.").unwrap());
+        }
+        m.open_skills_modal();
+        assert_eq!(m.draft_ways[0].task, tasks[1], "newest first");
+        m.forgotten.insert(tasks[0].into());
+        m.draft_remember = false;
+        // Closed without saving: nothing happens.
+        m.open_skills_modal();
+        assert!(m.draft_ways.len() == 2 && m.forgotten.is_empty() && m.draft_remember);
+        m.forgotten.insert(tasks[0].into());
+        m.draft_remember = false;
+        m.save_skills_modal().unwrap();
+        assert_eq!(m.learned().all().unwrap().len(), 1);
+        assert!(!AppModel::load(path).remembers());
     }
 
     #[test]
@@ -889,5 +1090,76 @@ mod tests {
         );
         assert_eq!(m.repeat_choice, "Once");
         assert_eq!(m.repeat_rounds, 0);
+    }
+
+    #[test]
+    fn speed_and_speech_choice_persist_in_gui_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui-state.json");
+        let mut m = AppModel::load(path.clone());
+        assert_eq!(m.speed, "fastest");
+        assert_eq!(m.speech_choice, SpeechChoice::Small);
+
+        m.set_speed("turbo");
+        m.set_speech_choice(SpeechChoice::Online);
+        m.save_state();
+
+        let reloaded = AppModel::load(path);
+        assert_eq!(reloaded.speed, "turbo");
+        assert_eq!(reloaded.speech_choice, SpeechChoice::Online);
+    }
+
+    #[test]
+    fn the_old_fast_mode_switch_becomes_a_speed() {
+        for (saved, speed) in [
+            (r#"{"fastMode":true}"#, "fastest"),
+            (r#"{"fastMode":false}"#, "careful"),
+            (r#"{"fastMode":false,"pace":"balanced"}"#, "balanced"),
+            (r#"{"pace":"warp"}"#, "fastest"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("gui-state.json");
+            fs::write(&path, saved).unwrap();
+            let mut m = AppModel::load(path.clone());
+            assert_eq!(m.speed, speed, "{saved}");
+            // An older DeskPilot still finds its own switch.
+            m.save_state();
+            let kept = fs::read_to_string(path).unwrap();
+            assert_eq!(kept.contains("fastMode"), saved.contains("fastMode"));
+        }
+    }
+
+    #[test]
+    fn teach_draft_opens_unsaved_in_skills_modal_with_check_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gui-state.json");
+        let mut m = AppModel::load(path);
+        m.teach_state = TeachState::Watching;
+        m.teach_clicks = 3;
+        assert_eq!(m.pill_status_label(), "Teaching (3 clicks)");
+
+        m.open_teach_draft(
+            "Download Report".into(),
+            "Goal: Get report.\n1. Click Export.\nCHECK: Pick CSV or PDF?".into(),
+        );
+        assert!(m.show_skills);
+        assert!(m.teach_draft_unsaved);
+        assert_eq!(m.teach_check_lines, vec!["CHECK: Pick CSV or PDF?"]);
+        assert!(m.state.skills.is_empty(), "draft must remain unsaved until Save is clicked");
+        assert_eq!(m.draft_skills.len(), 1);
+    }
+
+    #[test]
+    fn gpt_6_1_terra_in_dropdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut m = AppModel::load(dir.path().join("gui-state.json"));
+        let or_models = m.available_models();
+        assert!(or_models.iter().any(|x| x.slug == "openai/gpt-6.1-terra"));
+        assert!(or_models.iter().any(|x| x.slug == "openai/gpt-6.1-terra-pro"));
+
+        m.select_provider("openai");
+        let oai_models = m.available_models();
+        assert!(oai_models.iter().any(|x| x.slug == "openai/gpt-6.1-terra"));
+        assert!(oai_models.iter().any(|x| x.slug == "openai/gpt-6.1-terra-pro"));
     }
 }

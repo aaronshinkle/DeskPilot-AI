@@ -4,3 +4,6 @@
 *.log
 gui-state.json
 *.bak
+learned.json
+/logs/
+debug-report-*.md

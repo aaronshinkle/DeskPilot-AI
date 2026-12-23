@@ -1,0 +1,86 @@
+# DeskPilot AI: where we are, and how it compares with Hover
+
+Version 0.7.0.34, 22 December 2026. The short sheet. How everything works is in `HANDOFF.md`, finding a fault is in `DEBUGGING.md`.
+
+## In short
+
+- **DeskPilot does several things that we found in neither Hover:** learning by watching you, repeating a task, and a replay of every run. It has also done real tasks on this PC. Hover A calls itself early, and Hover B calls Windows experimental.
+- **It is not proven to be better at finishing tasks.** Nobody has run the same tasks through both programs.
+- **One gap matters most: speed per click.** The fix for it is built in but switched off, because it needs a Google key.
+
+Two programs are called Hover. **A** is `aceparam/hover`, version 0.2. **B** is `promptadvisers/hover`, version 0.9. We read their code and documents. We did not run them, so what is said about them comes from their own pages.
+
+## What works today
+
+Checked in the owner's own runs on 22 December:
+
+- Typed and spoken tasks in Chrome, with replays, history, and a log that says why a run ended
+- Shift+Space stops a task
+- A lost connection was retried, and the task went on
+
+Built and passing the automatic tests, but not yet judged in real use: the check at the end of a task, Teach, saved skills, repeating, remembered tasks, quick clicks, reading web pages without the browser, and the ring that shows the AI where its last click landed.
+
+## Compared with Hover on Windows
+
+| | DeskPilot | Hover A | Hover B |
+|---|---|---|---|
+| State on Windows | Preview; used by the owner | Early; used by its owner | Experimental; typing not verified |
+| Time for one click | About 3.3 s | Not measured | 0.4 s in a small test on a Mac |
+| Finds buttons by | A numbered list of names together with the picture (since 0.7.0.30) | Name first, then the picture | Name, chosen by a small fast AI |
+| Speech recognized on this PC | Yes, two sizes, or online | Yes, English | No, online voice |
+| Repeats a task, learns by watching you | Yes | Not found | Not found |
+| Remembers how a task was done | Yes | Not found | Yes, after two successes |
+| Replay of every run | Yes | Not found; can record the screen | Not found |
+| Limit on steps | None | 40 rounds per task | 12 per task |
+| Installer | No, a zip file | Yes, not signed | Yes, not signed |
+| Phone, pictures, Gmail and Calendar | No | No | Yes |
+
+DeskPilot's 3.3 seconds is the middle value of 39 answers from Gemini 3.8 Flash today: 2.5 s of waiting for the AI and 0.7 s for the action. DeepSeek V4.1 Flash took 3.8 s, and one answer in ten took more than 17 s.
+
+## What is left to be as good or better
+
+In this order:
+
+1. **Turn on quick clicks and time them.** Built in 0.7.0.19 and never tried with the real service. A small Google AI picks the button, for about $0.0002 a click by Google's price list. Needs a Google AI Studio key; a Gemini Pro subscription is not one. It is the only item that could bring the time per click near Hover B.
+2. **Run twenty everyday tasks and count.** Finished, stopped too early, wrong click, time. Run five of them in Hover A as well. Without this nobody can say which is better.
+3. **Start thinking at the first pause in speech.** Hover A gains about half a second per spoken request. Medium job. Requests that are thrown away still cost a little.
+4. **Set Clicks to refuse wrong ones.** Already built. Today it only warns. Look at the CLICK lines of the twenty tasks first; if the warnings are right, switch it.
+5. **Click by name: done in 0.7.0.30,** without the setting the owner keeps off. See below.
+6. **An installer, and a signature.** Needed before other people use it. A signature costs money every year.
+
+Done since the first sheet: the ring that shows the AI where its last click landed (0.7.0.24), and twelve faults that another AI found in a review (0.7.0.25, `HANDOFF.md` section 5m). 0.7.0.26 repairs opening a program that is already open (section 5n). 0.7.0.27 corrects clicks that land beside their target and ends a question once it is answered (section 5o). 0.7.0.28 understands the way Qwen writes its clicks (section 5p).
+
+**The model matters most right now.** The same weather task on the same day: GPT-6.1 Terra answered after 42 seconds, DeepSeek V4.1 Flash gave up with 13 of 24 clicks missing.
+
+0.7.0.29 makes clicks follow a page that slides after the picture was taken (`HANDOFF.md` section 5q).
+
+**0.7.0.30 against 0.7.0.29,** on a practice page that counts clicks, two rounds with Gemini 3.8 Flash: the new version needed 36 and 33 seconds and hit with all 32 clicks. The old one needed 90 and 49 seconds; of its 50 clicks 13 hit nothing and 2 a wrong button. This is one page that we built ourselves, not a comparison with Hover itself. Details and limits: `HANDOFF.md` section 5r.
+
+The owner then ran 0.7.0.30 on the course website that had given the most trouble and found it much better. The pictures of the shorter run showed no missed button. 0.7.0.31 repairs what that run brought up: clicks on long answers were reported as without effect although they worked (section 5s).
+
+0.7.0.32: tasks no longer pause on pages where a click changes something further away, and the check at the end no longer makes the AI do the work again. Several steps per answer are more regular now, but that made forms only a little faster (section 5t).
+
+0.7.0.33: Submit buttons need no confirmation any more; buying, sending and deleting still do. A connection to the AI that hangs gets a second try. The points of a second review that held were fixed; the others are listed with the reason (section 5u).
+
+0.7.0.34: a bad connection no longer pauses the task right away. DeskPilot keeps trying for up to 5 minutes, shows "Reconnecting", and looks at the screen again before it goes on (section 5v).
+
+Next: shorter waits and a quicker start of each task. Be careful with the waits: on pages with sliding sections some were already too short. The program now writes down how long it waited and why, so do a few tasks with it first.
+
+## Hover has it, and we leave it out
+
+- Stopping when you move the mouse, a card before every action, and a limit on steps: the owner does not want them.
+- Phone companion, picture studio, Gmail and Calendar: not part of controlling the PC.
+
+## Known weak spots
+
+- **The AI model matters more than the program.** A slow or careless model makes DeskPilot look slow or careless.
+- After a longer task DeskPilot asks once whether anything was missed. A real model did repeat everything at that point in a trial. 0.7.0.32 tells it not to, and two trials since then were fine. Still watch for a form that is sent twice.
+- The small speech model mishears names. The large one is more accurate and slower.
+- Nobody has started it on a second PC yet.
+- Linux is at 0.8.0.9 and waits. By the owner's decision new work goes into Windows first.
+
+## For whoever continues
+
+- App: `DeskPilotAI-App` (C#). Engine: `DeskDive-Source` (Rust). Both on the branch `feature/one-program`. The source zip next to this file has both.
+- Read `HANDOFF.md` sections 1 to 3 to build and test, section 6 for what must not change, section 12a for the Hover details.
+- Every build that is tested gets a new number and a new folder. Nothing goes to GitHub without the owner's yes.

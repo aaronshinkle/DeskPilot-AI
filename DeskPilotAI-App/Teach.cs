@@ -90,6 +90,8 @@ internal sealed class Lesson : IDisposable {
             var m=(MouseData)Marshal.PtrToStructure(data,typeof(MouseData));
             var e=new LessonEvent{What=id==0x202?LessonEvent.Kind.Up:id==0x20A?LessonEvent.Kind.Wheel:LessonEvent.Kind.Down,X=m.At.X,Y=m.At.Y,
                 Button=id==0x20A?((short)(m.Data>>16)>0?"up":"down"):id==0x204?"right":id==0x207?"middle":"left"};
+            // Typing after a click belongs to another field, so it is noted again.
+            if(e.What==LessonEvent.Kind.Down)typedAt=-10000;
             Add(e,WindowFromPoint(m.At));
         }
     }catch(Exception){}
@@ -194,7 +196,7 @@ internal sealed class Lesson : IDisposable {
  }
  // Turns raw input into what a person would say they did.
  internal static List<LessonStep> Steps(List<LessonEvent> all){
-    var list=new List<LessonStep>();LessonEvent down=null;LessonStep click=null;string window=null,wheel=null;byte[] end=null;
+    var list=new List<LessonStep>();LessonEvent down=null;LessonStep click=null;string window=null,wheel=null;byte[] end=null;bool held=false;
     Func<string,byte[],LessonEvent,LessonStep> add=(text,picture,e)=>{
         if(e.Window.Length>0&&e.Window!=window){window=e.Window;text+=", in the window \""+window+"\"";}
         var s=new LessonStep{Text=text,Picture=picture};list.Add(s);return s;
@@ -203,12 +205,15 @@ internal sealed class Lesson : IDisposable {
         if(e.What!=LessonEvent.Kind.Wheel)wheel=null;
         switch(e.What){
         case LessonEvent.Kind.Down:
+            held=true;
             if(down!=null&&click!=null&&e.Button==down.Button&&e.Ms-down.Ms<=500&&Math.Abs(e.X-down.X)<=6&&Math.Abs(e.Y-down.Y)<=6){
                 click.Text=click.Text.Replace("Double-clicked","Triple-clicked").Replace("Clicked","Double-clicked");down=e;break;
             }
             down=e;click=add((e.Button=="left"?"Clicked":e.Button=="right"?"Right-clicked":"Middle-clicked")+(e.Picture==null?"":" at "+Percent(e.Across)+" across, "+Percent(e.Along)+" down"),e.Picture,e);break;
         case LessonEvent.Kind.Up:
             if(e.Button=="end"){end=e.Picture;break;}
+            // Without its own press, for example after dragging the pill, a release says nothing about the last click.
+            if(!held)break;held=false;
             if(down!=null&&click!=null&&down.Button=="left"&&(Math.Abs(e.X-down.X)>12||Math.Abs(e.Y-down.Y)>12)){
                 int dx=e.X-down.X,dy=e.Y-down.Y;click.Text=click.Text.Replace("Clicked","Pressed the mouse")+" and dragged "+Math.Abs(dx)+" pixels "+(dx<0?"left":"right")+" and "+Math.Abs(dy)+" "+(dy<0?"up":"down");click=null;
             }
@@ -249,8 +254,19 @@ NAME: two to five words
 STEPS:
 Goal: ...
 1. ...";
- internal static string Request(List<LessonStep> steps,int pictures){
-    var keep=Keep(steps,pictures);var parts=new List<object>{new Dictionary<string,object>{{"text",Ask+"\n\nWhat the person did:"}}};
+ internal static readonly string AskRun="An assistant who controls the mouse and keyboard did a task on a Windows PC, and it worked. Below are the request, its log, and pictures taken along the way.\n\n"+Ask.Substring(Ask.IndexOf("Write instructions"));
+ // A run that worked, as steps: the request, the log and pictures from its replay (about one a second).
+ internal static List<LessonStep> FromRun(RunEntry r,int pictures){
+    var all=new List<LessonStep>{new LessonStep{Text="The request: "+r.Prompt}};
+    foreach(var x in r.Steps)if(x.Trim().Length>0)all.Add(new LessonStep{Text="Log: "+x});
+    var frames=r.Replay.Length>0&&Directory.Exists(r.Replay)?Directory.GetFiles(r.Replay,"*.jpg"):new string[0];Array.Sort(frames,StringComparer.Ordinal);
+    int n=Math.Min(pictures,frames.Length);
+    for(int i=0;i<n;i++){int at=n==1?0:(int)((long)i*(frames.Length-1)/(n-1));all.Add(new LessonStep{Text="The screen about "+at+" seconds in",Picture=File.ReadAllBytes(frames[at])});}
+    if(r.Last.Trim().Length>0)all.Add(new LessonStep{Text="Its last words: "+r.Last});
+    return all;
+ }
+ internal static string Request(List<LessonStep> steps,int pictures,string ask=Ask){
+    var keep=Keep(steps,pictures);var parts=new List<object>{new Dictionary<string,object>{{"text",ask+"\n\nWhat was done:"}}};
     for(int i=0;i<steps.Count;i++){
         parts.Add(new Dictionary<string,object>{{"text",(i+1)+". "+steps[i].Text+(keep.Contains(i)?":":".")}});
         if(keep.Contains(i))parts.Add(new Dictionary<string,object>{{"jpeg",Convert.ToBase64String(steps[i].Picture)}});
@@ -269,7 +285,7 @@ Goal: ...
 }
 internal sealed partial class Program {
  enum TeachState {Off,Watching,Writing}
- TeachState teach;Lesson lesson;List<LessonStep> taught;string[] draft;int lessonNo;
+ volatile TeachState teach;Lesson lesson;List<LessonStep> taught;string[] draft;int lessonNo;string asking=Lesson.Ask;
  void SetupTeach(){
     On("BtnTeach","Teach",TeachClick);
     Btn(pill,"Teach").Click+=(s,e)=>Safely("Teach",TeachClick);
@@ -281,6 +297,7 @@ internal sealed partial class Program {
  void TeachStart(){
     if(active||closing){Line("TEACH","Finish or stop the current task first.","WARN");return;}
     if(saved.Skills.Count>=State.MaxSkills){Line("TEACH","You already have "+State.MaxSkills+" skills (the maximum). Delete one first.","WARN");return;}
+    if(draft!=null){Line("TEACH","The steps you taught last are not saved yet. Save or delete them first.","WARN");EditSkills();return;}
     settings=Config.Read(config);var who=settings.Provider+" \u00B7 "+settings.Model;
     if(!saved.Get("teachSeen",false)){
         FrontMain();
@@ -296,6 +313,26 @@ internal sealed partial class Program {
     lesson=l;teach=TeachState.Watching;taught=null;lessonNo++;pillOpen=false;Quiet();
     Line("TEACH","Watching. Do the task once, then click Done (the check mark on the pill). Pause hides private parts; the X throws it away.","CMD");Draw();
  }
+ // ---- a finished run as a skill
+ Dictionary<string,object> WayFor(RunEntry r){
+    Func<string,string> plain=x=>Regex.Replace(x,@"\s+"," ").Trim().ToLowerInvariant();var task=plain(r.Prompt);
+    try{return Ways().LastOrDefault(w=>plain(RunStats.Str(w,"task"))==task);}catch(Exception){return null;}
+ }
+ bool CanSave(RunEntry r){return r!=null&&r.Result=="Completed"&&(WayFor(r)!=null||r.Replay.Length>0&&Directory.Exists(r.Replay));}
+ void SaveRun(RunEntry r,Window from){
+    if(active||closing||teach!=TeachState.Off){Box("Finish or stop the current task first.",MessageBoxButton.OK,MessageBoxImage.Information);return;}
+    if(saved.Skills.Count>=State.MaxSkills){Box("You already have "+State.MaxSkills+" skills (the maximum). Delete one first.",MessageBoxButton.OK,MessageBoxImage.Information);return;}
+    if(draft!=null){from.Close();Line("TEACH","The steps written last are not saved yet. Save or delete them first.","WARN");EditSkills();return;}
+    var way=WayFor(r);
+    if(way!=null){
+        // Written when the task was done, so this costs nothing.
+        var name=string.Join(" ",r.Prompt.Split(new[]{' ','\r','\n','\t'},StringSplitOptions.RemoveEmptyEntries).Take(6));
+        draft=new[]{name.Length>60?name.Substring(0,60):name,RunStats.Str(way,"how")};from.Close();EditSkills();return;
+    }
+    settings=Config.Read(config);int max=settings.Provider=="mistral"?8:12;
+    if(!Ask("Your AI ("+settings.Provider+" \u00B7 "+settings.Model+") will write the steps from up to "+max+" pictures of this run's replay. Whatever was visible on the screen is in them. It costs about as much as a few steps of a task.\n\nSend them?",MessageBoxImage.Question))return;
+    taught=Lesson.FromRun(r,max);asking=Lesson.AskRun;lessonNo++;from.Close();TeachWrite();
+ }
  void TeachTick(){
     if(teach!=TeachState.Watching)return;
     if(lesson.Full){Line("TEACH","That is as long as one lesson can be, so watching ended here.","WARN");TeachDone();}else Draw();
@@ -305,7 +342,7 @@ internal sealed partial class Program {
     var l=lesson;lesson=null;taught=l.Finish();
     if(l.Error.Length>0)Line("TEACH","Some pictures could not be taken: "+l.Error,"WARN");
     if(taught.Count<2){taught=null;teach=TeachState.Off;Line("TEACH","Nothing was recorded, so nothing was sent.","WARN");TeachOver();return;}
-    TeachWrite();
+    asking=Lesson.Ask;TeachWrite();
  }
  void TeachWrite(){
     teach=TeachState.Writing;settings=Config.Read(config);
@@ -313,7 +350,7 @@ internal sealed partial class Program {
     int max=settings.Provider=="mistral"?8:20;var steps=taught;int count=Lesson.Keep(steps,max).Count;
     Line("TEACH","Sending "+count+" picture"+(count==1?"":"s")+" and "+steps.Count+" noted steps to "+settings.Provider+" \u00B7 "+settings.Model+" to write up. This can take a minute or two.","CMD");Draw();
     int no=lessonNo;ThreadPool.QueueUserWorkItem(delegate{
-        Dictionary<string,object> r;try{r=Engine.Describe(config,Lesson.Request(steps,max));}catch(Exception ex){r=new Dictionary<string,object>{{"error",ex.Message}};}
+        Dictionary<string,object> r;try{r=Engine.Describe(config,Lesson.Request(steps,max,asking));}catch(Exception ex){r=new Dictionary<string,object>{{"error",ex.Message}};}
         Post(delegate{if(no==lessonNo)TeachWritten(r);});
     });
  }

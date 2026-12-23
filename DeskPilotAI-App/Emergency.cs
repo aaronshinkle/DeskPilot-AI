@@ -6,7 +6,9 @@ using System.Runtime.InteropServices;
 using System.Threading;
 namespace DeskPilot {
 internal sealed class Emergency : IDisposable {
-    public enum Source { Button=1, Escape, Chord }
+    public enum Source { Button=1, Escape, Chord, Space }
+    // What the person sees in the console and the history.
+    public static string Name(Source s){return s==Source.Button?"Stop button":s==Source.Escape?"Escape key":s==Source.Space?"Shift+Space":"emergency hotkey";}
     readonly Engine engine;
     readonly Thread pump,guard,cancel;
     readonly ManualResetEvent ready=new ManualResetEvent(false),wake=new ManualResetEvent(false),
@@ -54,8 +56,9 @@ internal sealed class Emergency : IDisposable {
     // An extra stop key from the saved settings, for people who changed the default.
     internal static uint ExtraKey=27,ExtraMods;
     static bool Down(int key){return GetAsyncKeyState(key)<0;}
-    static bool Extra(int key){
-        return ExtraKey!=27 && key==ExtraKey && ((ExtraMods&1)==0||Down(18)) && ((ExtraMods&2)==0||Down(17)) && ((ExtraMods&4)==0||Down(16));
+    static bool Extra(int key){return IsExtra(key,Down);}
+    internal static bool IsExtra(int key,Func<int,bool> down){
+        return ExtraKey!=27 && key==ExtraKey && ((ExtraMods&1)==0||down(18)) && ((ExtraMods&2)==0||down(17)) && ((ExtraMods&4)==0||down(16)) && ((ExtraMods&8)==0||down(91)||down(92));
     }
     void Escape(Key k,bool chord) {
         if((k.vk==27||k.vk==ExtraKey) && Physical(k.flags,0x12,k.extra.ToUInt64())) Signal(chord?Source.Chord:Source.Escape);
@@ -99,6 +102,7 @@ internal sealed class Emergency : IDisposable {
                     if(source==4)MouseDown(new Mouse{pt=new Point{X=5,Y=5},extra=new UIntPtr(Agent)},new IntPtr(123));
                     if(source==5)Escape(new Key{vk=27,flags=16},false);
                     if(source==6)MouseDown(new Mouse{pt=new Point{X=25,Y=25}},new IntPtr(123));
+                    if(source==7)StopByKey();
                 }
 #endif
             }
@@ -108,6 +112,7 @@ internal sealed class Emergency : IDisposable {
         }
     }
     public void Stop(){Signal(Source.Button);}
+    public void StopByKey(){Signal(Source.Space);}
     public Source Trigger {get{return (Source)Volatile.Read(ref requested);}}
 #if FIXTURE
     public void Simulate(int source){PostThreadMessage(threadId,WM_STOP+1,new IntPtr(source),IntPtr.Zero);}

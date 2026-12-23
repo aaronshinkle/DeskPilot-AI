@@ -49,7 +49,8 @@ pub fn notes(rules: &str, skills: &[(String, String)]) -> String {
 /// Notes are sent to the AI provider with every task, so nothing secretive may be saved in them.
 pub fn secretive(s: &str) -> bool {
     let cleaned = strip_urls(s);
-    has_secret_assignment(&cleaned)
+    urls(s).any(url_holds_secret)
+        || has_secret_assignment(&cleaned)
         || has_known_key_prefix(&cleaned)
         || cleaned.contains("-----BEGIN ")
         || has_high_entropy_token(&cleaned)
@@ -109,6 +110,51 @@ pub fn check_skills(rules: &str, skills: &mut Vec<(String, String)>) -> Result<(
         }
     }
     Ok(())
+}
+
+/// Every web address in the text, up to the next space.
+fn urls(s: &str) -> impl Iterator<Item = &str> {
+    let mut rest = s;
+    std::iter::from_fn(move || {
+        let start = &rest[find_url_start(rest)?..];
+        let end = start.find(char::is_whitespace).unwrap_or(start.len());
+        rest = &start[end..];
+        Some(&start[..end])
+    })
+}
+
+/// A key after "?" or "#", or a name and password before the "@". The path itself is never judged:
+/// ordinary addresses are full of long codes.
+fn url_holds_secret(url: &str) -> bool {
+    let address = url.split_once("://").map_or(url, |(_, a)| a);
+    let host_end = address.find(['/', '?', '#']).unwrap_or(address.len());
+    if address[..host_end]
+        .rsplit_once('@')
+        .and_then(|(user, _)| user.split_once(':'))
+        .is_some_and(|(_, password)| !password.is_empty())
+    {
+        return true;
+    }
+    address
+        .find(['?', '#'])
+        .is_some_and(|at| has_secret_assignment(&address[at..]) || has_known_key_prefix(&address[at..]))
+}
+
+/// Hides anything that looks like an API key before a text is shown or saved.
+/// Services sometimes repeat the key in their error message.
+pub fn scrub(s: &str) -> std::borrow::Cow<'_, str> {
+    let mut out = String::new();
+    let mut done = 0;
+    while let Some((start, end)) = next_key(s, done) {
+        out.push_str(&s[done..start]);
+        out.push_str("[hidden key]");
+        done = end;
+    }
+    if done == 0 {
+        return s.into();
+    }
+    out.push_str(&s[done..]);
+    out.into()
 }
 
 fn strip_urls(s: &str) -> String {
@@ -203,41 +249,35 @@ fn has_secret_assignment(s: &str) -> bool {
 }
 
 fn has_known_key_prefix(s: &str) -> bool {
+    next_key(s, 0).is_some()
+}
+
+/// Where the next thing that looks like a key starts and ends. Works on bytes, because the text may
+/// hold accents, arrows or emoji. Every key character is ASCII, so both ends are safe to cut at.
+fn next_key(s: &str, from: usize) -> Option<(usize, usize)> {
     const PREFIXES: &[&str] = &["sk", "pk", "rk", "gsk", "xai", "ghp", "gho", "hf"];
     let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let at_boundary = i == 0 || !is_word_byte(bytes[i - 1]);
-        if at_boundary {
-            if s[i..].starts_with("AIza") {
-                let tail = &bytes[i + 4..];
-                let count = tail
-                    .iter()
-                    .take_while(|&&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                    .count();
-                if count >= 20 {
-                    return true;
-                }
+    let run = |at: usize| {
+        bytes[at..]
+            .iter()
+            .take_while(|&&b| is_word_byte(b) || b == b'-')
+            .count()
+    };
+    (from..bytes.len())
+        .filter(|&i| i == 0 || !is_word_byte(bytes[i - 1]))
+        .find_map(|i| {
+            let rest = &bytes[i..];
+            if rest.starts_with(b"AIza") && run(i + 4) >= 20 {
+                return Some((i, i + 4 + run(i + 4)));
             }
-            for p in PREFIXES {
-                if s[i..].starts_with(p) {
-                    let sep_idx = i + p.len();
-                    if sep_idx < bytes.len() && (bytes[sep_idx] == b'-' || bytes[sep_idx] == b'_') {
-                        let tail = &bytes[sep_idx + 1..];
-                        let count = tail
-                            .iter()
-                            .take_while(|&&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                            .count();
-                        if count >= 12 {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-        i += 1;
-    }
-    false
+            PREFIXES.iter().find_map(|p| {
+                let tail = i + p.len() + 1;
+                (rest.starts_with(p.as_bytes())
+                    && matches!(bytes.get(tail - 1), Some(b'-' | b'_'))
+                    && run(tail) >= 12)
+                    .then(|| (i, tail + run(tail)))
+            })
+        })
 }
 
 fn has_high_entropy_token(s: &str) -> bool {
@@ -293,6 +333,57 @@ mod tests {
         assert!(!secretive("Visit https://example.com/path/AbCdEfGh12345678IjKlMnOp901234567890"));
         assert!(!secretive("Never type my password automatically."));
         assert!(!secretive("Click Submit and wait 2 seconds."));
+    }
+
+    /// The AI writes arrows, dashes and curly quotes into its drafts. Names have accents.
+    #[test]
+    fn text_in_any_language_can_be_checked() {
+        for text in [
+            "Caf\u{e9}",
+            "Open File \u{2192} Save \u{2014} then \u{201c}Yes\u{201d}",
+            "\u{1F393}",
+            "\u{65e5}\u{672c}\u{8a9e}",
+        ] {
+            assert!(!secretive(text), "{text}");
+            let mut one = vec![("Caf\u{e9}".to_owned(), text.to_owned())];
+            check_skills(text, &mut one).unwrap();
+        }
+        assert!(secretive(concat!("\u{2192}sk-", "or-v1-abcdefgh12345678")));
+    }
+
+    #[test]
+    fn keys_are_hidden_in_messages() {
+        let key = concat!("sk-", "or-v1-abcdefgh12345678");
+        let text = format!("caf\u{e9}: bad key {key}, {key}\u{2192} try again");
+        let shown = scrub(&text);
+        assert!(!shown.contains("abcdefgh"), "{shown}");
+        assert_eq!(
+            shown,
+            "caf\u{e9}: bad key [hidden key], [hidden key]\u{2192} try again"
+        );
+        let plain = "Nothing to hide \u{2014} all fine";
+        assert!(matches!(scrub(plain), std::borrow::Cow::Borrowed(p) if p == plain));
+        assert_eq!(scrub(""), "");
+    }
+
+    #[test]
+    fn a_key_inside_a_web_address_is_noticed() {
+        for url in [
+            "https://api.example.com/v1?api_key=abc123",
+            "open https://example.com/login?user=me&token=abc please",
+            concat!("https://maps.example.com/js?key=AI", "zaSyA1234567890abcdefghij"),
+            "https://me:hunter2@example.com/files",
+        ] {
+            assert!(secretive(url), "{url}");
+        }
+        for url in [
+            "https://www.example.com/sk-business-products-overview",
+            "https://example.com/search?q=token+ring&page=2",
+            "https://medium.com/@someone/a:b",
+            "https://docs.example.com/d/1A2b3C4d5E6f7G8h9I0jKLMNOPqrstuv/edit?usp=sharing",
+        ] {
+            assert!(!secretive(url), "{url}");
+        }
     }
 
     #[test]

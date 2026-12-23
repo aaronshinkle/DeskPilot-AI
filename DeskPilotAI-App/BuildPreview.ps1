@@ -41,10 +41,11 @@ $large="$src\bin\speech-models\ggml-large-v3-turbo-q5_0.bin"
 if(!$Fixture -and (Test-Path $large) -and !(Test-Path "$dest\whisper\ggml-large-v3-turbo-q5_0.bin")){
  New-Item -ItemType HardLink -Path "$dest\whisper\ggml-large-v3-turbo-q5_0.bin" -Target $large|Out-Null
 }
+Copy-Item "$src\DEBUGGING.md" $dest -Force
 $windows=Get-ChildItem "$src\Windows\*.xaml"|ForEach-Object{"/resource:$($_.FullName),$($_.Name)"}
 $opts=@('/target:winexe')
 if($Fixture){$opts=@('/target:exe','/define:FIXTURE,UI_TEST',"$src\EmergencyTests.cs","$src\Smoke.cs","$src\PreviewTests.cs","$src\MoreTests.cs")}
-& "$fx\csc.exe" /nologo /platform:x64 /main:DeskPilot.Program /win32manifest:"$src\app.manifest" /win32icon:"$src\deskpilot-ai.ico" /r:"$w\WindowsBase.dll" /r:"$w\PresentationCore.dll" /r:"$w\PresentationFramework.dll" /r:System.Xaml.dll /r:System.Net.Http.dll /r:"$speech" /r:System.Web.Extensions.dll /resource:"$src\Main.xaml,Main.xaml" /resource:"$src\Pill.xaml,Pill.xaml" @windows /r:System.Drawing.dll /r:System.Management.dll /r:Microsoft.VisualBasic.dll /out:"$dest\DeskPilotAI.exe" @opts "$stamp" "$src\Engine.cs" "$src\Emergency.cs" "$src\Program.cs" "$src\State.cs" "$src\Voice.cs" "$src\SpeechHost.cs" "$src\Shell.cs" "$src\Settings.cs" "$src\History.cs" "$src\Repeat.cs" "$src\Skills.cs" "$src\Teach.cs" "$src\Private.cs" "$src\Tour.cs" "$src\Catalog.cs" "$src\Tools.cs" "$src\Helpers.cs" "$src\RunRecorder.cs"
+& "$fx\csc.exe" /nologo /platform:x64 /main:DeskPilot.Program /win32manifest:"$src\app.manifest" /win32icon:"$src\deskpilot-ai.ico" /r:"$w\WindowsBase.dll" /r:"$w\PresentationCore.dll" /r:"$w\PresentationFramework.dll" /r:System.Xaml.dll /r:System.Net.Http.dll /r:"$speech" /r:System.Web.Extensions.dll /resource:"$src\Main.xaml,Main.xaml" /resource:"$src\Pill.xaml,Pill.xaml" @windows /r:System.Drawing.dll /r:System.Management.dll /r:Microsoft.VisualBasic.dll /out:"$dest\DeskPilotAI.exe" @opts "$stamp" "$src\Engine.cs" "$src\Emergency.cs" "$src\Program.cs" "$src\State.cs" "$src\Voice.cs" "$src\SpeechHost.cs" "$src\Shell.cs" "$src\Settings.cs" "$src\History.cs" "$src\Card.cs" "$src\Debug.cs" "$src\Toggle.cs" "$src\Saber.cs" "$src\Repeat.cs" "$src\Skills.cs" "$src\Teach.cs" "$src\Private.cs" "$src\Tour.cs" "$src\Catalog.cs" "$src\Tools.cs" "$src\Helpers.cs" "$src\RunRecorder.cs"
 if($LASTEXITCODE){throw 'Preview compile failed'}
 if(!$Fixture){
  New-Item -ItemType Directory -Force -Path $kept|Out-Null

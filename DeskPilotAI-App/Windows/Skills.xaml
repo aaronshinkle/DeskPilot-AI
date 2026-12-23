@@ -45,8 +45,21 @@
             </StackPanel>
         </DockPanel>
         <Grid Grid.Row="3">
-            <TextBlock x:Name="LblNoSkills" Text="No skills yet. Click + Add Skill." Foreground="#71717A" FontSize="13" HorizontalAlignment="Center" Margin="0,24,0,0"/>
-            <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="PnlSkills"/></ScrollViewer>
+            <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
+                <TextBlock x:Name="LblNoSkills" Text="No skills yet. Click + Add Skill." Foreground="#71717A" FontSize="13" HorizontalAlignment="Center" Margin="0,10,0,14"/>
+                <StackPanel x:Name="PnlSkills"/>
+                <DockPanel Margin="0,8,6,8">
+                    <Button x:Name="BtnForgetAll" DockPanel.Dock="Right" Content="Forget All" Style="{StaticResource SecondaryButtonStyle}" VerticalAlignment="Top"/>
+                    <StackPanel>
+                        <TextBlock Text="REMEMBERED TASKS" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4"/>
+                        <TextBlock TextWrapping="Wrap" Foreground="#A1A1AA" FontSize="12" Margin="0,0,12,8"
+                                   Text="When a task of several steps is done, the AI notes the quickest way to do it again. The note stays on this PC and goes to the AI only with the same or a very similar task."/>
+                        <CheckBox x:Name="ChkLearn" Content="Remember how tasks were done" Style="{StaticResource ModernCheckBoxStyle}" HorizontalAlignment="Left"/>
+                    </StackPanel>
+                </DockPanel>
+                <TextBlock x:Name="LblNoWays" Text="Nothing remembered yet." Foreground="#71717A" FontSize="13" HorizontalAlignment="Center" Margin="0,6,0,10"/>
+                <StackPanel x:Name="PnlWays"/>
+            </StackPanel></ScrollViewer>
         </Grid>
         <Grid Grid.Row="4" Margin="0,12,0,0">
             <Grid.ColumnDefinitions>

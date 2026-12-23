@@ -18,7 +18,7 @@ foreach($f in 'DeskPilotAI.exe','deskpilot_engine.dll','DeskPilot.Host.dll'){
  if((Get-FileHash "$bin\$f").Hash -ne (Get-FileHash "$app\bin\builds\$version\$f").Hash){throw "$f is not build $version"}
  Copy-Item "$bin\$f" $run
 }
-Copy-Item "$bin\default-config.toml","$bin\deskpilot-ai.ico","$app\README.md","$app\HANDOFF.md","$engine\LICENSE-MIT","$engine\LICENSE-APACHE","$engine\NOTICE" $run
+Copy-Item "$bin\default-config.toml","$bin\deskpilot-ai.ico","$app\README.md","$app\HANDOFF.md","$app\DEBUGGING.md","$app\WHERE-WE-ARE.md","$engine\LICENSE-MIT","$engine\LICENSE-APACHE","$engine\NOTICE" $run
 Copy-Item "$engine\THIRD_PARTY_LICENSES" $run -Recurse
 foreach($f in 'whisper-server.exe','whisper-server-compat.exe','ggml-base-q5_1.bin','LICENSE'){Copy-Item "$bin\whisper\$f" "$run\whisper"}
 
@@ -32,8 +32,8 @@ foreach($repo in @($app,'DeskPilotAI-App'),@($engine,'DeskDive-Source')){
     Copy-Item -LiteralPath (Join-Path $repo[0] $f) $to
  }
 }
-Copy-Item "$app\README.md","$app\HANDOFF.md","$engine\LICENSE-MIT","$engine\LICENSE-APACHE","$engine\NOTICE" $source
-Set-Content "$source\.gitignore" "target/`r`nbin/`r`nobj/`r`ntest/`r`ngui-state.json`r`nreplays/`r`nenv`r`n*.bak`r`n*.log" -Encoding ASCII
+Copy-Item "$app\README.md","$app\HANDOFF.md","$app\DEBUGGING.md","$app\WHERE-WE-ARE.md","$engine\LICENSE-MIT","$engine\LICENSE-APACHE","$engine\NOTICE" $source
+Set-Content "$source\.gitignore" "target/`r`nbin/`r`nobj/`r`ntest/`r`ngui-state.json`r`nlearned.json`r`nreplays/`r`nlogs/`r`nenv`r`n*.bak`r`n*.log" -Encoding ASCII
 
 # Nothing private
 $latin=[Text.Encoding]::GetEncoding(28591)
@@ -41,7 +41,7 @@ $keys='sk-or-v1-[A-Za-z0-9]{20}|sk-ant-[A-Za-z0-9-]{20}|sk-proj-[A-Za-z0-9_-]{20
 $me='(?i)users[\\/]+'+[regex]::Escape($env:USERNAME)+'\b'
 $count=0
 foreach($f in Get-ChildItem $stage -Recurse -File -Force){
- if($f.Name -in 'gui-state.json','env','deskdive.toml','PROGRESS.md' -or $f.FullName -match '\\replays\\'){throw "Private file: $($f.FullName)"}
+ if($f.Name -in 'gui-state.json','learned.json','env','deskdive.toml','PROGRESS.md' -or $f.FullName -match '\\(replays|logs)\\' -or $f.Name -like 'debug-report-*'){throw "Private file: $($f.FullName)"}
  if($f.Name -like 'ggml-*'){continue}
  $text=$latin.GetString([IO.File]::ReadAllBytes($f.FullName))
  if($text -cmatch $keys){throw "Possible API key in $($f.FullName)"}
@@ -60,7 +60,7 @@ function New-Zip([string]$from,[string]$to){
 }
 New-Zip "$stage\run" "$Out\DeskPilotAI-$version-win-x64.zip"
 New-Zip "$stage\source" "$Out\DeskPilotAI-$version-source.zip"
-Copy-Item "$app\README.md","$app\HANDOFF.md" $Out
+Copy-Item "$app\README.md","$app\HANDOFF.md","$app\DEBUGGING.md","$app\WHERE-WE-ARE.md" $Out
 Get-ChildItem $Out -File|ForEach-Object{"$((Get-FileHash $_.FullName).Hash.ToLower())  $($_.Name)"}|Set-Content "$Out\SHA256SUMS.txt" -Encoding ASCII
 Remove-Item $stage -Recurse -Force
 Get-ChildItem $Out|ForEach-Object{"{0,10:n1} MB  {1}" -f ($_.Length/1MB),$_.Name}

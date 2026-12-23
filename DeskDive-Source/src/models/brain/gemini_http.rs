@@ -79,12 +79,18 @@ impl Codec for Gemini {
         Ok(())
     }
 
+    fn attach_list(&self, turn: &mut [Value], text: String) {
+        if let Some(parts) = turn.last_mut().and_then(|last| last["parts"].as_array_mut()) {
+            parts.push(json!({"text":text}));
+        }
+    }
+
     fn prune_images(&self, turn: &mut [Value]) {
         for item in turn {
             if item["role"] == "user"
                 && let Some(parts) = item["parts"].as_array_mut()
             {
-                parts.retain(|part| part.get("inlineData").is_none());
+                parts.retain(|part| part.get("inlineData").is_none() && !super::chat::listed(part));
             }
         }
     }

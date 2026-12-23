@@ -1,5 +1,6 @@
 //! Physical-pixel Win32 desktop. No window handles cross thread boundaries.
 
+mod controls;
 mod focus;
 pub(crate) mod gdi;
 mod input;
@@ -468,6 +469,22 @@ impl Driver for Win32Desktop {
     fn review_scroll_owner(&self, event: &InputEvent) -> Option<u64> {
         let displayed = *REVIEW_SCROLL_HIT.lock().ok()?;
         self.scroll_owners.lock().ok()?.take(event, displayed)
+    }
+
+    fn look_at_controls(&self) {
+        controls::look();
+    }
+
+    fn controls(&self) -> Vec<super::aim::Control> {
+        controls::latest()
+    }
+
+    fn in_front_at(&self, point: (i32, i32)) -> bool {
+        controls::in_front_at(point)
+    }
+
+    fn controls_known(&self) -> bool {
+        controls::ready()
     }
 
     fn caps(&self) -> Capabilities {

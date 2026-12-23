@@ -255,6 +255,9 @@ pub enum BrainEvent {
         turn_id: u64,
     },
     Interrupted,
+    /// Still on it: the answer takes long or the connection has trouble. Only renews the time
+    /// limit of the turn.
+    Waiting,
     Finished,
 }
 

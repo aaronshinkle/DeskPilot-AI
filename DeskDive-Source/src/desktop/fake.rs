@@ -65,6 +65,15 @@ impl FakeDesktop {
         })
     }
 
+    /// Grey stripes. A screen of one color counts as a broken picture, and no click is made on it.
+    pub fn striped(self) -> Self {
+        for (x, _, pixel) in self.state.lock().unwrap().frame.enumerate_pixels_mut() {
+            let grey = if x / 40 % 2 == 0 { 60 } else { 180 };
+            *pixel = image::Rgba([grey, grey, grey, 255]);
+        }
+        self
+    }
+
     pub fn set_monitors(&self, monitors: Vec<MonitorInfo>) -> Result<(), DesktopError> {
         let desktop = CoordinateMapper::new(monitors.clone())?.bounds(None)?;
         let mut state = self.state.lock().unwrap();

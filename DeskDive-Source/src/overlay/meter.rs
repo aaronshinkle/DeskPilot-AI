@@ -5,6 +5,8 @@ use std::sync::{
 };
 static LEVEL: AtomicU32 = AtomicU32::new(0);
 static MODE: OnceLock<String> = OnceLock::new();
+static CLICK: tokio::sync::Notify = tokio::sync::Notify::const_new();
+static SWING: tokio::sync::Notify = tokio::sync::Notify::const_new();
 // Exactly one embedded runtime owns this lease. Drop only after runtime shutdown.
 static EMBEDDED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 pub struct ModeLease(());
@@ -44,6 +46,26 @@ pub fn voice() -> bool {
 }
 pub fn unified() -> bool {
     matches!(mode(), "voice" | "text")
+}
+/// The model has just clicked, for a window that plays a sound with it.
+pub(crate) fn clicked() {
+    if unified() {
+        CLICK.notify_one();
+    }
+}
+/// Returns at the next click. Clicks in very quick succession count as one.
+pub async fn next_click() {
+    CLICK.notified().await
+}
+/// The model has just begun to move the mouse over a distance that is worth a sound.
+pub(crate) fn swung(pixels: f64) {
+    if unified() && pixels >= 80. {
+        SWING.notify_one();
+    }
+}
+/// Returns when the next longer mouse movement begins.
+pub async fn next_swing() {
+    SWING.notified().await
 }
 pub fn clear() {
     LEVEL.store(0, Ordering::Relaxed)

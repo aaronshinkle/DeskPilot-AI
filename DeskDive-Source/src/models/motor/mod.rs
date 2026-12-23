@@ -14,6 +14,7 @@ use crate::desktop::{NormPoint, Observation, Rect};
 
 mod dexter;
 pub mod grounding;
+pub mod quick;
 pub(crate) mod telemetry;
 pub(super) mod vision;
 

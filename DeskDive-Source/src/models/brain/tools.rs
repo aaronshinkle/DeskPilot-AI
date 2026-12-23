@@ -8,9 +8,10 @@ use serde_json::{Value, json};
 use super::{BrainEvent, Ctx, ModelError};
 use crate::{
     control::{Action, ActionBlock, ControlError, ControlValidation, Envelope, Update},
-    desktop::{MouseButton, NormPoint, Rect},
-    models::Target,
+    desktop::{MouseButton, NormPoint, Rect, aim, listing},
+    models::{Target, motor::quick},
     overlay::OverlayShape,
+    reader,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,6 +31,100 @@ impl FinishOnSuccess {
             _ => Self::Never,
         }
     }
+}
+
+/// A click target always has a name. The point may be left out: then the name alone is looked for.
+fn by_number_too(mut target: Value) -> Value {
+    target["properties"]["item"] = json!({
+        "type":"integer","minimum":1,
+        "description":"The number of the control in the list below the newest picture. Whenever what you mean is listed, give this instead of a point: it always hits."
+    });
+    let named = target["properties"].get("name").is_some();
+    target["required"] = if named { json!(["name"]) } else { json!([]) };
+    target
+}
+
+/// A number of the list becomes the middle of that control, with its name. Also when it stands
+/// beside the action instead of in its target. The number counts more than a point beside it.
+fn numbered(name: &str, args: &Value) -> Option<Result<Value, ModelError>> {
+    fn place(value: &Value) -> Option<Result<Value, ModelError>> {
+        let item = value.get("item")?;
+        let number = item.as_u64().or_else(|| item.as_str()?.trim().parse().ok());
+        Some(match number.and_then(listing::item) {
+            Some((name, at)) => Ok(json!({"name":name,"point":{"x":at.x,"y":at.y}})),
+            None if value.get("point").is_some() => {
+                let mut rest = value.clone();
+                rest.as_object_mut()?.remove("item");
+                Ok(rest)
+            }
+            None => Err(invalid("There is no control with this number in the newest list. Give a point")),
+        })
+    }
+    if !listing::on() {
+        return None;
+    }
+    let mut args = args.clone();
+    match name {
+        "click" | "move" | "scroll" | "inspect" => {
+            if args.get("item").is_some() && args.get("target").is_none() {
+                let target = place(&args)?;
+                let fields = args.as_object_mut()?;
+                for key in ["item", "name", "point"] {
+                    fields.remove(key);
+                }
+                return Some(target.map(|target| {
+                    args["target"] = target;
+                    args
+                }));
+            }
+            let target = place(&args["target"])?;
+            Some(target.map(|target| {
+                args["target"] = target;
+                args
+            }))
+        }
+        "action_block" => {
+            let mut any = false;
+            for step in args.get_mut("steps")?.as_array_mut()? {
+                for name in ["click", "move", "scroll"] {
+                    let Some(read) = step.get(name).and_then(|args| numbered(name, args)) else {
+                        continue;
+                    };
+                    match read {
+                        Ok(read) => step[name] = read,
+                        Err(error) => return Some(Err(error)),
+                    }
+                    any = true;
+                }
+            }
+            any.then_some(Ok(args))
+        }
+        _ => None,
+    }
+}
+
+fn by_name_too(mut target: Value) -> Value {
+    target["properties"]["name"] = json!({
+        "type":"string",
+        "description":"The visible label of the button, link or field you mean, exactly as shown. Always give it: it finds the control when your point is a little off. Only for a control without any text, write an empty string."
+    });
+    target["required"] = json!(["name"]);
+    let note = "Give the name and the point of the control. Leave out the point only for a control that is not in the picture yet.";
+    let text = target["description"].as_str().unwrap_or_default();
+    target["description"] = json!(format!("{text} {note}"));
+    target
+}
+
+/// Weak models leave out whatever is optional, and without the name nothing can correct their aim.
+fn with_name(mut target: Value) -> Value {
+    target["properties"]["name"] = json!({
+        "type":"string",
+        "description":"Always give this with a point: the visible label of the control you mean, exactly as shown. Only for a control without any text, write an empty string."
+    });
+    if target["required"].is_array() {
+        target["required"] = json!(["name", "point"]);
+    }
+    target
 }
 
 pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
@@ -71,6 +166,37 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
             "properties":{"query":string,"point":point}
         })
     };
+    // Only for clicks at a point, and only while the click check wants it.
+    let clicked = if motor != super::MotorMode::Grounded && aim::mode() != aim::Mode::Off {
+        with_name(target.clone())
+    } else {
+        target.clone()
+    };
+    // Quick clicks: a control that is not in the picture yet can only be named.
+    let quick = motor != super::MotorMode::Grounded && quick::on();
+    let clicked = if quick { by_name_too(clicked) } else { clicked };
+    let clicked = if motor != super::MotorMode::Grounded && listing::on() {
+        by_number_too(clicked)
+    } else {
+        clicked
+    };
+    let block_click = clicked.clone();
+    let block_note = if quick {
+        format!(
+            "Do 1 to {} steps in a row without waiting for you. This is the normal way to act whenever you know more than the next step. Use exactly one action per item. Example: make three choices in a form you can see, then press Next. A Submit button may be the last step of such a group. Never put a step that sends a message, pays, orders or deletes into a group. Plan ahead whenever you already know the next clicks: for a control that only appears after an earlier step, give only its visible label, {{\"name\":\"Next\"}}, without a point. Stop the group before anything you must read or decide first. If a label is not found clearly, the group ends there and you get a new picture.",
+            ActionBlock::most()
+        )
+    } else {
+        format!(
+            "When blocks are enabled, propose 1 to {} sequential steps. Use exactly one action per item. A review stops the sequence.",
+            ActionBlock::most()
+        )
+    };
+    let ring = if crate::desktop::mark::on() {
+        " The screenshot after a click has a thin magenta ring where it landed. The ring is only in your picture, not on the screen, so never click it or mention it. If it is not on what you meant and nothing changed, click again at a corrected position."
+    } else {
+        ""
+    };
     let signed = json!({"type":"integer","minimum":i32::MIN,"maximum":i32::MAX});
     let size = json!({"type":"integer","minimum":1,"maximum":u32::MAX});
     let rect = json!({
@@ -101,8 +227,8 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         ),
         function(
             "click",
-            "Move the pointer to a target and click it (defaults to one left click; no separate move call needed). After clicking, inspect the updated screenshot: if the requested change is now visible (even if verification reports uncertain), finish by replying briefly with no tool calls instead of clicking again.",
-            json!({"target":target,
+            &format!("Move the pointer to a target and click it (defaults to one left click; no separate move call needed). After clicking, inspect the updated screenshot: if the requested change is now visible (even if verification reports uncertain), finish by replying briefly with no tool calls instead of clicking again.{ring}"),
+            json!({"target":clicked,
             "button":{"type":"string","enum":["left","middle","right"]},"count":{"type":"integer","minimum":1,"maximum":u8::MAX}}),
             &["target"],
         ),
@@ -133,7 +259,11 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         ),
         function(
             "wait",
-            "Wait for a whole number of milliseconds",
+            if quick {
+                "Wait for a whole number of milliseconds. Every step already waits until the screen has settled. If a click needs longer, put the wait into one action_block with that click and what follows."
+            } else {
+                "Wait for a whole number of milliseconds"
+            },
             json!({"ms":{"type":"integer","minimum":0}}),
             &["ms"],
         ),
@@ -186,11 +316,11 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         ),
         function(
             "action_block",
-            "When blocks are enabled, propose 1 to 3 sequential steps. Use exactly one action per item. A review stops the sequence.",
-            json!({"steps":{"type":"array","minItems":1,"maxItems":ActionBlock::MAX_STEPS,
+            &block_note,
+            json!({"steps":{"type":"array","minItems":1,"maxItems":ActionBlock::most(),
                 "items":{"type":"object","additionalProperties":false,"properties":{
                     "move":{"type":"object","properties":{"target":target},"required":["target"]},
-                    "click":{"type":"object","properties":{"target":target,
+                    "click":{"type":"object","properties":{"target":block_click,
                         "button":{"type":"string","enum":["left","middle","right"]},
                         "count":{"type":"integer","minimum":1,"maximum":255}},
                         "required":["target"]},
@@ -214,6 +344,19 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
             &["intent", "target", "expected_effect"],
         ),
     ]
+}
+
+/// Offered only when it is switched on.
+pub(in crate::models) fn read_page() -> Value {
+    json!({
+        "name":"read_page",
+        "description":"Read a public web page as plain text in about a second, without opening it. Use it to look something up when you know the address. It is not signed in and does not see the user's open tabs, so use the browser for pages with a sign-in, for forms and buttons, and whenever the user wants to see the page.",
+        "parameters":{
+            "type":"object",
+            "properties":{"url":{"type":"string","description":"The full address, starting with https://"}},
+            "required":["url"]
+        }
+    })
 }
 
 pub(in crate::models) fn allow_finish_on_success(tools: &mut [Value]) {
@@ -372,8 +515,8 @@ impl ActionBlock {
         let mut rest = line.trim();
         let mut steps = Vec::new();
         loop {
-            if steps.len() == Self::MAX_STEPS {
-                return Err(invalid("Expected 1 to 3 steps"));
+            if steps.len() == Self::most() {
+                return Err(invalid("Expected fewer steps"));
             }
             let (verb, arg) = rest.split_once(' ').ok_or_else(syntax)?;
             let (field, raw) = arg.trim_start().split_once('=').ok_or_else(syntax)?;
@@ -512,24 +655,43 @@ pub(in crate::models) fn checked(
     args: Value,
     chat: bool,
 ) -> Result<(Update, FinishOnSuccess), ToolError> {
-    let validate = || -> Result<_, ToolError> {
+    let validate = |args: &Value| -> Result<_, ToolError> {
         if name == "save_screenshot" {
             if !args.as_object().is_some_and(|obj| obj.is_empty()) {
                 return Err(invalid("save_screenshot requires an empty object").into());
             }
             return Ok((Update::StillExport, FinishOnSuccess::Never));
         }
-        check_mode(motor, name, &args)?;
+        check_mode(motor, name, args)?;
         let finish = match args.get("finish_on_success") {
             None | Some(Value::Null | Value::Bool(false)) => FinishOnSuccess::Never,
             Some(Value::Bool(true)) => FinishOnSuccess::for_tool(name),
             Some(_) => return Err(invalid("finish_on_success must be a boolean").into()),
         };
-        let update = parse(name, &args).and_then(validated)?;
-        check_fields(name, &args, chat)?;
+        let update = parse(name, args).and_then(validated)?;
+        check_fields(name, args, chat)?;
         Ok((update, finish))
     };
-    validate().inspect_err(|failure| warn_rejected(name, &args, &failure.error))
+    let args = match numbered(name, &args).filter(|_| motor != super::MotorMode::Grounded) {
+        Some(read) => read.inspect_err(|error| warn_rejected(name, &args, error))?,
+        None => args,
+    };
+    let mut result = validate(&args);
+    // A position as text would pass for the name of a control.
+    let text = args["target"].as_str();
+    let odd = text.is_some_and(|text| serialized_coordinates(text) || coordinate_pair(text));
+    if motor != super::MotorMode::Grounded
+        && (result.is_err() || odd)
+        && let Some(tidy) = super::loose::tidy(name, &args)
+        && let Ok(read) = validate(&tidy)
+    {
+        crate::diary::note(format!(
+            "The AI wrote the place of a {name} in another form. Read it as {}.",
+            sanitized(&tidy["target"], &json!({"properties":{"point":{"properties":{"x":{"type":"number"},"y":{"type":"number"}}}}}))
+        ));
+        result = Ok(read);
+    }
+    result.inspect_err(|failure| warn_rejected(name, &args, &failure.error))
 }
 
 // Only declared field names and numbers in numeric fields are safe to show.
@@ -546,7 +708,17 @@ fn sanitized(args: &Value, schema: &Value) -> Value {
                 }
             }
             if fields.len() > summary.len() {
-                summary.insert("extra_fields".into(), json!(fields.len() - summary.len()));
+                let extra = fields.len() - summary.len();
+                let mut known: Vec<_> = fields
+                    .keys()
+                    .filter(|key| super::loose::known(key) && !summary.contains_key(*key))
+                    .cloned()
+                    .collect();
+                known.sort();
+                summary.insert("extra_fields".into(), json!(extra));
+                if !known.is_empty() {
+                    summary.insert("among_them".into(), json!(known));
+                }
             }
             Value::Object(summary)
         }
@@ -555,6 +727,8 @@ fn sanitized(args: &Value, schema: &Value) -> Value {
         }
         Value::Number(_) => json!("<number>"),
         Value::String(_) => json!("<string>"),
+        // A place as a list. Without the numbers nobody can tell what the model meant by it.
+        Value::Array(items) if items.len() <= 4 && items.iter().all(Value::is_number) => args.clone(),
         Value::Array(items) => json!({"items":items.len()}),
         Value::Bool(_) | Value::Null => args.clone(),
     }
@@ -682,6 +856,27 @@ fn is_flat_point(value: &Value) -> bool {
     })
 }
 
+/// A point without a name. One from an earlier click at the very same point must not stay.
+fn unnamed(point: NormPoint) -> Result<Target, ModelError> {
+    aim::name(point, "");
+    Ok(Target::Point(point))
+}
+
+/// With Quick clicks the name alone is enough. Models also still say `query`, or give all of them.
+fn by_name(value: &Value, field: &str) -> Option<Result<Target, ModelError>> {
+    let fields = value.as_object()?;
+    if fields.keys().any(|key| !["name", "point", "query"].contains(&key.as_str())) {
+        return None;
+    }
+    let label = ["query", "name"]
+        .iter()
+        .find_map(|key| fields.get(*key)?.as_str().filter(|text| !text.trim().is_empty()))?;
+    Some(match fields.get("point") {
+        Some(p) => point(p, &format!("{field}.point")).map(|p| quick::named_point(p, label)),
+        None => Ok(Target::Query(label.into())),
+    })
+}
+
 fn target(value: &Value, field: &str) -> Result<Target, ModelError> {
     if let Some(query) = value.as_str() {
         let trimmed = query.trim();
@@ -692,16 +887,30 @@ fn target(value: &Value, field: &str) -> Result<Target, ModelError> {
             .filter(|rest| !rest.is_empty());
         return Ok(Target::Query(stripped.unwrap_or(query).into()));
     }
+    if quick::on()
+        && let Some(target) = by_name(value, field)
+    {
+        return target;
+    }
+    // The name only serves the click check. Without it, or with a strange one, the point counts.
+    if let Some(p) = value.get("point")
+        && let Some(name) = value.get("name")
+        && value.as_object().is_some_and(|fields| fields.len() == 2)
+    {
+        let point = point(p, &format!("{field}.point"))?;
+        aim::name(point, name.as_str().unwrap_or_default());
+        return Ok(Target::Point(point));
+    }
     if let Some(fields) = value.as_object().filter(|fields| fields.len() == 1) {
         if let Some(query) = fields.get("query").and_then(Value::as_str) {
             return Ok(Target::Query(query.into()));
         }
         if let Some(p) = fields.get("point") {
-            return point(p, &format!("{field}.point")).map(Target::Point);
+            return unnamed(point(p, &format!("{field}.point"))?);
         }
     }
     if is_flat_point(value) {
-        return point(value, field).map(Target::Point);
+        return unnamed(point(value, field)?);
     }
     Err(invalid(format!(
         r#"{field} must contain exactly one of {{"query":"label"}}, {{"point":{{"x":0.5,"y":0.5}}}} or {{"x":0.5,"y":0.5}} with coordinates in [0,1]"#
@@ -721,9 +930,13 @@ fn normalize_action_targets(
     };
     for &field in fields {
         if let Some(raw) = args.get_mut(field)
-            && (is_flat_point(raw) || (allow_strings && raw.is_string()))
+            && (is_flat_point(raw) || raw.get("name").is_some() || (allow_strings && raw.is_string()))
         {
             *raw = json!(target(raw, field)?);
+        } else if let Some(p) = args.get(field).and_then(|raw| raw.get("point"))
+            && let Ok(p) = point(p, field)
+        {
+            aim::name(p, "");
         }
     }
     Ok(())
@@ -759,7 +972,7 @@ fn parse(name: &str, args: &Value) -> Result<Update, ModelError> {
             normalize_block_targets(&mut steps, true)?;
             return serde_json::from_value(steps)
                 .map(Update::Block)
-                .map_err(|_| invalid("Expected 1 to 3 complete action steps"));
+                .map_err(|_| invalid("Expected a few complete action steps"));
         }
         "annotate" => {
             let shapes = match args.get("shapes") {
@@ -785,6 +998,13 @@ fn parse(name: &str, args: &Value) -> Result<Update, ModelError> {
                 intent: string("intent")?,
                 target: string("target")?,
                 expected_effect: string("expected_effect")?,
+            });
+        }
+        "read_page" => {
+            return Ok(Update::SemanticAction {
+                intent: reader::INTENT.into(),
+                target: string("url")?,
+                expected_effect: "The text of the page.".into(),
             });
         }
         "text" => Action::Text(string("text")?),
@@ -906,6 +1126,142 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One test, because the switch is global.
+    #[tokio::test]
+    async fn a_number_of_the_list_hits_the_middle_of_its_control() {
+        use crate::desktop::aim::Control;
+        let screen = Rect { x: 0, y: 0, width: 1000, height: 1000 };
+        let control = |name: &str, x: i32| Control {
+            name: name.into(),
+            bounds: Rect { x, y: 190, width: 40, height: 20 },
+            text: false,
+        };
+        let click = |args: Value| {
+            checked(super::super::MotorMode::Unspecified, "click", args, false).map(|(update, _)| update)
+        };
+        let at = |update: Update| match update {
+            Update::Ready(Action::Click { target: Target::Point(p), .. }) => (p.x, p.y, aim::named(p)),
+            other => panic!("{other:?}"),
+        };
+        assert!(click(json!({"target":{"item":2}})).is_err(), "no list, no numbers");
+        listing::set_on(true);
+        listing::asked();
+        listing::read(&[control("EXPAND", 80), control("EXPAND", 580)], &[7, 9]);
+        let text = listing::text(screen).await.unwrap();
+        assert!(text.contains("2 EXPAND (0.60,0.20)"), "{text}");
+        let second = (0.6, 0.2, Some("EXPAND".to_owned()));
+        for args in [
+            json!({"target":{"item":2}}),
+            json!({"target":{"item":"2","name":"EXPAND"}}),
+            json!({"item":2}),
+            json!({"target":{"item":2,"point":{"x":0.1,"y":0.9},"name":"EXPAND"}}),
+        ] {
+            let (x, y, name) = at(click(args.clone()).ok().unwrap());
+            assert!((x - second.0).abs() < 0.002 && (y - second.1).abs() < 0.002, "{args} {x} {y}");
+            assert_eq!(name, second.2);
+        }
+        let steps = json!({"steps":[{"click":{"target":{"item":1}}},{"click":{"target":{"item":2}}}]});
+        let block = checked(super::super::MotorMode::Unspecified, "action_block", steps, false);
+        assert!(matches!(block.ok().unwrap().0, Update::Block(_)));
+        let failure = click(json!({"target":{"item":9}})).err().unwrap();
+        assert!(failure.error.to_string().contains("no control with this number"));
+        assert!(click(json!({"target":{"item":9,"point":{"x":0.1,"y":0.9}}})).is_ok());
+        let declared = declarations(super::super::MotorMode::Unspecified);
+        assert!(declared[2]["parameters"]["properties"]["target"]["properties"]["item"].is_object());
+        listing::set_on(false);
+    }
+
+
+    #[test]
+    fn a_click_may_name_what_it_means() {
+        let point = NormPoint { x: 0.3125, y: 0.71875 };
+        let target = json!({"point":{"x":point.x,"y":point.y},"name":"Next"});
+        let click = Action::Click { target: Target::Point(point), button: MouseButton::Left, count: 1 };
+        assert_eq!(parse("click", &json!({"target":target})).unwrap(), Update::Ready(click));
+        assert_eq!(aim::named(point).as_deref(), Some("Next"));
+        aim::name(point, "");
+        // Also inside a group of steps, and an odd name is no reason to refuse the click.
+        let steps = json!({"steps":[{"click":{"target":target}}]});
+        assert!(matches!(parse("action_block", &steps).unwrap(), Update::Block(_)));
+        assert_eq!(aim::named(point).as_deref(), Some("Next"));
+        // The same point again without a name, in each way a model may write it: the old name is gone.
+        let p = json!({"x":point.x,"y":point.y});
+        for bare in [p.clone(), json!({ "point": p })] {
+            aim::name(point, "Next");
+            assert!(parse("click", &json!({ "target": bare })).is_ok());
+            assert_eq!(aim::named(point), None, "{bare}");
+        }
+        assert!(parse("click", &json!({"target":{"point":{"x":0.5,"y":0.5},"name":7}})).is_ok());
+        assert!(parse("click", &json!({"target":{"point":{"x":"5","y":0.5},"name":"Next"}})).is_err());
+        let either = by_name_too(json!({"required":["point"],"properties":{"point":{}}}));
+        assert_eq!(either["required"], json!(["name"]));
+        assert!(either["properties"]["point"].is_object());
+        assert_eq!(either["properties"]["name"]["type"], "string");
+        assert_eq!(with_name(json!({}))["properties"]["name"]["type"], "string");
+        assert_eq!(with_name(json!({"required":["point"]}))["required"], json!(["name", "point"]));
+    }
+
+    #[test]
+    fn a_place_in_another_form_is_clicked_all_the_same() {
+        let p = NormPoint { x: 0.15625, y: 0.40625 };
+        let click = Update::Ready(Action::Click { target: Target::Point(p), button: MouseButton::Left, count: 1 });
+        for args in [
+            json!({"point":[p.x,p.y],"name":"Stock"}),
+            json!({"target":{"point":[p.x,p.y]},"name":"Stock"}),
+            json!({"target":{"point":p.x,"y":p.y,"name":"Stock"}}),
+        ] {
+            aim::name(p, "");
+            let (update, _) = checked(super::super::MotorMode::Unspecified, "click", args.clone(), true)
+                .unwrap_or_else(|e| panic!("{args}: {}", e.error));
+            assert_eq!(update, click, "{args}");
+            assert_eq!(aim::named(p).as_deref(), Some("Stock"));
+        }
+        let text = json!({"target":format!("[{}, {}]", p.x, p.y)});
+        assert_eq!(update("click", text).unwrap(), click);
+        let steps = json!({"steps":[{"click":{"target":[p.x,p.y]}},{"type_text":{"text":"a"}}]});
+        assert!(matches!(update("action_block", steps).unwrap(), Update::Block(_)));
+        // A model that has to name things is still told so.
+        let grounded = checked(super::super::MotorMode::Grounded, "click", json!({"target":[p.x,p.y]}), true);
+        assert!(grounded.is_err());
+        // What cannot be read is refused, and the log shows why.
+        let bad = json!({"target":{"point":[1200,300]},"name":"PRIVATE"});
+        assert!(update("click", bad.clone()).is_err());
+        let log = sanitized(&bad, &schema("click").unwrap()["parameters"]).to_string();
+        assert!(log.contains("[1200,300]") && log.contains("name") && !log.contains("PRIVATE"), "{log}");
+    }
+
+    #[test]
+    fn a_name_alone_or_with_a_point_is_a_target() {
+        let target = |value: Value| by_name(&value, "target").map(Result::ok);
+        let p = NormPoint { x: 0.4375, y: 0.28125 };
+        let at = json!({"x":p.x,"y":p.y});
+        for alone in [json!({"name":"Next"}), json!({"query":"Next"}), json!({"query":"Next","name":""})] {
+            assert_eq!(target(alone), Some(Some(Target::Query("Next".into()))));
+        }
+        for both in [json!({"name":"Next","point":at}), json!({"query":"Next","point":at})] {
+            aim::name(p, "");
+            assert_eq!(target(both), Some(Some(Target::Point(p))));
+            assert_eq!(aim::named(p).as_deref(), Some("Next"));
+        }
+        // Everything else is read as it always was.
+        for other in [json!({"name":"","point":at}), json!({"point":at}), at.clone(), json!("Next"), json!({"name":"Next","x":1})] {
+            assert_eq!(target(other), None);
+        }
+        assert_eq!(target(json!({"name":"Next","point":{"x":"5","y":0.5}})), Some(None));
+        aim::name(p, "");
+    }
+
+    #[test]
+    fn a_page_to_read_needs_an_address() {
+        let args = json!({"url":"https://x.example/"});
+        assert_eq!(read_page()["parameters"]["required"][0], "url");
+        let Update::SemanticAction { intent, target, .. } = parse("read_page", &args).unwrap() else {
+            panic!()
+        };
+        assert_eq!((intent.as_str(), target.as_str()), (reader::INTENT, "https://x.example/"));
+        assert!(parse("read_page", &json!({})).is_err());
+    }
 
     #[test]
     fn gateway_flat_targets_follow_the_motor_mode() {

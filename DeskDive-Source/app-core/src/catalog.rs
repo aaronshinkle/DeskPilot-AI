@@ -21,6 +21,18 @@ pub const MODELS: &[Model] = &[
         note: "Default - tested, clicks well ($0.82/$4.12)",
     },
     Model {
+        slug: "openai/gpt-6.1-terra",
+        note: "Fast; said to be what Skydive uses ($1/$5)",
+    },
+    Model {
+        slug: "openai/gpt-6-luna",
+        note: "OpenAI small, fast and cheap ($0.10/$0.50)",
+    },
+    Model {
+        slug: "anthropic/claude-haiku-5.5",
+        note: "Anthropic small, fast and cheap ($0.10/$0.50)",
+    },
+    Model {
         slug: "qwen/qwen4-max",
         note: "Tested, works with UIA off ($1.42/$4.27)",
     },
@@ -65,8 +77,8 @@ pub const MODELS: &[Model] = &[
         note: "OpenAI mid-range ($2/$10)",
     },
     Model {
-        slug: "openai/gpt-6.1-terra",
-        note: "OpenAI budget ($1/$5)",
+        slug: "openai/gpt-6.1-terra-pro",
+        note: "Thinks more than Terra, so slower ($1/$5)",
     },
     Model {
         slug: "openai/gpt-5.6-luna",
@@ -345,7 +357,7 @@ mod tests {
                 .iter()
                 .all(|m| slug(m.slug) && fits(m.slug, service("openrouter")))
         );
-        assert_eq!((MODELS.len(), SERVICES.len(), PRESETS.len()), (24, 7, 4));
+        assert_eq!((MODELS.len(), SERVICES.len(), PRESETS.len()), (27, 7, 4));
         for s in SERVICES {
             assert!(
                 s.endpoint.starts_with("https://") && s.key_url.starts_with("https://"),
@@ -371,5 +383,13 @@ mod tests {
         assert_eq!(colour("#111114", false), "#111114");
         assert_eq!(colour("#8b7cff", true), "#1E6FF1");
         assert_eq!(colour("#123456", true), "#123456");
+    }
+    #[test]
+    fn gpt_6_1_terra_models_present_in_catalog() {
+        for slug in ["openai/gpt-6.1-terra", "openai/gpt-6.1-terra-pro"] {
+            assert_eq!(MODELS.iter().filter(|m| m.slug == slug).count(), 1, "{slug}");
+            assert!(fits(slug, service("openrouter")));
+            assert!(fits(slug, service("openai")));
+        }
     }
 }

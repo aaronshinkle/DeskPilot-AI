@@ -7,6 +7,8 @@ use crate::telemetry::history::{
 pub(super) struct Turn {
     pub(super) still_requested: bool,
     started: Instant,
+    /// When the last step was over.
+    idle_since: Instant,
     generation_id: u64,
     steps: Vec<HistoryStep>,
 }
@@ -66,6 +68,7 @@ impl Owner {
     pub(super) async fn settle_turn(&mut self) {
         let was_running = self.status.state == Running;
         if was_running {
+            self.learn();
             if self.speech.is_some() {
                 self.status.state = Listening;
             } else {
@@ -74,6 +77,9 @@ impl Owner {
             }
         }
         self.finish_command();
+        if was_running {
+            self.earlier.finished();
+        }
         if was_running
             && let Err(error) = self
                 .overlay
@@ -120,6 +126,7 @@ impl Owner {
             .await;
         self.status.session_id = Uuid::new_v4().to_string();
         self.status.pause_cause = None;
+        self.earlier.clear();
         self.client_observation = None;
         self.capture_request = self.config.capture.clone();
         if next_state == Ready {
@@ -136,6 +143,7 @@ impl Owner {
         if matches!(self.status.state, Terminated | Paused) {
             return Err(ControlError::Blocked(self.status.state));
         }
+        self.earlier.edit();
         self.interrupt(Editing).await
     }
 
@@ -280,6 +288,9 @@ impl Owner {
             self.authority.revoke();
             self.voice_grant = None;
         }
+        if state == Terminated {
+            self.earlier.clear();
+        }
         let leaving_running = self.status.state == Running && state == Listening;
         self.overlay.invalidate_feedback(self.status.generation_id);
         self.retire_generation();
@@ -414,7 +425,7 @@ impl Owner {
                     reply.tool = None;
                     self.finish_review(approval, Some(reply), Err(interrupted));
                 }
-                Completion::Prompt(_, reply, _) => {
+                Completion::Prompt(_, reply, ..) => {
                     if let Some(reply) = reply {
                         let _ = reply.send(Err(interrupted));
                     }
@@ -462,6 +473,7 @@ impl Owner {
             self.turn = Some(Turn {
                 still_requested: false,
                 started: Instant::now(),
+                idle_since: Instant::now(),
                 generation_id: self.status.generation_id,
                 steps: Vec::new(),
             });
@@ -650,6 +662,16 @@ impl Owner {
 
     pub(super) fn finalize_active_step(&mut self, result: &Result<ResultMsg, ControlError>) {
         if let Some(step) = self.active_step.take() {
+            let now = Instant::now();
+            let turn = self.turn.as_mut().expect("step belongs to an active turn");
+            crate::steps::report(
+                &step.action,
+                &step.label,
+                &step_disposition(result),
+                step.started.saturating_duration_since(turn.idle_since),
+                now.saturating_duration_since(step.started),
+            );
+            turn.idle_since = now;
             self.push_history_step(step, false, result);
         }
     }
@@ -665,6 +687,8 @@ pub(super) struct Step {
     action: HistoryAction,
     pub location: Option<Location>,
     confirmed: bool,
+    label: String,
+    started: Instant,
 }
 
 impl Step {
@@ -682,6 +706,7 @@ impl Step {
             Update::SemanticAction { intent, .. } => match intent.to_ascii_lowercase().as_str() {
                 "open_url" | "launch_app" => A::Launch,
                 "focus_window" => A::Focus,
+                crate::reader::INTENT => A::Inspect,
                 "clipboard_paste" => A::Text,
                 name if name == "click" || gate::destructive(name) => A::Click,
                 _ => return None,
@@ -692,6 +717,8 @@ impl Step {
             action,
             location: None,
             confirmed,
+            label: crate::steps::label(update),
+            started: Instant::now(),
         })
     }
 }
@@ -765,6 +792,7 @@ fn step_disposition(
         }
         Ok(
             ResultMsg::StillExported { .. }
+            | ResultMsg::Read(_)
             | ResultMsg::Executed { .. }
             | ResultMsg::Block(BlockOutcome::Completed { .. }),
         ) => D::Executed,

@@ -36,6 +36,26 @@ async fn until_inputs(io: &Harness, count: usize) {
     .expect("brain input timed out");
 }
 
+/// The newest request that starts like this, as the model gets it.
+async fn until_text(io: &Harness, start: &str) -> String {
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let found = io.brain_inputs.lock().unwrap().iter().rev().find_map(|input| match input {
+                deskdive::models::BrainInput::Text(text) if text.starts_with(start) => {
+                    Some(text.clone())
+                }
+                _ => None,
+            });
+            if let Some(text) = found {
+                break text;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the request reaches the model")
+}
+
 #[test]
 fn only_clear_instructions_change_a_running_voice_task() {
     // SAFETY: set before the runtime, and so before any other thread, starts.
@@ -106,6 +126,20 @@ fn only_clear_instructions_change_a_running_voice_task() {
             })
             .await
             .expect("a clear instruction replaces the task");
+            until_state(&control, SessionState::Running).await;
+            // The new conversation knows what was going on.
+            let told = until_text(&io, "open notepad\n").await;
+            assert!(told.contains("1. what is on my screen in the browser\n"), "{told}");
+            assert!(told.contains("This is not finished.") && told.contains("Heard by speech"));
+            // Pause and Resume, as the window does it: the task is named again.
+            control.pause().await.unwrap();
+            recorder.recognition.reopen();
+            control.resume().await.unwrap();
+            until_state(&control, SessionState::Listening).await;
+            let go_on = "Continue the same task from where you paused. Stop if complete or blocked.";
+            control.command(go_on.into()).await.unwrap();
+            let told = until_text(&io, go_on).await;
+            assert!(told.contains("2. open notepad\n   This is not finished."), "{told}");
             until_state(&control, SessionState::Running).await;
             // Muting keeps the task. After unmuting, "stop" is heard while it still works.
             control.set_muted(true).await.unwrap();

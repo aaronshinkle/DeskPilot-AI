@@ -154,6 +154,11 @@ impl EmergencyWatchdog {
         self.armed.load(Ordering::Acquire)
     }
 
+    /// The connection to the screen was lost or never worked, so no stop key is noticed.
+    pub fn is_dead(&self) -> bool {
+        self.handle.as_ref().is_some_and(JoinHandle::is_finished)
+    }
+
     pub fn trigger(&self) -> StopTrigger {
         StopTrigger::from_u8(self.triggered.load(Ordering::Acquire))
     }
@@ -400,6 +405,28 @@ mod tests {
         assert_eq!(
             w.on_key(WatchKey::Escape, true, false, false),
             Some(StopTrigger::Escape)
+        );
+    }
+
+    /// What the AI presses never stops its own run and never counts as a held key.
+    #[test]
+    fn keys_pressed_by_the_ai_change_nothing() {
+        let mut w = WatchdogLogic::default();
+        for key in [WatchKey::Ctrl, WatchKey::Alt, WatchKey::Shift, WatchKey::Escape] {
+            assert_eq!(w.on_key(key, true, false, true), None);
+        }
+        assert_eq!(
+            w.on_key(WatchKey::Escape, true, false, false),
+            Some(StopTrigger::Escape)
+        );
+        // The person holds all three; the AI letting go of its own Ctrl does not break the chord.
+        for key in [WatchKey::Ctrl, WatchKey::Alt, WatchKey::Shift] {
+            w.on_key(key, true, false, false);
+        }
+        w.on_key(WatchKey::Ctrl, false, false, true);
+        assert_eq!(
+            w.on_key(WatchKey::Escape, true, false, false),
+            Some(StopTrigger::Chord)
         );
     }
 

@@ -85,7 +85,7 @@ fn owner_acl(path: &Path, create: bool) -> io::Result<()> {
     "#;
     // Windows PowerShell 5.1 must not inherit a PowerShell 7 PSModulePath, or it
     // autoloads the 7.x Microsoft.PowerShell.Security module and Get-Acl fails.
-    let status = std::process::Command::new("powershell.exe")
+    let status = hidden_powershell()
         .env_remove("PSModulePath")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .env("DESKDIVE_ACL_PATH", path)
@@ -96,6 +96,17 @@ fn owner_acl(path: &Path, create: bool) -> io::Result<()> {
     } else {
         Err(io::ErrorKind::PermissionDenied.into())
     }
+}
+
+/// DeskPilot has no console, so Windows would open a Terminal window for this one. That window
+/// comes to the front and takes the place of the page the task is about.
+#[cfg(windows)]
+pub(super) fn hidden_powershell() -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = std::process::Command::new("powershell.exe");
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
 }
 
 pub(super) fn sibling(path: &Path, suffix: impl AsRef<std::ffi::OsStr>) -> PathBuf {

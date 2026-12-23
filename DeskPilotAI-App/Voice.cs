@@ -84,6 +84,8 @@ internal sealed partial class Program {
         if(d.ShowDialog(main)==true)try{File.WriteAllText(d.FileName,output.Text,new UTF8Encoding(true));Line("SYS","Console log saved to "+d.FileName,"OK");}catch(Exception ex){Line("SYS","Could not save the log: "+ex.Message,"WARN");}
     };
     ((CheckBox)main.FindName("ChkSpeakReplies")).Unchecked+=(s,e)=>Quiet();
+    // Ticking the box plays it once, so you know what to listen for.
+    ((CheckBox)main.FindName("ChkClickSound")).Click+=(s,e)=>Tick();
     main.Closed+=(s,e)=>{
         UnregisterHotKey(handle,912);Quiet();
         if(speaker!=null)speaker.Dispose();
@@ -109,6 +111,29 @@ internal sealed partial class Program {
     string heard;
     while(relay.Heard.TryDequeue(out heard))Hear(heard);
  }
+ // A short, soft tick with every click the AI makes. Much too short for Voice Mode to take it for speech.
+ System.Media.SoundPlayer tick;bool noTick;
+ internal int Ticks;
+ void Tick(){
+    if(!Check("ChkClickSound"))return;
+    Ticks++;
+#if !FIXTURE
+    try{if(tick==null){tick=new System.Media.SoundPlayer(new MemoryStream(TickSound()));tick.Load();}tick.Play();}catch(Exception ex){tick=null;if(!noTick){noTick=true;Line("SOUND","Windows could not play the click sound: "+ex.Message,"WARN");}}
+#endif
+ }
+ // 16-bit mono sound file: two falling tones that are gone after 25 ms, then silence so that no player cuts them off.
+ internal static byte[] TickSound(){
+    const int rate=44100,sound=rate/40,all=rate/10;
+    using(var o=new MemoryStream())using(var w=new BinaryWriter(o)){
+        w.Write(Encoding.ASCII.GetBytes("RIFF"));w.Write(36+all*2);w.Write(Encoding.ASCII.GetBytes("WAVEfmt "));w.Write(16);w.Write((short)1);w.Write((short)1);w.Write(rate);w.Write(rate*2);w.Write((short)2);w.Write((short)16);
+        w.Write(Encoding.ASCII.GetBytes("data"));w.Write(all*2);
+        for(int i=0;i<all;i++){
+            double t=(double)i/rate,fade=i<sound?Math.Exp(-t*220)*(1-(double)i/sound):0;
+            w.Write((short)(18000*fade*(0.7*Math.Sin(2*Math.PI*1800*t)+0.3*Math.Sin(2*Math.PI*3400*t))));
+        }
+        return o.ToArray();
+    }
+ }
  void DrawVoice(){
     Mode(ShownVoice).IsChecked=true;
     Btn(main,"Run").Content="\u25B6  Run Task";
@@ -122,7 +147,7 @@ internal sealed partial class Program {
     if(!active||muted){Array.Clear(levels,0,32);Level(0);}
     if(voice&&!active&&status=="Ready")((TextBlock)pill.FindName("Status")).Text="Click the mic to talk";
     if(active){
-        Show(main,"BdrRunProgress",true);Label("LblRunHeading",rounds==0?"NOW RUNNING":between?"NEXT: "+RoundName.ToUpperInvariant():RoundName.ToUpperInvariant());((TextBlock)main.FindName("LblRunHeading")).Foreground=Paint("#8B7CFF");
+        Show(main,"BdrRunProgress",true);Label("LblRunHeading",rounds==0?state=="listening"?"LISTENING - SAY YOUR NEXT TASK":"NOW RUNNING":between?"NEXT: "+RoundName.ToUpperInvariant():RoundName.ToUpperInvariant());((TextBlock)main.FindName("LblRunHeading")).Foreground=Paint("#8B7CFF");
         Label("LblRunPrompt",run!=null&&run.Prompt.Length>0?run.Prompt:prompt.Length==0?"Spoken task":prompt);DrawRun();
     }
     if(Mic&&muted&&status=="Ready")((TextBlock)pill.FindName("Status")).Text="Voice";

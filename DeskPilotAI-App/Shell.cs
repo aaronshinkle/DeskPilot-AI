@@ -86,7 +86,7 @@ internal sealed partial class Program {
 #if FIXTURE
     act();
 #else
-    try{act();}catch(Exception ex){Line("ERROR",what+" failed: "+ex.Message,"DANGER");}
+    try{act();}catch(Exception ex){Line("ERROR",what+" failed: "+ex.Message,"DANGER");Journal.Write("ERROR",ex.ToString());}
 #endif
  }
  void On(string id,string what,Action act){Btn(main,id).Click+=(s,e)=>Safely(what,act);}
@@ -118,10 +118,10 @@ internal sealed partial class Program {
     try{main.Icon=System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"deskpilot-ai.ico")));}
     catch(Exception){try{using(var i=System.Drawing.Icon.ExtractAssociatedIcon(Tool.Exe))main.Icon=Imaging.CreateBitmapSourceFromHIcon(i.Handle,Int32Rect.Empty,System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());}catch(Exception){}}
     TitleBar(main);RestoreWindow();
-    foreach(var pair in new[]{new[]{"ChkSpeakReplies","speakReplies"},new[]{"ChkRecordReplay","recordReplays"},new[]{"ChkShowHud","showHud"},new[]{"ChkAutoScroll","autoScroll"}}){
+    foreach(var pair in new[]{new[]{"ChkSpeakReplies","speakReplies"},new[]{"ChkClickSound","clickSound"},new[]{"ChkReadPages","readPages"},new[]{"ChkRecordReplay","recordReplays"},new[]{"ChkShowHud","showHud"},new[]{"ChkCard","replyCard"},new[]{"ChkToggle","shiftSpace"},new[]{"ChkAutoScroll","autoScroll"}}){
         var box=(CheckBox)main.FindName(pair[0]);box.IsChecked=saved.Get(pair[1],true);box.Click+=(s,e)=>SaveState();
     }
-    ((CheckBox)main.FindName("ChkShowHud")).Click+=(s,e)=>ShowPill();
+    SetupQuick();((CheckBox)main.FindName("ChkShowHud")).Click+=(s,e)=>ShowPill();
     Mode(false).Click+=(s,e)=>SaveState();Mode(true).Click+=(s,e)=>SaveState();
     var hot=saved.Get("emergencyHotkey","Ctrl+Alt+Shift+Escape");
     // Windows keeps Ctrl+Shift+Escape for Task Manager.
@@ -136,8 +136,8 @@ internal sealed partial class Program {
     On("BtnRecStart","Start recording",StartRecording);On("BtnRecStop","Stop recording",StopRecording);
     On("BtnOpenRecordings","Open recordings",OpenRecordings);On("BtnOpenLatest","Open latest",()=>{if(latest!=null&&File.Exists(latest.FullPath))Tool.Open(latest.FullPath);else Scan();});
     On("BtnRecycleLatest","Recycle latest",Recycle);
-    On("BtnDoctor","Doctor",()=>Command("DOCTOR",45000,"doctor","--config",config));On("BtnUsage","Usage",()=>Command("USAGE",20000,"usage"));On("BtnHistory","History",()=>Command("HISTORY",20000,"history"));
-    On("BtnKillStuck","Kill stuck",KillStuck);
+    On("BtnDoctor","Doctor",()=>{Tab("Console");Command("DOCTOR",45000,"doctor","--config",config);});On("BtnUsage","Usage",()=>{Tab("Console");Command("USAGE",20000,"usage");});On("BtnHistory","History",()=>{Tab("Console");Command("HISTORY",20000,"history");});
+    On("BtnKillStuck","Kill stuck",KillStuck);On("BtnDebugReport","Debug report",SaveReport);
     On("BtnOpenTui","Terminal UI",()=>{
         if(active){Line("TUI","Finish or stop the current run first.","WARN");return;}
         Tool.Open(Tool.Exe,"ui");Line("TUI","Opened the terminal view in its own window.","OK");

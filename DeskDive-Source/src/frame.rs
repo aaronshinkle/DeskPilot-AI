@@ -385,6 +385,48 @@ impl FrameGate {
     }
 }
 
+/// Whether a small mark came or went in the line of text that was clicked: the dot of an answer, a
+/// check mark, a switch. A click on the middle of a long answer is far from its dot, so the area
+/// around the click does not show it. Something large, such as a film, is not such a mark.
+pub(crate) fn mark_in_line(before: &Observation, after: &Observation, at: (i32, i32)) -> bool {
+    mark_beyond(before, after, at, 3)
+}
+
+fn mark_beyond(before: &Observation, after: &Observation, at: (i32, i32), noise: u8) -> bool {
+    const REACH: i32 = 480;
+    const HALF_LINE: i32 = 22;
+    const WIDEST: u32 = 64;
+    const SMALLEST: u32 = 3;
+    let bounds = before.bounds;
+    if bounds != after.bounds || before.frame.dimensions() != after.frame.dimensions() {
+        return false;
+    }
+    let (right, bottom) = (bounds.x + bounds.width as i32, bounds.y + bounds.height as i32);
+    let (x0, x1) = ((at.0 - REACH).max(bounds.x), (at.0 + REACH).min(right));
+    let (y0, y1) = ((at.1 - HALF_LINE).max(bounds.y), (at.1 + HALF_LINE).min(bottom));
+    if x0 >= x1 || y0 >= y1 {
+        return false;
+    }
+    let line = Rect { x: x0, y: y0, width: (x1 - x0) as u32, height: (y1 - y0) as u32 };
+    let Some((x, y, w, h)) = frame_roi(before, line) else {
+        return false;
+    };
+    let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+    for row in 0..h {
+        for col in 0..w {
+            let a = before.frame.get_pixel(x + col, y + row);
+            let b = after.frame.get_pixel(x + col, y + row);
+            if (0..3).any(|i| a[i].abs_diff(b[i]) > noise) {
+                (left, right) = (left.min(col), right.max(col + 1));
+                (top, bottom) = (top.min(row), bottom.max(row + 1));
+            }
+        }
+    }
+    let (width, height) = (right.saturating_sub(left), bottom.saturating_sub(top));
+    // A blinking text cursor is much taller than wide.
+    (SMALLEST..=WIDEST).contains(&width) && height >= SMALLEST && height < width * 3
+}
+
 /// Map inclusive source pixel endpoints into a possibly reduced capture.
 pub(crate) fn frame_roi(obs: &Observation, roi: Rect) -> Option<(u32, u32, u32, u32)> {
     fn axis(origin: i32, length: u32, start: i32, size: u32, pixels: u32) -> Option<(u32, u32)> {
@@ -451,6 +493,62 @@ mod tests {
 
     fn compare(before: &Observation, after: &Observation) -> RoiComparison {
         FrameGate::default().compare_roi(before, after, ROI)
+    }
+
+    #[test]
+    fn a_dot_at_the_start_of_a_clicked_line_is_noticed() {
+        let screen = |paint: &[(u32, u32, u32, u32)]| {
+            let mut frame = image::RgbaImage::new(1200, 300);
+            for &(x, y, w, h) in paint {
+                for (col, row) in (x..x + w).flat_map(|c| (y..y + h).map(move |r| (c, r))) {
+                    frame.put_pixel(col, row, image::Rgba([255; 4]));
+                }
+            }
+            let mut seen = observation(1, &[]);
+            seen.bounds = Rect { x: 0, y: 0, width: 1200, height: 300 };
+            seen.frame = std::sync::Arc::new(frame);
+            seen
+        };
+        let empty = screen(&[]);
+        let clicked = (600, 150);
+        let noticed = |paint: &[_]| mark_in_line(&empty, &screen(paint), clicked);
+        assert!(noticed(&[(400, 145, 10, 10)]), "a dot 200 pixels to the left");
+        assert!(noticed(&[(900, 140, 44, 20)]), "a switch at the right end");
+        assert!(mark_in_line(&screen(&[(400, 145, 10, 10)]), &empty, clicked), "a check mark taken away");
+        assert!(!noticed(&[]), "nothing");
+        assert!(!noticed(&[(400, 200, 10, 10)]), "the answer below");
+        assert!(!noticed(&[(400, 140, 2, 20)]), "a text cursor");
+        assert!(!noticed(&[(200, 0, 300, 300)]), "a film");
+        assert!(!noticed(&[(400, 145, 10, 10), (900, 145, 10, 10)]), "changes all over the line");
+        assert!(!mark_in_line(&empty, &empty, (-50, 9000)), "off the screen");
+    }
+
+    /// Two pictures of a replay and the click between them, by hand:
+    /// DESKPILOT_TRY_MARK="before.jpg|after.jpg|x|y", x and y from 0 to 1.
+    #[test]
+    #[ignore = "needs pictures"]
+    fn a_mark_in_a_real_picture() {
+        for case in std::env::var("DESKPILOT_TRY_MARK").expect("which pictures?").lines() {
+            let part: Vec<_> = case.split('|').collect();
+            let seen = |path: &str| {
+                let frame = image::open(path).unwrap().to_rgba8();
+                let mut seen = observation(1, &[]);
+                seen.bounds = Rect { x: 0, y: 0, width: frame.width(), height: frame.height() };
+                seen.frame = std::sync::Arc::new(frame);
+                seen
+            };
+            let (mut before, after) = (seen(part[0]), seen(part[1]));
+            let at = |share: &str, size: u32| (share.parse::<f64>().unwrap() * f64::from(size)) as i32;
+            let at = (at(part[2], before.bounds.width), at(part[3], before.bounds.height));
+            // The replay has the click ring painted in. The program compares pictures without it.
+            for (x, y) in (at.0 - 45..at.0 + 45).flat_map(|x| (at.1 - 45..at.1 + 45).map(move |y| (x, y))) {
+                let (x, y) = (x.max(0) as u32, y.max(0) as u32);
+                if x < before.bounds.width && y < before.bounds.height {
+                    std::sync::Arc::make_mut(&mut before.frame).put_pixel(x, y, *after.frame.get_pixel(x, y));
+                }
+            }
+            println!("MARK {} {at:?} {}", part[4], mark_beyond(&before, &after, at, 60));
+        }
     }
 
     #[test]

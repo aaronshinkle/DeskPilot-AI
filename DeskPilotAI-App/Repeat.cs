@@ -75,7 +75,7 @@ internal sealed partial class Program {
     if(n==0){Line("REPEAT","Repeat needs a number from 1 to "+MaxRounds+", \"Once\" or \"Until I stop it\". Nothing was started.","WARN");return false;}
     if(n==1)return true;
     rounds=n;round=1;series=Guid.NewGuid().ToString("N");
-    Line("REPEAT",(n==Endless?"Repeating until you stop it.":"Repeating "+n+" times.")+" Stop, Escape or the emergency hotkey ends all of it. Every round costs about the same as one run.");
+    Line("REPEAT",(n==Endless?"Repeating until you stop it.":"Repeating "+n+" times.")+" Stop, Escape or Shift+Space ends all of it. Every round costs about the same as one run.");
     return true;
  }
  string RoundText(string text){
@@ -105,7 +105,7 @@ internal sealed partial class Program {
     var b=bridge;var end=DateTime.UtcNow.AddSeconds(pauseSeconds);int shown=-1;
     while(true){
         if(cancel||b==null||(int)b.Trigger!=0){
-            if(b!=null&&b.Trigger==Emergency.Source.Escape)source="Escape key";else if(b!=null&&b.Trigger==Emergency.Source.Chord)source="emergency hotkey";
+            if(b!=null&&(int)b.Trigger!=0)source=Emergency.Name(b.Trigger);
             return false;
         }
         int left=(int)Math.Ceiling((end-DateTime.UtcNow).TotalSeconds);if(left<=0)break;

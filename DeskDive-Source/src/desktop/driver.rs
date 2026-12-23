@@ -82,6 +82,16 @@ pub(super) trait Driver: Clone + Send + Sync + 'static {
         async { Ok(TextEntryEvidence::Unavailable) }
     }
     fn caps(&self) -> Capabilities;
+    fn look_at_controls(&self) {}
+    fn controls_known(&self) -> bool {
+        true
+    }
+    fn controls(&self) -> Vec<super::aim::Control> {
+        Vec::new()
+    }
+    fn in_front_at(&self, _point: (i32, i32)) -> bool {
+        true
+    }
     fn capture_backend(&self) -> Option<&'static str> {
         None
     }
@@ -207,7 +217,7 @@ fn observe(driver: &impl Driver, request: CaptureRequest) -> Result<Observation,
 fn observe_inner(
     driver: &impl Driver,
     request: CaptureRequest,
-    publish: bool,
+    numbered: bool,
 ) -> Result<Observation, DesktopError> {
     let monitors = driver.monitors()?;
     let bounds = CoordinateMapper::new(monitors.clone())?.bounds(request.monitor_id.as_deref())?;
@@ -227,7 +237,7 @@ fn observe_inner(
             point: NormPoint::from_pixel(bounds, x, y).ok()?,
             left,
             right,
-            scroll: if publish {
+            scroll: if numbered {
                 driver.core().scroll.swap(0, Ordering::Relaxed)
             } else {
                 driver.core().scroll.load(Ordering::Relaxed)
@@ -247,21 +257,8 @@ fn observe_inner(
     } else {
         frame
     };
-    if !publish {
-        return Ok(Observation {
-            observation_id: 0,
-            captured_at,
-            bounds,
-            frame: Arc::new(frame),
-            monitors,
-            active_window,
-            pointer,
-        });
-    }
-    let core = driver.core();
-    let mut history = core.history.lock().unwrap();
     let obs = Observation {
-        observation_id: core.sequence.fetch_add(1, Ordering::Relaxed) + 1,
+        observation_id: 0,
         captured_at,
         bounds,
         frame: Arc::new(frame),
@@ -269,6 +266,17 @@ fn observe_inner(
         active_window,
         pointer,
     };
+    Ok(if numbered {
+        publish(driver.core(), obs, request.monitor_id)
+    } else {
+        obs
+    })
+}
+
+/// Gives a picture its number, by which later steps refer to it.
+fn publish(core: &DesktopCore, mut obs: Observation, monitor_id: Option<String>) -> Observation {
+    let mut history = core.history.lock().unwrap();
+    obs.observation_id = core.sequence.fetch_add(1, Ordering::Relaxed) + 1;
     history.retain(|o| o.meta.monitors == obs.monitors);
     if history.len() == HISTORY_LEN {
         history.pop_front();
@@ -295,17 +303,17 @@ fn observe_inner(
     history.push_back(Slot {
         meta: ObservationMeta {
             observation_id: obs.observation_id,
-            captured_at,
-            bounds,
+            captured_at: obs.captured_at,
+            bounds: obs.bounds,
             frame_size: obs.frame.dimensions(),
-            monitor_id: request.monitor_id,
+            monitor_id,
             monitors: obs.monitors.clone(),
         },
         frame: cache.then(|| obs.frame.clone()),
         active_window: obs.active_window.clone(),
         pointer: obs.pointer,
     });
-    Ok(obs)
+    obs
 }
 
 /// Drop runs on task abort too, including while a drag is asleep between samples.
@@ -408,6 +416,7 @@ impl<D: Driver> Action<'_, D> {
         }
         let dx = f64::from(to.0) - f64::from(from.0);
         let dy = f64::from(to.1) - f64::from(from.1);
+        crate::overlay::meter::swung(dx.hypot(dy));
         let duration_ms = (90.0 + 0.20 * dx.hypot(dy)).clamp(90.0, 220.0).round() as u64;
         let duration_ms = match self.pacing {
             ActionPacing::Calm => duration_ms * 3 / 2,
@@ -660,6 +669,39 @@ impl<D: Driver> DesktopBackend for D {
         self.caps()
     }
 
+    fn look_at_controls(&self) {
+        Driver::look_at_controls(self);
+    }
+
+    fn controls_known(&self) -> bool {
+        Driver::controls_known(self)
+    }
+
+    fn adopt(&self, picture: &Observation, request: &CaptureRequest) -> Option<Observation> {
+        let mut picture = picture.clone();
+        if let Some(pointer) = &mut picture.pointer {
+            pointer.scroll = self.core().scroll.swap(0, Ordering::Relaxed);
+        }
+        Some(publish(self.core(), picture, request.monitor_id.clone()))
+    }
+
+    fn typing_focus(&self) -> BoxFuture<'_, Option<bool>> {
+        let driver = self.clone();
+        Box::pin(async move {
+            let window = tokio::task::spawn_blocking(move || driver.active_window());
+            let window = window.await.ok()?.ok()?;
+            Some(window.and_then(|window| window.editable) == Some(true))
+        })
+    }
+
+    fn controls(&self) -> Vec<super::aim::Control> {
+        Driver::controls(self)
+    }
+
+    fn in_front_at(&self, point: (i32, i32)) -> bool {
+        Driver::in_front_at(self, point)
+    }
+
     fn paste_chord(&self) -> Vec<String> {
         Driver::paste_chord(self)
     }
@@ -741,6 +783,23 @@ mod tests {
         fn caps(&self) -> Capabilities {
             self.desktop.caps()
         }
+    }
+
+    #[tokio::test]
+    async fn a_passive_picture_can_become_the_current_one() {
+        let desktop = FakeDesktop::new();
+        let request = CaptureRequest::default();
+        let first = desktop.observe(request.clone()).await.unwrap();
+        let seen = desktop.observe_passive(request.clone()).await.unwrap();
+        assert_eq!(seen.observation_id, 0);
+        let adopted = desktop.adopt(&seen, &request).unwrap();
+        assert_eq!(adopted.observation_id, first.observation_id + 1);
+        assert_eq!(adopted.captured_at, seen.captured_at);
+        let step = Primitive::Move { point: NormPoint { x: 0.5, y: 0.5 } };
+        let receipt = desktop.apply(adopted.observation_id, step, CancellationToken::new()).await;
+        assert_eq!(receipt.unwrap().observation_id, adopted.observation_id);
+        let next = desktop.observe(request).await.unwrap();
+        assert_eq!(next.observation_id, adopted.observation_id + 1);
     }
 
     #[tokio::test]

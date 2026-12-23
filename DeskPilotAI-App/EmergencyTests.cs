@@ -12,8 +12,16 @@ internal static class EmergencyTests {
  public static void RecordTimeout(long ms){
     File.AppendAllText(Report(Id),"deadline "+ms+Environment.NewLine);
  }
+ // The numbers of Emergency.Simulate: the button, Escape, the three-key chord and Shift+Space.
+ static readonly int[] Ways={1,2,3,7};
+ static Emergency.Source Way(int path){return path==7?Emergency.Source.Space:(Emergency.Source)path;}
+ // Lets the restarted copy write at the same time.
+ static string[] Lines(string path){
+    using(var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite))using(var r=new StreamReader(f))
+        return r.ReadToEnd().Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
+ }
  static void Exercise(int path,bool stuck){
-    string config=Smoke.Fixture();if(path==1&&!stuck)Smoke.Instant(config);
+    string config=Smoke.Fixture();if(path==1&&!stuck){Smoke.Instant(config);Smoke.Learn(config);}
     var engine=new Engine(config,stuck?"__fixture_hang__":"","",false);
     Smoke.Wait(engine,"state","state","ready");
     if(stuck){
@@ -42,7 +50,7 @@ internal static class EmergencyTests {
         // Simulate an unresponsive window. No dispatcher or UI work occurs here.
         if(stuck){Thread.Sleep(4500);throw new Exception("Watchdog failed");}
         if(!SpinWait.SpinUntil(()=>engine.Done,1000))throw new Exception("Stop failed");
-        if((int)safety.Trigger!=path || t.ElapsedMilliseconds>=250)throw new Exception("Late stop or wrong path");
+        if(safety.Trigger!=Way(path) || t.ElapsedMilliseconds>=250)throw new Exception("Late stop or wrong path");
         Console.WriteLine("PASS normal "+safety.Trigger+" "+t.ElapsedMilliseconds+"ms");
     }
  }
@@ -55,8 +63,8 @@ internal static class EmergencyTests {
         Exercise(int.Parse(args[1]),true);
         return 99;
     }
-    for(int i=1;i<=3;i++)Exercise(i,false);
-    for(int i=1;i<=3;i++){
+    foreach(int i in Ways)Exercise(i,false);
+    foreach(int i in Ways){
         var exe=System.Reflection.Assembly.GetEntryAssembly().Location;
         using(var p=Process.Start(new ProcessStartInfo(exe,"--stall "+i){UseShellExecute=false,CreateNoWindow=true})){
             if(!p.WaitForExit(12000)||p.ExitCode!=70)throw new Exception("Stall test did not terminate with 70");
@@ -64,14 +72,14 @@ internal static class EmergencyTests {
             string[] report=null;
             if(!SpinWait.SpinUntil(()=>{
                 try{
-                    report=File.ReadAllLines(log);
+                    Thread.Sleep(20);report=Lines(log);
                     return report.Length>=3 && report[2]==Emergency.RecoveryMessage;
                 }catch(IOException){return false;} // Recovery child is still writing.
             },6000))throw new Exception("No restart");
             if(report.Length!=3|| !report[0].StartsWith("released ")||!report[1].StartsWith("deadline "))throw new Exception("Missing release or deadline");
             long ms=long.Parse(report[1].Split(' ')[1]);
             if(ms<240||ms>450)throw new Exception("Deadline missed");
-            Console.WriteLine("PASS stuck "+(Emergency.Source)i+": "+String.Join(" / ",report));
+            Console.WriteLine("PASS stuck "+Way(i)+": "+String.Join(" / ",report));
         }
     }
     return 0;

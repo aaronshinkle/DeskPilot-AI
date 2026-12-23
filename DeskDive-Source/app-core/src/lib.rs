@@ -5,6 +5,8 @@ pub mod file;
 pub mod repeat;
 pub mod shortcut;
 pub mod skills;
+pub mod speed;
 pub mod state;
 pub mod stats;
+pub mod teach;
 pub mod text;

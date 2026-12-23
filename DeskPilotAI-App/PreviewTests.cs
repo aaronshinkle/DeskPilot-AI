@@ -50,7 +50,7 @@ internal sealed partial class Program {
     if(Shortcut.Parse("ctrl+alt+space").Key!=32||Shortcut.Parse("Ctrl+Alt+Shift+Esc").Text!="Ctrl+Alt+Shift+Esc"||Shortcut.Parse("Space")!=null||Shortcut.Parse("Ctrl+A+B")!=null)throw new Exception("shortcut");
  }
  void Test(){
-    int phase=0,samples=0,shown=-1;
+    int phase=0,samples=0,shown=-1;bool escaped=false;
     var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(30)};
     RectI first;GetWindowRect(handle,out first);
     timer.Tick+=(s,e)=>{
@@ -116,8 +116,10 @@ internal sealed partial class Program {
         case 34:if(!voice||state!="listening"||guard==null)return;Click("Text");break;
         // Stop always wins over a waiting switch.
         case 35:if(active)return;entry.Text="Stop test";Click("Run");break;
-        case 36:if(state!="running"||guard==null)return;VoiceMode();Click("Stop");break;
+        case 36:if(state!="running"||guard==null)return;if(escaped){guard.Simulate(2);VoiceMode();}else{VoiceMode();Click("Stop");}break;
         case 37:if(active){if(voice)throw new Exception("listened after Stop");return;}if(status!="Stopped")throw new Exception("stop while switching: "+status);TextMode();
+            // The same again, but stopped with Escape.
+            if(!escaped){escaped=true;entry.Text="Stop test";Click("Run");phase=36;return;}
             SpokenTest();
             Console.WriteLine("PASS voice, bars, mute, text only idle/working/paused, back to voice, voice over a task, shortcut, stop. Samples="+samples);
             Combo("CmbRepeat").Text="many";entry.Text="Test";Click("Run");if(active)throw new Exception("bad repeat started");
@@ -153,7 +155,10 @@ internal sealed partial class Program {
             Draw();Shot(pill,"pill-teach");opened=null;Click("TeachDone");if(teach!=TeachState.Writing||!Seen("TeachCancel")||Seen("TeachDone"))throw new Exception("teach writing "+teach);break;
         case 48:if(teach==TeachState.Writing)return;
             if(opened==null||draft==null||draft[0]!="Save report"||!draft[1].Contains("Pictures seen: 2. Tools: False"))throw new Exception("teach result "+output.Text);
-            opened.UpdateLayout();Shot(opened,"teach-check");Press(opened,"BtnSkillSave");if(draft!=null||saved.Skills.Count!=1||saved.Skills[0][0]!="Save report"||!saved.Skills[0][1].EndsWith("CHECK: why?"))throw new Exception("teach save");
+            opened.UpdateLayout();Shot(opened,"teach-check");
+            // Not saved yet: teaching something else must not throw it away.
+            opened.Close();opened=null;var kept=draft;Click("Teach");if(opened==null||teach!=TeachState.Off||draft!=kept)throw new Exception("unsaved lesson lost");
+            Press(opened,"BtnSkillSave");if(draft!=null||saved.Skills.Count!=1||saved.Skills[0][0]!="Save report"||!saved.Skills[0][1].EndsWith("CHECK: why?"))throw new Exception("teach save");
             saved.Skills.Clear();DrawSkills();if(!Seen("Teach")||Seen("TeachCancel"))throw new Exception("teach over");
             Console.WriteLine("PASS teach start, cancel, pause, write-up, check, save");
             timer.Stop();StageFive();main.Close();return;

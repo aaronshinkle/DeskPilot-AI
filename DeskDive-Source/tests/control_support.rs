@@ -80,6 +80,12 @@ pub struct Harness {
     pub captures: AtomicU64,
     /// Explicit samples run first. Subsequent captures use the live controls below.
     pub observations: Mutex<VecDeque<Observation>>,
+    /// What the screen shows from now on, instead of the small live picture below.
+    pub page: Mutex<Option<Observation>>,
+    /// What the screen shows as soon as the mouse has moved.
+    pub page_after_move: Mutex<Option<Observation>>,
+    /// What it shows as soon as something was clicked.
+    pub page_after_click: Mutex<Option<Observation>>,
     pub pixel: AtomicU8,
     pub window: AtomicU64,
     pub fail_capture: AtomicBool,
@@ -92,6 +98,13 @@ pub struct Harness {
     pub stall_canvas: AtomicBool,
     pub pointing_cue: Mutex<Option<NormPoint>>,
     pub applied: Mutex<Vec<(u64, Primitive)>>,
+    pub controls: Mutex<Vec<deskdive::desktop::aim::Control>>,
+    /// An open menu lies over the window in front.
+    pub menu_open: AtomicBool,
+    /// Actions change nothing on the screen.
+    pub no_effect: AtomicBool,
+    pub windows: Mutex<Option<Vec<deskdive::desktop::FocusCandidate>>>,
+    pub brought_forward: Mutex<Vec<String>>,
     pub scenes: Mutex<Vec<Scene>>,
     pub trace: Mutex<Vec<&'static str>>,
 }
@@ -187,12 +200,32 @@ pub fn envelope(status: &ControlStatus) -> Envelope {
 }
 
 impl DesktopBackend for Harness {
+    fn controls(&self) -> Vec<deskdive::desktop::aim::Control> {
+        self.controls.lock().unwrap().clone()
+    }
+    fn in_front_at(&self, _: (i32, i32)) -> bool {
+        !self.menu_open.load(Ordering::Relaxed)
+    }
+    fn list_windows(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<Vec<deskdive::desktop::FocusCandidate>>, DesktopError>> {
+        Box::pin(async { Ok(self.windows.lock().unwrap().clone()) })
+    }
+    fn focus_window_by_id(&self, id: &str) -> BoxFuture<'_, Result<bool, DesktopError>> {
+        self.brought_forward.lock().unwrap().push(id.into());
+        Box::pin(async { Ok(true) })
+    }
     fn observe(&self, request: CaptureRequest) -> BoxFuture<'_, Result<Observation, DesktopError>> {
         Box::pin(async move {
             self.log("observe");
             if let Some(mut observation) = self.observations.lock().unwrap().pop_front() {
                 observation.observation_id = self.captures.fetch_add(1, Ordering::Relaxed) + 1;
                 return Ok(observation);
+            }
+            if let Some(mut page) = self.page.lock().unwrap().clone() {
+                page.observation_id = self.captures.fetch_add(1, Ordering::Relaxed) + 1;
+                page.captured_at = Instant::now();
+                return Ok(page);
             }
             if self.fail_capture.load(Ordering::Relaxed)
                 || request.monitor_id.as_deref() == Some("missing")
@@ -248,6 +281,16 @@ impl DesktopBackend for Harness {
                 return Err(DesktopError::Cancelled);
             }
             self.log("apply");
+            if matches!(primitive, Primitive::Click { .. })
+                && let Some(page) = self.page_after_click.lock().unwrap().take()
+            {
+                *self.page.lock().unwrap() = Some(page);
+            }
+            if matches!(primitive, Primitive::Move { .. })
+                && let Some(page) = self.page_after_move.lock().unwrap().take()
+            {
+                *self.page.lock().unwrap() = Some(page);
+            }
             self.applied
                 .lock()
                 .unwrap()
@@ -528,7 +571,13 @@ impl Verify for Harness {
     fn assess(&self, _: Ctx, check: Check) -> BoxFuture<'static, Result<Verdict, ModelError>> {
         self.log("verify");
         self.checks.lock().unwrap().push(check);
-        Box::pin(async {
+        let no_effect = self.no_effect.load(Ordering::Relaxed);
+        Box::pin(async move {
+            if no_effect {
+                return Ok(Verdict::Uncertain {
+                    reason: "No visible change".into(),
+                });
+            }
             Ok(Verdict::Confirmed {
                 reason: "matched".into(),
             })

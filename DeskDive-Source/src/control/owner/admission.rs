@@ -134,10 +134,13 @@ impl SafetyAdmission {
                 Update::Ready(Action::Text(_)) if mode == ExecutionMode::Standard => {
                     // Focus evidence is optional: unavailable capture stays None (fail-closed)
                     // instead of aborting before execution or post-action verification.
-                    let editable = match risk_capture(work).await {
-                        Ok(obs) => Some(gate::editable(&obs)),
-                        Err(ControlError::Desktop(_)) => None,
-                        Err(error) => return Err(error),
+                    let editable = match work.desktop.typing_focus().await {
+                        Some(editable) => Some(editable),
+                        None => match risk_capture(work).await {
+                            Ok(obs) => Some(gate::editable(&obs)),
+                            Err(ControlError::Desktop(_)) => None,
+                            Err(error) => return Err(error),
+                        },
                     };
                     (editable, None)
                 }

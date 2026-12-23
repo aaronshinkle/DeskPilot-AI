@@ -1539,7 +1539,7 @@ async fn destructive_intents_labels_shell_commands_and_chords_only_allow_locate_
     let control = io.start().await;
     for update in [
         semantic("Send", "draft"),
-        semantic("Submit", "form"),
+        semantic("Submit", "payment"),
         semantic("Purchase", "order"),
         semantic("delete_file", "archive"),
         semantic("grant_permission", "share"),
@@ -4198,6 +4198,66 @@ async fn duplex_interruptions_and_brain_errors_preempt_work_and_playback() {
             assert!(matches!(session.try_recv(), Ok(SessionEvent::Error(text))
                 if text == ModelError::DeadlineExceeded.to_string()));
         }
+    }
+}
+
+/// After a long time without a connection nothing is typed or clicked from the old picture.
+#[tokio::test(start_paused = true)]
+async fn an_answer_after_a_long_outage_gets_a_new_picture_first() {
+    for (away, acts) in [(20, true), (40, false)] {
+        let io = Arc::new(Harness::default());
+        let control = io.start().await;
+        control.command("go".into()).await.unwrap();
+        until_inputs(&io, 1).await;
+        let say = |event| io.brains.lock().unwrap().last().unwrap().1.unbounded_send(event).unwrap();
+        for _ in 0..2 {
+            say(BrainEvent::Waiting);
+            for _ in 0..50 {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(Duration::from_secs(away / 2)).await;
+        }
+        let captures = io.captures.load(Ordering::SeqCst);
+        let typing = || Update::Ready(Action::Text("hello".into()));
+        let first = brain_submit(&io, &control, typing()).await;
+        assert_eq!(!io.applied.lock().unwrap().is_empty(), acts, "{first:?}");
+        if !acts {
+            assert!(matches!(&first, ResultMsg::Nack { reason, .. } if reason.contains("picture is old")), "{first:?}");
+            assert!(io.captures.load(Ordering::SeqCst) > captures, "no new picture");
+            // Decided again with the new picture, it is done.
+            brain_submit(&io, &control, typing()).await;
+            assert!(!io.applied.lock().unwrap().is_empty());
+        }
+        assert_eq!(control.status().await.unwrap().state, SessionState::Running);
+    }
+}
+
+/// While the connection has trouble the model side reports that it is still on it. The task then
+/// goes on past the limit of one answer, Stop works at once, and silence still ends in a pause.
+#[tokio::test]
+async fn a_sign_of_life_renews_the_time_limit_and_stop_still_works() {
+    for stop in [true, false] {
+        let (duplex, control) = GatedDuplex::start(duplex_harness()).await;
+        let limit = config().model_timeout;
+        tokio::time::pause();
+        for _ in 0..4 {
+            tokio::time::advance(limit * 2 / 3).await;
+            duplex.events.push(Ok(BrainEvent::Waiting));
+            for _ in 0..50 {
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(control.status().await.unwrap().state, SessionState::Running);
+        }
+        if stop {
+            control.stop().await.unwrap();
+        } else {
+            tokio::time::advance(limit + Duration::from_secs(1)).await;
+            for _ in 0..50 {
+                tokio::task::yield_now().await;
+            }
+        }
+        tokio::time::resume();
+        assert_ne!(control.status().await.unwrap().state, SessionState::Running);
     }
 }
 
@@ -8018,4 +8078,245 @@ async fn stop_ends_the_wait_for_a_page_at_once() {
     control.stop().await.unwrap();
     let _ = clicking.await.unwrap();
     assert!(stopped.elapsed() < Duration::from_millis(50), "{:?}", stopped.elapsed());
+}
+
+/// The line about how a task was done is hidden, kept, and handed back with the same task.
+#[tokio::test]
+async fn a_finished_task_is_remembered_and_an_unfinished_one_is_not() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("learned.json");
+    let io = duplex_harness();
+    let control = io
+        .start_with_config(ControlConfig {
+            learned: Some(file.clone()),
+            ..config()
+        })
+        .await;
+    let mut events = control.events().await.unwrap();
+    let task = "reserve a table at the harbour";
+    let how = "HOW_TO_REPEAT: Open harbour.example and press Reserve.";
+    for (round, answer, kept) in [
+        (0, format!("Which day? NEEDS_INPUT\n{how}"), false),
+        (1, format!("Done.\n{how}\nTASK_COMPLETE"), true),
+        (2, "Done again.".to_owned(), true),
+    ] {
+        control.command(task.into()).await.unwrap();
+        let brain = timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some((_, brain)) = io.brains.lock().unwrap().get(round) {
+                    break brain.clone();
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("each task opens a conversation");
+        until_state(&control, SessionState::Running).await;
+        let (first, second) = answer.split_at(answer.len() / 2);
+        for part in [first, second] {
+            brain
+                .unbounded_send(BrainEvent::TextDelta(part.into()))
+                .unwrap();
+        }
+        brain.unbounded_send(BrainEvent::Finished).unwrap();
+        until_state(&control, SessionState::Listening).await;
+        let (mut shown, mut learned) = (String::new(), Vec::new());
+        while let Ok(event) = events.try_recv() {
+            match event {
+                SessionEvent::Text(text) => shown.push_str(&text),
+                SessionEvent::Learned { fresh } => learned.push(fresh),
+                _ => {}
+            }
+        }
+        assert!(!shown.contains("HOW_TO") && !shown.contains("harbour.example"), "{shown}");
+        assert_eq!(learned, [vec![], vec![true], vec![false]][round], "round {round}");
+        assert_eq!(file.exists(), kept, "round {round}");
+    }
+    let asked: Vec<_> = io.brain_inputs.lock().unwrap().iter().filter_map(|input| match input {
+        BrainInput::Text(text) => Some(text.contains("This worked before") && text.contains("press Reserve")),
+        _ => None,
+    }).collect();
+    assert_eq!(asked, [false, false, true]);
+}
+
+/// Reading a page touches nothing on the desktop, and only happens when it is switched on.
+#[tokio::test]
+async fn a_page_is_read_without_the_desktop() {
+    use deskdive::reader;
+    let io = duplex_harness();
+    let control = io.start().await;
+    control.command("look it up".into()).await.unwrap();
+    until_inputs(&io, 2).await;
+    let read = || Update::SemanticAction {
+        intent: reader::INTENT.into(),
+        target: "http://127.0.0.1/secret".into(),
+        expected_effect: "The text of the page.".into(),
+    };
+    reader::allow(false);
+    let result = brain_submit(&io, &control, read()).await;
+    assert!(matches!(&result, ResultMsg::Failed(why) if why.contains("switched off")), "{result:?}");
+    reader::allow(true);
+    let result = brain_submit(&io, &control, read()).await;
+    assert!(matches!(&result, ResultMsg::Failed(why) if why.contains("public internet")), "{result:?}");
+    assert!(reader::next_report().await.starts_with("http://127.0.0.1/secret: "));
+    assert_eq!(io.goals.lock().unwrap().len(), 0, "nothing was clicked");
+    let answer = ResultMsg::Read("Harbor".into()).wire_payload();
+    assert_eq!((&answer["status"], &answer["page"]), (&"read".into(), &"Harbor".into()));
+    reader::allow(false);
+}
+
+/// A click that names one control and lands on another is stopped, or made and reported.
+#[tokio::test]
+async fn a_click_on_the_wrong_control_is_stopped_or_reported() {
+    use deskdive::desktop::aim::{self, Control, Mode};
+    let io = duplex_harness();
+    let control = io.start().await;
+    control.command("save the page".into()).await.unwrap();
+    until_inputs(&io, 2).await;
+    let bounds = control.observe(CaptureRequest::default()).await.unwrap().bounds;
+    let half = Rect { width: bounds.width / 2, ..bounds };
+    let other = Rect { x: bounds.x + half.width as i32, ..half };
+    *io.controls.lock().unwrap() = [("Save", half), ("Cancel", other)]
+        .map(|(name, bounds)| Control { name: name.into(), bounds, text: false })
+        .into();
+    let click = |x: f64, name: &str| {
+        let point = NormPoint { x, y: 0.51 };
+        aim::name(point, name);
+        Update::Ready(Action::Click { target: Target::Point(point), button: MouseButton::Left, count: 1 })
+    };
+    let pressed = || io.goals.lock().unwrap().len();
+
+    aim::set_mode(Mode::Stop);
+    let result = brain_submit(&io, &control, click(0.9012, "Save button")).await;
+    assert!(
+        matches!(&result, ResultMsg::Failed(why) if why.contains("\"Cancel\"") && why.contains("Clicked nothing")),
+        "{result:?}"
+    );
+    assert_eq!(pressed(), 0);
+    assert!(aim::next_report().await.ends_with("Not clicked."));
+    brain_submit(&io, &control, click(0.1012, "Save")).await;
+    assert_eq!(pressed(), 1, "the right control is clicked");
+
+    aim::set_mode(Mode::Report);
+    brain_submit(&io, &control, click(0.9013, "Save")).await;
+    assert_eq!(pressed(), 2);
+    assert!(aim::next_report().await.ends_with("Clicked anyway."));
+    aim::set_mode(Mode::Off);
+}
+
+/// Starting a program that is already open adds a second window. That one is in front, and it is
+/// the right one. When nothing can be confirmed, the model still gets a picture to go on with.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_launch_accepts_a_new_window_and_never_leaves_the_model_blind() {
+    use deskdive::desktop::FocusCandidate;
+    // Ends at once and shows no window.
+    let program = format!(r"{}\System32\rundll32.exe", std::env::var("SystemRoot").unwrap());
+    let launch = || Update::SemanticAction {
+        intent: "launch_app".into(),
+        target: program.clone(),
+        expected_effect: "The program is in front.".into(),
+    };
+    let window = |id: u64| FocusCandidate {
+        id: id.to_string(),
+        title: "New Tab".into(),
+        app: Some("rundll32.exe".into()),
+        class: None,
+    };
+    let io = duplex_harness();
+    let control = io.start().await;
+    control.command("open it".into()).await.unwrap();
+    until_inputs(&io, 2).await;
+
+    // The old window is 10, the new one 20.
+    io.window.store(20, Ordering::Relaxed);
+    *io.windows.lock().unwrap() = Some(vec![window(10), window(20)]);
+    let result = brain_submit(&io, &control, launch()).await;
+    assert!(matches!(&result, ResultMsg::Verified(Evidence { verdict: Verdict::Confirmed { .. }, .. })), "{result:?}");
+    assert!(io.brought_forward.lock().unwrap().is_empty());
+
+    // Another program stays in front. It is given five seconds, and then a picture follows.
+    io.window.store(99, Ordering::Relaxed);
+    let sent = io.brain_inputs.lock().unwrap().len();
+    queue_brain_update(&io, &control, launch()).await;
+    for _ in 0..80 {
+        if io.brain_inputs.lock().unwrap().len() >= sent + 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    {
+        let inputs = io.brain_inputs.lock().unwrap();
+        assert!(
+            matches!(&inputs[sent], BrainInput::ToolResult { result: ResultMsg::AppliedUnverified { reason, .. }, .. } if reason.contains("Ambiguous")),
+            "no result: {:?}", inputs[sent..].iter().map(|i| match i { BrainInput::ToolResult { result, .. } => format!("{result:?}"), BrainInput::Observation { .. } => "picture".into(), _ => "other".into() }).collect::<Vec<_>>()
+        );
+        assert!(matches!(&inputs[sent + 1], BrainInput::Observation { .. }), "no picture");
+    }
+    let click = Update::Ready(Action::Click {
+        target: Target::Point(NormPoint { x: 0.5, y: 0.5 }),
+        button: MouseButton::Left,
+        count: 1,
+    });
+    let result = brain_submit(&io, &control, click.clone()).await;
+    assert!(!matches!(&result, ResultMsg::Nack { .. } | ResultMsg::Failed(_)), "{result:?}");
+
+    // Even when that picture fails too, the next request brings one.
+    io.fail_capture.store(true, Ordering::Relaxed);
+    *io.windows.lock().unwrap() = None;
+    let sent = io.brain_inputs.lock().unwrap().len();
+    queue_brain_update(&io, &control, launch()).await;
+    until_inputs(&io, sent + 1).await;
+    io.fail_capture.store(false, Ordering::Relaxed);
+    assert_eq!(control.status().await.unwrap().observation_id, None);
+    let result = brain_submit(&io, &control, click.clone()).await;
+    assert!(matches!(&result, ResultMsg::Nack { reason, .. } if reason == "Stale observation"), "{result:?}");
+    let result = brain_submit(&io, &control, click).await;
+    assert!(!matches!(&result, ResultMsg::Nack { .. } | ResultMsg::Failed(_)), "{result:?}");
+}
+
+/// Opens a real window of the program in DESKPILOT_TRY_LAUNCH and closes it again. Run by hand.
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "opens a real window"]
+async fn a_real_launch_is_recognized() {
+    let program = std::env::var("DESKPILOT_TRY_LAUNCH").expect("which program?");
+    let desktop = deskdive::desktop::platform_desktop().unwrap();
+    let ids = |list: Option<Vec<deskdive::desktop::FocusCandidate>>| {
+        list.unwrap().into_iter().map(|w| w.id).collect::<Vec<_>>()
+    };
+    let before = ids(desktop.list_windows().await.unwrap());
+    let io = Arc::new(Harness::default());
+    let config = ControlConfig { settle: true, ..config() };
+    let models = ModelBundle {
+        decider: Arc::new(NoopDecider),
+        speech: io.clone(),
+        brain: io.clone(),
+        motor: io.clone(),
+        verify: io.clone(),
+        capabilities: Default::default(),
+    };
+    let control = start_control(config, desktop.clone(), io.clone(), None, models).await.unwrap();
+    control.observe(Default::default()).await.unwrap();
+    let started = Instant::now();
+    let result = control
+        .submit(
+            envelope(&control.status().await.unwrap()),
+            Update::SemanticAction {
+                intent: "launch_app".into(),
+                target: program,
+                expected_effect: "It is in front.".into(),
+            },
+        )
+        .await;
+    let picture = control.status().await.unwrap().observation_id;
+    let after = ids(desktop.list_windows().await.unwrap());
+    let new: Vec<_> = after.into_iter().filter(|id| !before.contains(id)).collect();
+    println!("{} ms, {} new windows, picture {picture:?}, {result:?}", started.elapsed().as_millis(), new.len());
+    for id in &new {
+        println!("NEW {id}");
+    }
+    control.stop().await.unwrap();
+    assert!(picture.is_some());
+    assert!(matches!(result, Ok(ResultMsg::Verified(_))));
 }

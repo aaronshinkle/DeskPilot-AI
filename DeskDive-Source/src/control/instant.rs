@@ -77,6 +77,33 @@ fn chord(keys: &str) -> Option<Vec<String>> {
         .then(|| keys.iter().map(|key| (*key).to_owned()).collect())
 }
 
+/// "click Next" and nothing more: the name of one control. Only for `models::motor::quick`.
+pub(super) fn named_click(text: &str) -> Option<String> {
+    let text = text.trim().trim_end_matches(['.', '!']);
+    let lower = text.to_ascii_lowercase();
+    let start = ["click on ", "click ", "tap on ", "tap ", "press "]
+        .iter()
+        .find(|start| lower.starts_with(**start))?;
+    // The same bytes: only ASCII letters were changed.
+    let name = text[start.len()..].trim();
+    let words: Vec<String> = name
+        .split_whitespace()
+        .map(|word| word.to_lowercase())
+        .collect();
+    // Words that make it more than one plain click, or point at something without naming it.
+    const MORE: [&str; 24] = [
+        "and", "then", "twice", "double", "right", "until", "every", "all", "each", "if", "when",
+        "after", "before", "times", "it", "that", "this", "here", "there", "or", "not", "unless",
+        "around", "through",
+    ];
+    let plain = (1..=6).contains(&words.len())
+        && name.chars().count() <= 60
+        && !name.contains([',', ';', ':', '?', '+', '\n'])
+        && name.chars().any(char::is_alphanumeric)
+        && !words.iter().any(|word| MORE.contains(&word.as_str()));
+    plain.then(|| name.to_owned())
+}
+
 /// A request that needs no model, given the right window.
 pub(super) fn known(text: &str) -> bool {
     parse(text).is_some() || browser_keys(text).is_some()
@@ -244,6 +271,24 @@ mod tests {
                 })),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn a_plain_click_names_one_control() {
+        for (text, name) in [
+            ("click Next", "Next"),
+            (" Click on the Sign in button. ", "the Sign in button"),
+            ("tap \u{dc}bernehmen", "\u{dc}bernehmen"),
+        ] {
+            assert_eq!(named_click(text).as_deref(), Some(name), "{text}");
+        }
+        for text in [
+            "click", "click ", "click it", "click Next twice", "click Next and Save", "right click Next",
+            "click next until the end", "click the first link, then stop", "clicks", "do not click Next",
+            "click ...", "click the answer that you think is best for me", "\u{dc}",
+        ] {
+            assert_eq!(named_click(text), None, "{text}");
         }
     }
 

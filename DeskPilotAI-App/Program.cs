@@ -31,7 +31,9 @@ internal sealed partial class Program {
  LogView output;
  static string config;
  string status="Ready",state="",prompt="";
- bool active,editing,paused,closing,continuing;
+ bool editing,paused,continuing;
+ // The key listener reads these from its own thread.
+ volatile bool active,closing;
  volatile bool cancel;
  volatile Engine engine;
  volatile Emergency guard;
@@ -85,7 +87,7 @@ internal sealed partial class Program {
  void Line(string tag,string s,string kind="SYS"){
     Flush();Write(tag,s,kind);
  }
- void Write(string tag,string s,string kind){output.Append(tag,s,kind,Check("ChkAutoScroll"));}
+ void Write(string tag,string s,string kind){Journal.Write(tag=="TASK"&&kind=="OUT"?"AI":tag,(kind=="DANGER"?"ERROR: ":kind=="WARN"?"WARNING: ":"")+s);ActivityLine(tag,s,kind);output.Append(tag,s,kind,Check("ChkAutoScroll"));}
  // The answer arrives in pieces; the console shows whole lines.
  void Answer(string s){
     pending.Append(s.Replace("\r",""));
@@ -110,7 +112,7 @@ internal sealed partial class Program {
     prompt=s.Trim();task.Text=prompt;entry.Clear();
     if(active){editing=false;Send(Engine.Op.Command,prompt);Line("TASK","New instruction: "+prompt,"CMD");Remember(prompt);Progress("New instruction: "+prompt);}
     else{
-        next=null;spoke=false;pillOpen=true;Quiet();voice=listen;muted=false;relay.Muted=false;speechNow=speech;relay.Large=speech=="large";hushed=false;Environment.SetEnvironmentVariable("DESKPILOT_SPEECH",speech);var effort=EffortNow();Environment.SetEnvironmentVariable("DESKPILOT_EFFORT",effort);Environment.SetEnvironmentVariable("DESKPILOT_ROUTE",pace=="turbo"?"throughput":"");Environment.SetEnvironmentVariable("DESKPILOT_STEPS",pace=="fastest"||pace=="turbo"?"1":"");front=listen||target==IntPtr.Zero?"":Lesson.Title(target);reply.Clear();active=true;cancel=false;continuing=false;state="";Line("TASK",listen?"Listening for a spoken task.":again?RoundName+": "+prompt:"Task: "+prompt,"CMD");between=again;if(!again){BeginRun(listen);if(effort.Length>0)Line("TASK","Thinking level: "+(effort=="none"?"off":effort)+" (Speed: "+Array.Find(PaceChoices,x=>x[0]==pace)[1]+").");}
+        next=null;spoke=false;pillOpen=true;Quiet();voice=listen;cardError="";HideCard();JournalRun(listen);rechecking=false;offline=0;if(toggle!=null)toggle.Renew();muted=false;relay.Muted=false;speechNow=speech;relay.Large=speech=="large";hushed=false;Environment.SetEnvironmentVariable("DESKPILOT_SPEECH",speech);Environment.SetEnvironmentVariable("DESKPILOT_LEARNED",LearnedFile);Environment.SetEnvironmentVariable("DESKPILOT_CLICKCHECK",aim);Environment.SetEnvironmentVariable("DESKPILOT_READER",Check("ChkReadPages")?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_RING",saved.Get("clickRing",true)?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_LIST",saved.Get("clickList",true)?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_QUICK",Check("ChkQuick")?"1":"0");var effort=EffortNow();Environment.SetEnvironmentVariable("DESKPILOT_EFFORT",effort);Environment.SetEnvironmentVariable("DESKPILOT_ROUTE",pace=="turbo"?"throughput":"");Environment.SetEnvironmentVariable("DESKPILOT_STEPS",pace=="fastest"||pace=="turbo"?"1":"");front=listen||target==IntPtr.Zero?"":Lesson.Title(target);reply.Clear();active=true;cancel=false;continuing=false;state="";Line("TASK",listen?"Listening for a spoken task.":again?RoundName+": "+prompt:"Task: "+prompt,"CMD");between=again;if(!again){BeginRun(listen);if(effort.Length>0)Line("TASK","Thinking level: "+(effort=="none"?"off":effort)+" (Speed: "+Array.Find(PaceChoices,x=>x[0]==pace)[1]+").");}
         ThreadPool.QueueUserWorkItem(delegate{Worker();});
     }
     status=listen?"Starting voice...":"Starting...";Draw();if(again)return;
@@ -167,7 +169,7 @@ internal sealed partial class Program {
 #if FIXTURE
         var sinceStop=g.SinceStop;if(sinceStop>=0)Console.WriteLine("stopped in "+sinceStop+" ms");
 #endif
-        if((int)g.Trigger!=0){final="stopped";source=g.Trigger==Emergency.Source.Button?"Stop button":g.Trigger==Emergency.Source.Escape?"Escape key":"emergency hotkey";}
+        if((int)g.Trigger!=0){final="stopped";source=Emergency.Name(g.Trigger);}
     }catch(Exception ex){
         if(g!=null)g.Stop();else if(e!=null)e.Stop();
         var reason=ex.Message;Post(delegate{Line("TASK","Could not start or monitor the engine: "+reason,"DANGER");if(run!=null&&run.Error.Length==0)run.Error="The engine could not be started.";});
@@ -179,12 +181,18 @@ internal sealed partial class Program {
         if(g!=null)g.Dispose();
         StayAwake(false);
         Post(delegate{
-            bool speak=speakNext&&!closing;speakNext=false;if(speak&&final=="stopped")source="switched to Voice Mode";
+            // Escape or the hotkey, pressed while switching to Voice Mode, means stop: do not start listening.
+            bool speak=speakNext&&!closing&&source=="Stop button";speakNext=false;if(speak&&final=="stopped")source="switched to Voice Mode";
+            // Stopped after the answer, while only our check was left: the task was done.
+            if(final=="stopped"&&rechecking)final="completed";
             bool more=!speak&&Another(final,hit);
+            Journal.Write("RUN","---- run ends: "+final+(final=="stopped"?" ("+source+")":"")+" ----");
+            if(final=="stopped"||final=="ended")HideCard();else if(final=="failed"||!spoke)ReplyCard(final,reply.ToString());
             Quiet();Flush();if(more)reply.Clear();else if(!spoke||final=="stopped")SpeakReply(final);if(next.HasValue)voice=next.Value;next=null;muted=false;SyncRelay();entry.Clear();engine=null;guard=bridge;active=paused=editing=continuing=false;
             status=final=="completed"?"Done":final=="needs_input"?"Needs you":final=="stopped"?"Stopped":final=="ended"?"Ready":"Failed";
             Line("TASK",final=="ended"?"Voice session closed.":"Run ended: "+status+".");EndRun(final,source,more);
             if(more){round++;Run(prompt,false,true);return;}
+            ThreadPool.QueueUserWorkItem(delegate{Thread.Sleep(600);if(!active)Saber.Rest();});
             guard=null;SeriesDone();RestoreMain();Draw();
             if(closing)main.Close();else if(speak)Run("",true);
         });
@@ -193,17 +201,29 @@ internal sealed partial class Program {
  void Event(Dictionary<string,object> item){
     switch((string)item["event"]){
       case "answer": reply.Append((string)item["text"]);Answer((string)item["text"]);return;
-      case "turn": Flush();if(rounds==0)SpeakReply((string)item["result"]);return;
+      case "turn": rechecking=false;Flush();ReplyCard((string)item["result"],reply.ToString());if(rounds==0)SpeakReply((string)item["result"]);return;
+      // The answer is there. Only the question whether everything is done is still open.
+      case "checking": Flush();rechecking=true;ReplyCard("completed",reply.ToString());Line("TASK","The answer is ready. Checking once that nothing was missed; you can stop now if it is.");return;
+      case "step": rechecking=false;Flush();StepRow((Dictionary<string,object>)item["step"]);return;
+      case "log": Journal.Write("ENGINE",(string)item["text"]);return;
+      case "network": Line("NETWORK",Hide((string)item["text"]),(bool)item["waiting"]?"WARN":"SYS");Offline((bool)item["waiting"]);return;
       case "heard": Hear((string)item["text"]);return;
+      case "click": Tick();return;
+      case "swing": Swoosh();return;
+      case "aim": Line("CLICK",Hide((string)item["text"]),"WARN");return;
+      case "quick": Line("QUICK",Hide((string)item["text"]),"SYS");return;
+      case "read": Line("READ",Hide((string)item["text"]),"SYS");return;
+      case "learned": Line("MEMORY",(bool)item["fresh"]?"Remembered how this was done, for the next time.":"Done before. Using what worked then.");return;
       case "level": Level(Convert.ToInt32(item["value"]));return;
       case "mute": muted=(bool)item["muted"];if(next!=false)Line("VOICE",muted?"Microphone muted: DeskPilot ignores what it hears until you unmute on the pill.":"Microphone unmuted: DeskPilot is listening again.");SyncRelay();Draw();return;
-      case "error": if((""+item["reason"])=="Model deadline exceeded")item["reason"]="The AI did not answer within the time limit.";Line("TASK",""+item["reason"],"DANGER");if(run!=null)run.Error=""+item["reason"];return;
-      case "rejected": continuing=false;Line("TASK","That is not available right now.","WARN");return;
+      case "error": rechecking=false;if((""+item["reason"])=="Model deadline exceeded")item["reason"]="The AI did not answer within the time limit.";item["reason"]=Hide(""+item["reason"]);Line("TASK",""+item["reason"],"DANGER");cardError=""+item["reason"];if(run!=null)run.Error=cardError;return;
+      case "rejected": continuing=false;Journal.Write("REJECTED","command "+item["op"]+" in state "+state);Line("TASK","That is not available right now.","WARN");return;
       case "state":break;
       default:return;
     }
-    bool asked=state=="reviewing";state=(string)item["state"];if(state=="running")spoke=false;paused=state=="paused";if(run!=null){run.Worked|=state=="running";run.WasPaused=paused;}editing=state=="editing";
-    status=char.ToUpperInvariant(state[0])+state.Substring(1);
+    Journal.Write("PHASE",(state.Length>0?state:"start")+" -> "+item["state"]+(item.ContainsKey("pause")&&item["pause"]!=null?", cause "+item["pause"]:""));
+    bool asked=state=="reviewing";state=(string)item["state"];if(state=="running")spoke=false;paused=state=="paused";offline=0;if(state!="running")rechecking=false;if(run!=null){run.Worked|=state=="running";run.WasPaused=paused;}editing=state=="editing";
+    status=rechecking&&state=="running"?"Double-checking":char.ToUpperInvariant(state[0])+state.Substring(1);
     if(paused && item.ContainsKey("pause")){
         // Only a click on Confirm leads to this pause: the screen moved on before the step could run. Nothing was
         // done, so let the AI look again. A new step that needs confirming gets its own card.
@@ -211,7 +231,11 @@ internal sealed partial class Program {
         else if((""+item["pause"])=="Review(Expired)")Line("CONFIRM","Nobody confirmed in time, so that step was not done. Press Resume to let the AI try it again.","WARN");
         else if(asked&&(""+item["pause"])=="Operator")Line("CONFIRM","That step was cancelled and was not done: Cancel or Pause was used, or Confirm was clicked just after the card's time ran out. Press Resume to let the AI try it again.","WARN");
         else Line("TASK",(item["pause"]==null?"Paused.":"Paused ("+item["pause"]+").")+" Press Resume to go on.","WARN");
+        var cause=""+item["pause"];
+        // The person's own Pause needs no explanation.
+        if(!continuing&&cause!="Operator")ShowCard("PAUSED",cause=="Review(Expired)"?"Nobody confirmed in time, so that step was not done.":cardError.Length>0?Friendly(cardError):"The task is waiting."+(cause.Length>0?" Reason: "+cause+".":""),"#FBBF24",true,0);
     }
+    if(state=="running"&&!rechecking||state=="editing"){cardError="";HideCard();}
     if(state=="reviewing"&&(DateTime.Now-confirmAt).TotalSeconds>3){confirmAt=DateTime.Now;Line("CONFIRM","The engine is asking you to confirm an action.","WARN");Alert();}
     if(continuing && (state=="ready"||state=="listening")){
         continuing=false;Send(Engine.Op.Command,"Continue the same task from where you paused. Stop if complete or blocked.");
@@ -232,13 +256,15 @@ internal sealed partial class Program {
     main.ShowActivated=false;
 #endif
     voice=saved.Get("runMode","text")=="voice";
-    SetupShell();SetupSettings();SetupHistory();SetupVoice();
+    SetupShell();SetupSettings();SetupHistory();SetupVoice();SetupCard();SetupTabs();SetupToggle();SetupSaber();StartJournal();
     if(recovered)Line("STOP",Emergency.RecoveryMessage,"WARN");
     main.Closing+=(s,e)=>{
         if(!MayClose()){e.Cancel=true;return;}
         SaveState();closing=true;TeachCancel(false);
         if(active){e.Cancel=true;Stop();}else{second.Stop();recorder.Dispose();pill.Close();}
     };
+    // Until the last task has really stopped, Shift+Space can still stop it.
+    main.Closed+=(s,e)=>{if(toggle!=null)toggle.Dispose();};
     pill.Closing+=(s,e)=>{if(main.IsVisible && (!closing || active)){e.Cancel=true;main.Dispatcher.BeginInvoke(new Action(()=>{main.Close();}));}};
 
     pill.Left=SystemParameters.WorkArea.Left+(SystemParameters.WorkArea.Width-pill.Width)/2;
@@ -298,7 +324,7 @@ internal sealed partial class Program {
         try{
             
 #if FIXTURE
-            config=Smoke.Fixture();Smoke.Instant(config);State.Own=Path.Combine(Path.GetDirectoryName(config),"gui-state.json");
+            config=Smoke.Fixture();Smoke.Instant(config);Smoke.Learn(config);State.Own=Path.Combine(Path.GetDirectoryName(config),"gui-state.json");
 #else
             config=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),@".config\deskdive\deskdive.toml");
 #endif
@@ -309,10 +335,11 @@ internal sealed partial class Program {
             var state=State.Load();Theme.Light=state.Get("theme","dark")=="light";
             var p=new Program{saved=state};app.MainWindow=p.main;
             #if !FIXTURE
-            app.DispatcherUnhandledException+=(s,e)=>{e.Handled=true;p.Line("ERROR","Unexpected problem: "+e.Exception.Message,"DANGER");};
+            AppDomain.CurrentDomain.UnhandledException+=(s,e)=>Journal.Write("CRASH",""+e.ExceptionObject);
+            app.DispatcherUnhandledException+=(s,e)=>{e.Handled=true;p.Line("ERROR","Unexpected problem: "+e.Exception.Message,"DANGER");Journal.Write("ERROR",e.Exception.ToString());};
 #endif
             ThreadPool.RegisterWaitForSingleObject(show,(s,late)=>p.Post(p.ComeForward),null,-1,false);
-            p.Start(recovered,again);return app.Run();
+            p.Start(recovered,again);var code=app.Run();Journal.Write("PROGRAM","==== DeskPilot closed normally ====");return code;
         }catch(Exception ex){
 #if FIXTURE
             Console.WriteLine(ex.GetType().Name+": "+ex.Message+"\n"+string.Join("\n",(ex.StackTrace??"").Split('\n'),0,Math.Min(4,(ex.StackTrace??"").Split('\n').Length)));

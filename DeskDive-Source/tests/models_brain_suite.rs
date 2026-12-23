@@ -178,7 +178,9 @@ async fn run(brain: &dyn Brain, inputs: Vec<BrainInput>) -> Vec<BrainEvent> {
         .try_filter(|event| {
             futures::future::ready(!matches!(
                 event,
-                BrainEvent::EpochStarted { .. } | BrainEvent::FrameDelivery { .. }
+                BrainEvent::EpochStarted { .. }
+                    | BrainEvent::FrameDelivery { .. }
+                    | BrainEvent::Waiting
             ))
         })
         .try_collect()
@@ -2811,7 +2813,8 @@ async fn chat_finishes_one_executed_action_and_replays_the_real_result() {
                 assert_eq!(blocks[1]["text"], "discard");
                 assert_eq!(blocks[2]["type"], "image");
                 failed
-                    .respond_with_status("500 Error", "application/json", "{}")
+                    // Not an outage: those are asked again.
+                    .respond_with_status("400 Error", "application/json", "{}")
                     .await;
             }
             let next = Request::read(&listener).await;
@@ -4355,6 +4358,98 @@ async fn a_refused_thinking_level_is_lowered_once_and_remembered() {
     // With nothing left to lower, the refusal is reported.
     let mut events = model.open(context(), stream::iter([BrainInput::Text("go".into())]).boxed());
     assert!(matches!(events.next().await, Some(Err(ModelError::Transport(s))) if s.starts_with("HTTP 400")));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_dropped_connection_or_short_outage_does_not_end_the_task() {
+    let listener = bind().await;
+    let model = brain::build(&profile(&listener, "openai-compat"), None).unwrap();
+    let server = tokio::spawn(async move {
+        // The connection ends without an answer, then in the middle of one, then the service is down.
+        drop(Request::read(&listener).await);
+        let cut = Request::read(&listener).await;
+        let body = cut.json();
+        let mut stream = cut.stream;
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 900\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":null}]}\n\n")
+            .await
+            .unwrap();
+        drop(stream);
+        Request::read(&listener)
+            .await
+            .respond_with_status("502 Bad Gateway", "text/html", "")
+            .await;
+        let last = Request::read(&listener).await;
+        assert_eq!(last.json(), body, "the same request again");
+        last.chat(&[json!({"content":"ok"})], "stop").await;
+    });
+    assert_eq!(
+        run(&*model, vec![BrainInput::Text("start the quiz".into())]).await,
+        [BrainEvent::TextDelta("ok".into()), BrainEvent::Finished]
+    );
+    server.await.unwrap();
+    assert_eq!(model.usage().retries, 3);
+}
+
+#[tokio::test]
+async fn a_connection_that_hangs_is_tried_again_and_the_task_goes_on() {
+    let listener = bind().await;
+    let mut p = profile(&listener, "openai-compat");
+    p.timeout_secs = Some(1);
+    let model = brain::build(&p, None).unwrap();
+    let server = tokio::spawn(async move {
+        // The request arrives, but no answer ever begins.
+        let hung = Request::read(&listener).await;
+        let body = hung.json();
+        let next = Request::read(&listener).await;
+        assert_eq!(next.json(), body, "the same request again");
+        next.chat(&[json!({"content":"ok"})], "stop").await;
+        drop(hung);
+    });
+    let ctx = Ctx {
+        deadline: Instant::now() + Duration::from_secs(30),
+        ..context()
+    };
+    let input = stream::iter([BrainInput::Text("start the quiz".into())]).boxed();
+    let mut events: Vec<_> = model.open(ctx, input).try_collect().await.unwrap();
+    assert!(events.contains(&BrainEvent::Waiting), "no sign of life while it hung");
+    events.retain(|event| matches!(event, BrainEvent::TextDelta(_) | BrainEvent::Finished));
+    assert_eq!(events, [BrainEvent::TextDelta("ok".into()), BrainEvent::Finished]);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_service_that_stays_away_is_reported_after_five_times_the_limit_of_one_answer() {
+    let listener = bind().await;
+    let mut p = profile(&listener, "openai-compat");
+    p.timeout_secs = Some(1);
+    let model = brain::build(&p, None).unwrap();
+    let server = tokio::spawn(async move {
+        // 0, 250, 1000, 2500 and 5000 ms: the last wait would end after the five seconds.
+        for _ in 0..4 {
+            drop(Request::read(&listener).await);
+        }
+        listener
+    });
+    let input = stream::iter([BrainInput::Text("hello".into())]).boxed();
+    let ctx = Ctx {
+        deadline: Instant::now() + Duration::from_secs(30),
+        ..context()
+    };
+    let started = Instant::now();
+    let mut events = model.open(ctx, input);
+    let result = loop {
+        match events.next().await.unwrap() {
+            Ok(event) => assert_eq!(event, BrainEvent::Waiting),
+            Err(error) => break Err::<(), _>(error),
+        }
+    };
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(
+        matches!(&result, Err(ModelError::Transport(message)) if message == "HTTP request failed"),
+        "{result:?}"
+    );
     server.await.unwrap();
 }
 
@@ -6183,7 +6278,14 @@ async fn each_http_codec_honors_the_profile_edge_and_its_own_response_deadline()
         tokio::time::advance(Duration::from_secs(2)).await;
         assert!(
             matches!(
-                tokio::time::timeout(Duration::from_millis(10), events.next()).await,
+                tokio::time::timeout(
+                    Duration::from_millis(10),
+                    events
+                        .by_ref()
+                        .filter(|event| futures::future::ready(!matches!(event, Ok(BrainEvent::Waiting))))
+                        .next()
+                )
+                .await,
                 Ok(Some(Err(ModelError::DeadlineExceeded)))
             ),
             "{adapter}"

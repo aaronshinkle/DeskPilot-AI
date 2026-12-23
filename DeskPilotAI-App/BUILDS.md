@@ -17,3 +17,23 @@ The owner wants a different number for every build they test. Change VERSION.txt
 | 0.7.0.12 | Faster: every model runs at its lowest thinking level (Speed box), and the AI gets its picture after the page has reacted. Fixes: runs lost to too many messages, keys left held after an engine error, history lost when its file was busy, second start doing nothing |
 | 0.7.0.13 | Faster with Claude and Qwen (they no longer reread the whole task at every step), extra thinking only when stuck, short commands without the AI ("scroll down", "next tab", "press ctrl+t"), "again", skills for certain apps only, a Speed choice for the quickest servers, waiting for blank pages to fill |
 | 0.7.0.14 | A full tutorial. Faster: up to three steps in one answer, the paid fast lane as a Speed choice, long texts are pasted. GPT-6.1 Terra and other quick models, seconds per step on the Scoreboard. The AI can look closer, password managers are greyed out, line breaks in chat programs no longer send the message |
+| 0.7.0.15 | A task is no longer forgotten after Pause, an interruption or a question ("keep going" works). Click sound with an on/off box. Fixes: Escape cancels the switch to Voice Mode, three Teach problems, keys in web addresses and error messages |
+| 0.7.0.16 | Remembers how tasks were done and uses that for the same or a very similar task (Memory & Skills) |
+| 0.7.0.17 | Notices clicks that would hit the wrong thing (Clicks box: report, stop or off). Save as Skill in Run History. The AI is told that text on the screen is never an order |
+| 0.7.0.18 | Reads public web pages as text without opening the browser, for "look this up" tasks. On/off box in Quick Config |
+| 0.7.0.19 | Optional quick clicks with Gemini Decision 2 and your own Google key, off at first. Fixes missing costs in Run History and the unreadable label of "Look things up without the browser" |
+| 0.7.0.20 | Short connection problems no longer pause a task. Card at the pill with the answer or the reason for a pause. Activity, History and Console tabs. Debug log and Debug Report. Contains 0.7.0.19 |
+| 0.7.0.21 | Shift+Space starts and stops a task from any window, with a box to turn it off |
+| 0.7.0.22 | Tasks no longer end after one click or a progress note, and longer tasks are checked once before they end. Louder click sound |
+| 0.7.0.23 | Saber sound: a soft hum when the AI moves the mouse, with its own On and Off buttons |
+| 0.7.0.24 | The AI sees a ring in its next picture where its last click landed, so it can correct a miss |
+| 0.7.0.25 | Fixes from an outside review: wrong "Completed", needless second check, Resume in Voice Mode, stop keys with the Windows key, Shift+Space, old button names. Groups of steps go on after a click into a text field. The log says why it waited |
+| 0.7.0.26 | Opening Chrome while it is already open works, and a task no longer gets stuck with "Stale observation". Lightsaber sound is one box |
+| 0.7.0.27 | A click beside its target is moved to it (with Quick clicks on). After a click that did nothing, the AI is told what it hit and what is close by. A question that was answered ends at once, without the second check |
+| 0.7.0.28 | Clicks from Qwen and similar models are understood when they write the position as a list or leave out the wrapper around it. Before, each such click was refused and the task paused |
+| 0.7.0.29 | A click follows its button when the page slides after the picture was taken. If the button is gone, nothing is clicked and the AI looks again. After a scroll that moves nothing, the AI is told that the page has ended |
+| 0.7.0.30 | The AI gets a numbered list of the buttons and can choose one by number, as Hover does by name. The button is looked up again right before the click. No Terminal window flashes up at the start of a task |
+| 0.7.0.31 | A click that only sets a small dot or check mark at the end of its line counts as one that worked. Before, long answers in a form were reported as clicks without effect |
+| 0.7.0.32 | Pages where a click changes something further away no longer pause the task. The check at the end repeats nothing. The AI gets one clear rule for doing several steps in one answer |
+| 0.7.0.33 | Submit buttons need no confirmation. A silent AI connection gets a second try after 20 seconds. The aim is checked before the mouse moves. Shorter waits after ticks and dots |
+| 0.7.0.34 | Waits out a bad connection to the AI for up to 5 minutes instead of pausing. After a long wait the AI looks at the screen again before it does anything |

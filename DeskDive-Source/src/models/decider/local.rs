@@ -344,9 +344,21 @@ fn sensitive(text: &str) -> bool {
         .any(|word| text.contains(word))
 }
 
+/// What a click is meant to press. A plain Submit is free, as in `needs_card`; the words around it
+/// are judged by both lists.
+fn risky_label(label: &str) -> bool {
+    let label = normalized(label);
+    let words: Vec<&str> = label.split_whitespace().collect();
+    if !words.contains(&"submit") {
+        return sensitive(&label);
+    }
+    let rest: Vec<&str> = words.into_iter().filter(|word| *word != "submit").collect();
+    sensitive(&rest.join(" ")) || crate::control::needs_card(&label)
+}
+
 fn risky(input: &RiskInput) -> bool {
     let target_risk = |target: &Target| match target {
-        Target::Query(q) => q.trim().is_empty() || sensitive(q),
+        Target::Query(q) => q.trim().is_empty() || risky_label(q),
         Target::Point(p) => !(0.0..=1.0).contains(&p.x) || !(0.0..=1.0).contains(&p.y),
     };
     let blank = || {
@@ -362,9 +374,7 @@ fn risky(input: &RiskInput) -> bool {
             expected_effect,
         } => {
             target.trim().is_empty()
-                || [intent, target, expected_effect]
-                    .iter()
-                    .any(|s| sensitive(s))
+                || risky_label(&format!("{intent} {target} {expected_effect}"))
                 || blank()
         }
         Update::Ready(action @ (Action::Move { target } | Action::Scroll { target, .. })) => {
@@ -382,5 +392,42 @@ fn risky(input: &RiskInput) -> bool {
             _ => true,
         },
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The engine asks here after `gate::requires_review`, so both have to agree about Submit.
+    #[test]
+    fn plain_submit_passes_the_second_check_too() {
+        let click = |label: &str| {
+            risky(&RiskInput {
+                update: Update::Ready(Action::Click {
+                    target: Target::Query(label.into()),
+                    button: crate::desktop::MouseButton::Left,
+                    count: 1,
+                }),
+                frame: None,
+            })
+        };
+        for free in ["SUBMIT", "Submit answer", "Next"] {
+            assert!(!click(free), "{free}");
+        }
+        for asks in ["Submit payment", "Submit order", "Submit and confirm", "Send", "Buy", "Delete", " "] {
+            assert!(click(asks), "{asks}");
+        }
+        let action = |target: &str| {
+            risky(&RiskInput {
+                update: Update::SemanticAction {
+                    intent: "click".into(),
+                    target: target.into(),
+                    expected_effect: "The next question appears".into(),
+                },
+                frame: None,
+            })
+        };
+        assert!(!action("Submit") && action("Submit payment") && action(""));
     }
 }

@@ -36,6 +36,11 @@ fn private(program: &str) -> bool {
     PRIVATE.iter().any(|part| name.contains(part))
 }
 
+/// The window belongs to a password manager.
+pub(super) fn hides(hwnd: HWND) -> bool {
+    focus::window_process_name(hwnd).is_some_and(|name| private(&name))
+}
+
 /// The visible parts of all password manager windows, in screen pixels.
 pub(super) fn areas() -> Vec<Rect> {
     unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> i32 {
@@ -56,7 +61,7 @@ pub(super) fn areas() -> Vec<Rect> {
     let mut areas = Vec::new();
     for (index, &hwnd) in windows.iter().enumerate() {
         let mut bounds = RECT::default();
-        if !focus::window_process_name(hwnd).is_some_and(|name| private(&name))
+        if !hides(hwnd)
             || unsafe { GetWindowRect(hwnd, &mut bounds) } == 0
         {
             continue;

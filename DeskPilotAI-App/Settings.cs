@@ -111,6 +111,36 @@ internal sealed partial class Program {
     return i<0||slug.Substring(0,i).Equals(s.Vendor,StringComparison.OrdinalIgnoreCase);
  }
  // How long the model may think before each step. The two fastest also let it send up to three steps at once.
+ internal string aim="report";
+ static readonly string[][] AimChoices={
+    new[]{"report","Report wrong clicks","A click that lands on something else is made and noted in the console."},
+    new[]{"stop","Stop wrong clicks","A click that would land on something else is not made. The AI hears what is there and aims again."},
+    new[]{"off","Don't check clicks","Control names on the screen are not read. Try this if a web browser feels slower."}};
+ void SetupAim(){
+    var c=Combo("CmbAim");aim=saved.Get("clickCheck","report");if(!AimChoices.Any(x=>x[0]==aim))aim="report";
+    foreach(var x in AimChoices)c.Items.Add(new ComboBoxItem{Content=x[1],Tag=x[0],ToolTip=x[2]});
+    c.SelectedIndex=Array.FindIndex(AimChoices,x=>x[0]==aim);
+    c.SelectionChanged+=(s,e)=>{
+        if(c.SelectedIndex<0)return;var x=AimChoices[c.SelectedIndex];aim=x[0];saved.Data["clickCheck"]=aim;SaveState();
+        Line("CONFIG","Clicks: "+x[1]+". "+x[2]+(active?" Takes effect at the next task.":""));
+    };
+ }
+ // Off at first: it needs a key of the person's own and tells Google the names on the screen.
+ void SetupQuick(){
+    var box=(CheckBox)main.FindName("ChkQuick");box.IsChecked=saved.Get("quickClicks",false);
+    box.Click+=(s,e)=>{
+        if(box.IsChecked==true&&!Ask("Quick clicks use Gemini Decision 2 from Google, with your own Google Gemini key. It costs roughly 15 to 45 cents per 1,000 clicks.\n\nFor a click by name, DeskPilot sends Google the names and places of the buttons, links and fields in the front window. No picture is sent. Mail addresses and long numbers are taken out, but a name can still be private.\n\nWith a key without billing, Google may use what is sent, and people may read it.\n\nTurn on quick clicks?"))box.IsChecked=false;
+        SaveState();
+        if(box.IsChecked==true)WithKeys(QuickKey);
+        else Line("CONFIG","Quick clicks are off."+(active?" Takes effect at the next task.":""));
+    };
+ }
+ void QuickKey(string[] names){
+    var box=(CheckBox)main.FindName("ChkQuick");var google=Catalog.Find("gemini");if(box.IsChecked!=true)return;
+    if(names==null)Line("KEYS","The saved key list could not be read. Quick clicks only work with a Google Gemini key.","WARN");
+    else if(HasKey(google,names))Line("CONFIG","Quick clicks are on."+(active?" Takes effect at the next task.":""),"OK");
+    else{Line("KEYS","Quick clicks need a Google Gemini key. Until one is saved, clicks work as before.","WARN");ShowKey(google,false);}
+ }
  static readonly string[][] PaceChoices={
     new[]{"fastest","Fastest (least thinking)","Uses the lowest thinking level the chosen model accepts."},
     new[]{"turbo","Fastest + fast lane (can cost double)","Also asks for the quickest server and, where the service sells one, its paid fast lane. GPT-6.1 Terra then costs about $2/$10 instead of $1/$5. The cost shown after a run can be too low."},
@@ -118,7 +148,7 @@ internal sealed partial class Program {
     new[]{"careful","Careful (model decides)","Slowest. Some models then use their highest level."}};
  string pace="fastest";
  void SetupPace(){
-    var c=Combo("CmbPace");pace=saved.Get("pace","fastest");if(!PaceChoices.Any(x=>x[0]==pace))pace="fastest";
+    SetupAim();var c=Combo("CmbPace");pace=saved.Get("pace","fastest");if(!PaceChoices.Any(x=>x[0]==pace))pace="fastest";
     foreach(var x in PaceChoices)c.Items.Add(new ComboBoxItem{Content=x[1],Tag=x[0],ToolTip=x[2]});
     c.SelectedIndex=Array.FindIndex(PaceChoices,x=>x[0]==pace);
     c.SelectionChanged+=(s,e)=>{
@@ -296,13 +326,15 @@ internal sealed partial class Program {
     LoadConfig(true,true);Health("settings change");
  }
  // API keys. Only names are ever read back; the key itself goes straight to the engine's private store.
+ static string keyTrouble="";
  static string[] KeyNames(){
 #if FIXTURE
     // Tests never touch a key store.
     return new[]{"openrouter"};
 #else
     var r=Tool.Run(10000,null,"credential","list","--json");
-    if(!r.Ok)return null;
+    keyTrouble="";
+    if(!r.Ok){keyTrouble=Hide(Preview(r.Error+" "+r.All,200));return null;}
     try{
         var d=new JavaScriptSerializer().DeserializeObject(r.Out) as Dictionary<string,object>;object v;
         if(d==null||!d.TryGetValue("credentials",out v))return null;
@@ -357,7 +389,7 @@ internal sealed partial class Program {
     Action fill=null;
     fill=()=>{
         rows.Children.Clear();var names=KeyNames();
-        if(names==null)rows.Children.Add(Words("The saved key list could not be read.","#FBBF24",12,null,"0,0,0,8"));
+        if(names==null)rows.Children.Add(Words(("The saved key list could not be read, so every service shows \"No key\". "+keyTrouble).Trim(),"#FBBF24",12,null,"0,0,0,8"));
         foreach(var service in Catalog.Services){
             var x=service;bool has=HasKey(x,names);var g=new Grid{Margin=new Thickness(0,0,0,8)};
             for(int i=0;i<4;i++)g.ColumnDefinitions.Add(new ColumnDefinition{Width=i==0?new GridLength(1,GridUnitType.Star):GridLength.Auto});

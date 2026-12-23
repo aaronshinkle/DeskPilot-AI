@@ -498,6 +498,8 @@ pub struct Records {
 pub(in crate::models) struct AttemptError {
     pub error: ModelError,
     pub limited: bool,
+    /// The connection dropped or the service had a short outage. Nothing of the answer was used.
+    pub dropped: bool,
 }
 
 impl From<ModelError> for AttemptError {
@@ -505,6 +507,7 @@ impl From<ModelError> for AttemptError {
         Self {
             error,
             limited: false,
+            dropped: false,
         }
     }
 }
@@ -512,7 +515,25 @@ impl From<ModelError> for AttemptError {
 impl AttemptError {
     pub(in crate::models) fn non_retryable(mut self) -> Self {
         self.limited = false;
+        self.dropped = false;
         self
+    }
+
+    /// No answer began in time, so the connection or the service is to blame, not a slow model.
+    pub(in crate::models) fn silent() -> Self {
+        Self {
+            error: ModelError::DeadlineExceeded,
+            limited: false,
+            dropped: true,
+        }
+    }
+
+    fn dropped(message: &str) -> Self {
+        Self {
+            error: ModelError::Transport(message.into()),
+            limited: false,
+            dropped: true,
+        }
     }
 
     pub(in crate::models) fn provider(error: ModelError, value: &Value) -> Self {
@@ -523,8 +544,32 @@ impl AttemptError {
                     Some("429" | "rate_limit_exceeded" | "rate_limit_error" | "rate_limit")
                 )
         });
-        Self { error, limited }
+        let dropped = [&value["code"], &value["type"]].iter().any(|v| {
+            v.as_u64().is_some_and(outage) || matches!(v.as_str(), Some("overloaded_error"))
+        });
+        Self {
+            error,
+            limited,
+            dropped,
+        }
     }
+}
+
+/// The service or something on the way to it, not the request, is the problem.
+fn outage(status: u64) -> bool {
+    matches!(status, 408 | 500 | 502..=504 | 520..=529)
+}
+
+/// How often in a row a lost request is worth sending again: for as long as this many answers may
+/// take, but at most five minutes. A bad connection often comes back after a minute or two.
+pub(in crate::models) fn patience(answer: Duration) -> Duration {
+    (answer * 5).min(Duration::from_secs(300))
+}
+
+/// The wait before the lost request number `lost` is sent again.
+pub(in crate::models) fn again_after(lost: usize) -> Duration {
+    const FIRST: [u64; 5] = [250, 750, 1500, 2500, 5000];
+    Duration::from_millis(FIRST.get(lost).copied().unwrap_or(10_000))
 }
 
 #[derive(Default)]
@@ -554,23 +599,67 @@ fn is_single_json_content_type(header: &HeaderValue) -> bool {
         .eq_ignore_ascii_case(b"application/json")
 }
 
+/// Half of all answers begin within 2 seconds and 99 of 100 within 15. A connection that hangs
+/// breaks only after 20 to 54 seconds, and then little is left of the minute for a second try.
+const SILENT: Duration = Duration::from_secs(20);
+
+/// Asks once more on another connection when nothing came back for `silent`. The first answer to
+/// begin counts and the other request is dropped, so a slow model still has all its time.
+async fn send_twice_if_silent(request: RequestBuilder, silent: Duration) -> reqwest::Result<reqwest::Response> {
+    let again = request.try_clone();
+    let first = request.send();
+    tokio::pin!(first);
+    let Some(again) = again else {
+        return first.await;
+    };
+    tokio::select! {
+        answer = &mut first => return answer,
+        () = tokio::time::sleep(silent) => {}
+    }
+    crate::diary::network(format!(
+        "The AI service was silent for {} s. Asking once more on a new connection.",
+        silent.as_secs()
+    ));
+    let second = again.send();
+    tokio::pin!(second);
+    tokio::select! {
+        answer = &mut first => if answer.is_ok() { answer } else { second.await },
+        answer = &mut second => if answer.is_ok() { answer } else { first.await },
+    }
+}
+
 impl Records {
     pub(in crate::models) async fn attempt(request: RequestBuilder) -> Result<Self, AttemptError> {
         let started = tokio::time::Instant::now();
-        let response = request.send().await;
+        let response = send_twice_if_silent(request, SILENT).await;
         tracing::debug!(
             request_ms = started.elapsed().as_millis(),
             "HTTP request to headers"
         );
-        let response = response.map_err(|_| ModelError::Transport("HTTP request failed".into()))?;
+        let response = response.map_err(|error| {
+            let why = crate::diary::failure(error);
+            crate::diary::note(format!(
+                "AI request failed after {} ms, {why}",
+                started.elapsed().as_millis()
+            ));
+            AttemptError::dropped("HTTP request failed")
+        })?;
+        crate::diary::note(format!(
+            "AI request: HTTP {} after {} ms",
+            response.status().as_u16(),
+            started.elapsed().as_millis()
+        ));
         trace::http_status(response.status().as_u16());
         if !response.status().is_success() {
             let limited = response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS;
+            let dropped = outage(response.status().as_u16().into());
             return Err(AttemptError {
                 error: http_error(response).await,
                 limited,
+                dropped,
             });
         }
+        crate::diary::answered();
         let single = response
             .headers()
             .get(CONTENT_TYPE)
@@ -593,7 +682,10 @@ impl Records {
         }
         let mut data = String::new();
         while let Some(line) = self.lines.next().await {
-            let line = line.map_err(|_| ModelError::Transport("HTTP stream interrupted".into()))?;
+            let line = line.map_err(|error| {
+                crate::diary::note(format!("AI answer cut off: {error}"));
+                AttemptError::dropped("HTTP stream interrupted")
+            })?;
             if self.single {
                 data.push_str(&line);
                 data.push('\n');
@@ -789,5 +881,60 @@ mod tests {
                 None
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod silence {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Answers each connection after its own delay. None never answers, and breaks off at once with 0.
+    async fn ask(delays: &'static [Option<u64>]) -> (Option<String>, usize, Duration) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let server = tokio::spawn({
+            let count = count.clone();
+            async move {
+                loop {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let number = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let delay = delays.get(number).copied().flatten();
+                    tokio::spawn(async move {
+                        let _ = stream.read(&mut [0u8; 1024]).await;
+                        match delay {
+                            Some(0) => return,
+                            Some(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
+                            None => std::future::pending().await,
+                        }
+                        let answer = format!("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n{number}");
+                        let _ = stream.write_all(answer.as_bytes()).await;
+                    });
+                }
+            }
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let started = tokio::time::Instant::now();
+        let request = client.post(format!("http://{addr}/")).body("question");
+        let answer = match send_twice_if_silent(request, Duration::from_millis(200)).await {
+            Ok(response) => Some(response.text().await.unwrap()),
+            Err(_) => None,
+        };
+        server.abort();
+        (answer, count.load(std::sync::atomic::Ordering::SeqCst), started.elapsed())
+    }
+
+    #[tokio::test]
+    async fn a_silent_connection_is_not_waited_for() {
+        let (answer, asked, took) = ask(&[None, Some(20)]).await;
+        assert_eq!((answer.as_deref(), asked), (Some("1"), 2));
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        // An ordinary answer is asked for once.
+        assert_eq!(ask(&[Some(20)]).await.1, 1);
+        // A slow model is not cut off by the second question.
+        assert_eq!(ask(&[Some(700), None]).await.0.as_deref(), Some("0"));
+        // One of the two breaks: the other one counts.
+        assert_eq!(ask(&[Some(700), Some(0)]).await.0.as_deref(), Some("0"));
     }
 }

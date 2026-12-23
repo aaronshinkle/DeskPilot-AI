@@ -360,14 +360,22 @@ pub fn pick_launch_window<'a>(
     windows: &'a [FocusCandidate],
     target: &str,
 ) -> Result<FocusMatch<'a>, DesktopError> {
+    launch_windows(windows, target).map(FocusMatch::from_candidates)
+}
+
+/// Every window of the program that `target` starts.
+pub fn launch_windows<'a>(
+    windows: &'a [FocusCandidate],
+    target: &str,
+) -> Result<Vec<&'a FocusCandidate>, DesktopError> {
     let exe = match app_target(target)? {
         AppTarget::Executable(path) => executable_basename(path),
         AppTarget::Name(name) => executable_name(name),
     };
     let Some(exe) = exe else {
-        return Ok(FocusMatch::None);
+        return Ok(vec![]);
     };
-    let matches = windows
+    Ok(windows
         .iter()
         .filter(|window| {
             window
@@ -375,8 +383,7 @@ pub fn pick_launch_window<'a>(
                 .as_deref()
                 .is_some_and(|app| app.eq_ignore_ascii_case(&exe))
         })
-        .collect();
-    Ok(FocusMatch::from_candidates(matches))
+        .collect())
 }
 
 #[derive(Debug, serde::Deserialize)]

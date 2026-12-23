@@ -5,14 +5,28 @@ use std::{ops::ControlFlow, time::Duration};
 use serde::{Deserialize, Serialize};
 
 use super::{Action, ControlError, ControlValidation, Reason, ResultMsg, SessionState};
-use crate::{desktop::MouseButton, models::Target, overlay::PreviewGeometry};
+use crate::{
+    desktop::{MouseButton, Rect},
+    models::Target,
+    overlay::PreviewGeometry,
+};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<ActionBlockStep>")]
 pub struct ActionBlock(Vec<ActionBlockStep>);
 
 impl ActionBlock {
-    pub const MAX_STEPS: usize = 3;
+    const FEW: usize = 3;
+    const MANY: usize = 6;
+
+    /// Longer groups only make sense while later clicks can be found by name.
+    pub fn most() -> usize {
+        if crate::models::motor::quick::on() {
+            Self::MANY
+        } else {
+            Self::FEW
+        }
+    }
 
     pub fn new(steps: Vec<ActionBlockStep>) -> Result<Self, ControlError> {
         let block = Self(steps);
@@ -116,9 +130,18 @@ pub enum BlockOutcome {
 pub(super) struct BlockRun {
     remaining: std::vec::IntoIter<ActionBlockStep>,
     observation_id: Option<u64>,
+    /// The picture that all steps were planned from.
+    pub planned_on: Option<crate::desktop::Observation>,
     total: usize,
     completed: usize,
     previews: Vec<super::ConfirmPreview>,
+    /// The step that is being done.
+    now: ActionBlockStep,
+    /// The text field that the last click went into.
+    field: Option<Rect>,
+    /// That click showed no effect, so the text has to show in here before anything follows it.
+    unproven: Option<Rect>,
+    shown: Option<bool>,
 }
 
 impl BlockRun {
@@ -126,13 +149,19 @@ impl BlockRun {
         let mut remaining = block.into_steps().into_iter();
         let total = remaining.len();
         let first = remaining.next().expect("validated nonempty block");
+        let now = first.clone();
         (
             Self {
                 remaining,
                 observation_id,
+                planned_on: None,
                 total,
                 completed: 0,
                 previews: Vec::new(),
+                now,
+                field: None,
+                unproven: None,
+                shown: None,
             },
             super::Update::Ready(first.into()),
         )
@@ -143,9 +172,30 @@ impl BlockRun {
     }
 
     pub fn next(&mut self) -> Option<super::Update> {
-        self.remaining
-            .next()
-            .map(|step| super::Update::Ready(step.into()))
+        let step = self.remaining.next()?;
+        self.now = step.clone();
+        Some(super::Update::Ready(step.into()))
+    }
+
+    /// Where the text of this step has to show.
+    pub fn unproven(&self) -> Option<Rect> {
+        self.unproven
+    }
+
+    /// What the step that was just done has to say besides its result.
+    pub fn learn(&mut self, field: Option<Rect>, shown: Option<bool>) {
+        (self.field, self.shown) = (field, shown);
+    }
+
+    /// A click into a field may leave no trace but the caret. Typing is then the way to find out,
+    /// as long as it is only typing: an Enter could send something from the wrong place.
+    fn may_type(&mut self) -> bool {
+        let next = self.remaining.as_slice().first();
+        let types = matches!(next, Some(ActionBlockStep::TypeText { text }) if !text.contains(['\r', '\n', '\t']));
+        if types && matches!(self.now, ActionBlockStep::Click { count: 1, button: MouseButton::Left, .. }) {
+            self.unproven = self.field.take();
+        }
+        self.unproven.is_some()
     }
 
     pub fn preview(
@@ -206,11 +256,23 @@ impl BlockRun {
                     planned_steps: self.total,
                 }));
             }
-            Ok(ResultMsg::Executed { .. }) => self.completed += 1,
+            Ok(ResultMsg::Executed { .. }) => {
+                self.completed += 1;
+                if self.unproven.take().is_some()
+                    && self.shown != Some(true)
+                    && self.completed < self.total
+                {
+                    return ControlFlow::Break(self.abort(
+                        state,
+                        "The text does not show in the field that was clicked".into(),
+                    ));
+                }
+            }
             Ok(ResultMsg::Verified(evidence)) => {
                 self.completed += 1;
                 match evidence.verdict {
                     crate::models::Verdict::Confirmed { .. } => {}
+                    crate::models::Verdict::Uncertain { .. } if self.may_type() => {}
                     crate::models::Verdict::Contradicted { reason }
                     | crate::models::Verdict::Uncertain { reason } => {
                         return ControlFlow::Break(self.abort(state, reason));
@@ -225,7 +287,7 @@ impl BlockRun {
                 return ControlFlow::Break(self.abort(state, reason));
             }
             Err(error) => return ControlFlow::Break(self.abort(state, error.to_string())),
-            Ok(ResultMsg::Block(_) | ResultMsg::StillExported { .. }) => {
+            Ok(ResultMsg::Block(_) | ResultMsg::StillExported { .. } | ResultMsg::Read(_)) => {
                 unreachable!("invalid elementary result")
             }
         }
@@ -243,5 +305,82 @@ impl BlockRun {
                 ControlFlow::Break(self.abort(state, "Remaining steps cancelled for review".into()))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{control::Evidence, desktop::Receipt, models::Verdict};
+    use tokio::time::Instant;
+
+    const FIELD: Rect = Rect { x: 0, y: 0, width: 200, height: 30 };
+
+    fn uncertain() -> Result<ResultMsg, ControlError> {
+        Ok(ResultMsg::Verified(Evidence {
+            observation_id: 1,
+            verdict: Verdict::Uncertain { reason: "No visible change".into() },
+            elapsed: Duration::ZERO,
+        }))
+    }
+
+    fn executed() -> Result<ResultMsg, ControlError> {
+        let now = Instant::now();
+        let receipt = Receipt { observation_id: 1, started_at: now, completed_at: now };
+        Ok(super::super::work::executed(receipt, None))
+    }
+
+    fn click() -> ActionBlockStep {
+        serde_json::from_value(serde_json::json!({"click":{"target":{"query":"Search"}}})).unwrap()
+    }
+
+    fn text(text: &str) -> ActionBlockStep {
+        ActionBlockStep::TypeText { text: text.into() }
+    }
+
+    fn enter() -> ActionBlockStep {
+        ActionBlockStep::PressKey { chord: vec!["Enter".into()] }
+    }
+
+    /// How many steps were done before it stopped or was through.
+    fn done(steps: Vec<ActionBlockStep>, results: Vec<(Option<Rect>, Option<bool>, Result<ResultMsg, ControlError>)>) -> (usize, bool) {
+        let (mut run, _) = BlockRun::start(ActionBlock::new(steps).unwrap(), None);
+        for (field, shown, result) in results {
+            run.learn(field, shown);
+            match run.advance(result, SessionState::Running) {
+                ControlFlow::Continue(_) => {}
+                ControlFlow::Break(ResultMsg::Block(BlockOutcome::Completed { completed_steps })) => return (completed_steps, true),
+                ControlFlow::Break(ResultMsg::Block(BlockOutcome::Aborted { completed_steps, .. })) => return (completed_steps, false),
+                ControlFlow::Break(other) => panic!("{other:?}"),
+            }
+        }
+        panic!("too few results")
+    }
+
+    #[test]
+    fn typing_goes_on_after_a_silent_click_only_where_it_is_safe() {
+        let group = || vec![click(), text("lighthouse"), enter()];
+        // Into a known text field, and the text shows there.
+        let good = vec![(Some(FIELD), None, uncertain()), (None, Some(true), executed()), (None, None, executed())];
+        assert_eq!(done(group(), good), (3, true));
+        // The text does not show, or nobody can tell: no Enter.
+        for shown in [Some(false), None] {
+            let results = vec![(Some(FIELD), None, uncertain()), (None, shown, executed())];
+            assert_eq!(done(group(), results), (2, false), "{shown:?}");
+        }
+        // Not known to be a text field.
+        assert_eq!(done(group(), vec![(None, None, uncertain())]), (1, false));
+        // Something else follows than plain typing.
+        for steps in [vec![click(), enter()], vec![click(), text("send\n"), enter()], vec![click(), click(), text("a")]] {
+            assert_eq!(done(steps, vec![(Some(FIELD), None, uncertain())]), (1, false));
+        }
+        // A click that did show an effect needs no proof afterwards.
+        let clear = Ok(ResultMsg::Verified(Evidence {
+            observation_id: 1,
+            verdict: Verdict::Confirmed { reason: "Region changed".into() },
+            elapsed: Duration::ZERO,
+        }));
+        let results = vec![(Some(FIELD), None, clear), (None, None, executed()), (None, None, executed())];
+        assert_eq!(done(group(), results), (3, true));
     }
 }

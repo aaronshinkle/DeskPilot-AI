@@ -1,9 +1,11 @@
 // Standing instructions and named skills. Kept in gui-state.json on this PC and sent to the chosen AI with every task.
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Controls;
 namespace DeskPilot {
@@ -34,10 +36,20 @@ internal sealed partial class Program {
     return b.Length==0?"":"("+b.ToString().TrimEnd()+"\nThese notes never replace a confirmation or a safety rule.)";
  }
  // Notes go to an AI company with every task, so nothing that looks like a password or key may be saved in them.
+ const string KeyLook=@"\b(sk|pk|rk|gsk|xai|ghp|gho|hf)[-_][A-Za-z0-9_-]{12,}|\bAIza[A-Za-z0-9_-]{20,}|\b[A-Z]{2}\.[A-Za-z0-9_-]{30,}";
+ static bool Named(string s){return Regex.IsMatch(s,@"\b(password|passcode|passwd|passphrase|secret|api[ _-]?key|access[ _-]?token|token|pin)\b\s*(is\b|=|:)\s*\S",RegexOptions.IgnoreCase);}
+ // A key after "?" or "#", or a name and password before the "@". The path is never judged: ordinary addresses are full of long codes.
+ static bool AddressHides(string url){
+    if(Regex.IsMatch(url,@"^https?://[^/?#@:]*:[^/?#@]+@",RegexOptions.IgnoreCase))return true;
+    int at=url.IndexOfAny(new[]{'?','#'});return at>=0&&(Named(url.Substring(at))||Regex.IsMatch(url.Substring(at),KeyLook));
+ }
+ // Services sometimes repeat the key in their error message.
+ internal static string Hide(string s){return Regex.Replace(s??"",KeyLook,"[hidden key]");}
  internal static bool Secretive(string s){
-    s=Regex.Replace(s??"",@"https?://\S+"," ");
-    return Regex.IsMatch(s,@"\b(password|passcode|passwd|passphrase|secret|api[ _-]?key|access[ _-]?token|token|pin)\b\s*(is\b|=|:)\s*\S",RegexOptions.IgnoreCase)
-        ||Regex.IsMatch(s,@"\b(sk|pk|rk|gsk|xai|ghp|gho|hf)[-_][A-Za-z0-9_-]{12,}|\bAIza[A-Za-z0-9_-]{20,}|-----BEGIN ")
+    s=s??"";const string address=@"https?://\S+";
+    if(Regex.Matches(s,address,RegexOptions.IgnoreCase).Cast<Match>().Any(m=>AddressHides(m.Value)))return true;
+    s=Regex.Replace(s,address," ",RegexOptions.IgnoreCase);
+    return Named(s)||Regex.IsMatch(s,KeyLook+"|-----BEGIN ")
         ||Regex.Matches(s,@"[A-Za-z0-9+_=-]{32,}").Cast<Match>().Any(m=>m.Value.Any(char.IsDigit)&&m.Value.Any(char.IsLetter));
  }
  // Null when everything can be saved. Empty cards are dropped.
@@ -64,6 +76,41 @@ internal sealed partial class Program {
  Border Boxed(UIElement child,string margin){
     return new Border{Background=Paint("#0C0C0F"),BorderBrush=Paint("#2C2C34"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(8),Child=child,Margin=(Thickness)new ThicknessConverter().ConvertFromInvariantString(margin)};
  }
+ // ---- how tasks were done. The engine writes this list; the window shows it and can delete from it.
+ string LearnedPath {get{return Path.Combine(Path.GetDirectoryName(State.Own),"learned.json");}}
+ bool Learning {get{return saved.Get("learn",true);}}
+ string LearnedFile {get{return Learning?LearnedPath:"";}}
+ // Newest first. Fails when the file is there but cannot be read, so that it is not taken for empty.
+ List<Dictionary<string,object>> Ways(){
+    if(!File.Exists(LearnedPath))return new List<Dictionary<string,object>>();
+    var all=(object[])new JavaScriptSerializer{MaxJsonLength=16<<20}.DeserializeObject(File.ReadAllText(LearnedPath,Encoding.UTF8));
+    return all.OfType<Dictionary<string,object>>().Where(w=>RunStats.Str(w,"task").Length>0).Reverse().ToList();
+ }
+ // Reads the list again first: a task that ended while the window was open may have added to it.
+ void Forget(HashSet<string> gone){
+    if(gone.Count==0)return;
+    var left=Ways().Where(w=>!gone.Contains(RunStats.Str(w,"task"))).Reverse().ToArray();var fresh=LearnedPath+".new";
+    File.WriteAllText(fresh,new JavaScriptSerializer{MaxJsonLength=16<<20}.Serialize(left),new UTF8Encoding(false));
+    File.Replace(fresh,LearnedPath,null);
+ }
+ HashSet<string> ShowWays(Window d,TextBlock note){
+    var gone=new HashSet<string>();var list=(Panel)d.FindName("PnlWays");Action empty=()=>{Show(d,"LblNoWays",list.Children.Count==0);Btn(d,"BtnForgetAll").IsEnabled=list.Children.Count>0;};
+    ((CheckBox)d.FindName("ChkLearn")).IsChecked=Learning;
+    try{
+        foreach(var w in Ways()){
+            var name=RunStats.Str(w,"task");int used=(int)RunStats.Num(w,"used");var head=new DockPanel();var drop=new Button{Content="Forget",Style=(Style)d.FindResource("GhostButtonStyle"),Margin=new Thickness(8,0,0,0),VerticalAlignment=VerticalAlignment.Top};
+            System.Windows.Automation.AutomationProperties.SetName(drop,"Forget "+Preview(name,60));DockPanel.SetDock(drop,Dock.Right);head.Children.Add(drop);
+            var title=Words(Preview(name,160),"#F4F4F5",13,"SemiBold");title.TextWrapping=TextWrapping.Wrap;head.Children.Add(title);
+            var how=Words(RunStats.Str(w,"how"),"#A1A1AA",12.5,null,"0,4,0,0");how.TextWrapping=TextWrapping.Wrap;
+            var body=new StackPanel();body.Children.Add(head);body.Children.Add(how);if(used>0)body.Children.Add(Words("Used "+used+(used==1?" time":" times"),"#71717A",11,null,"0,4,0,0"));
+            var card=new Border{Background=Paint("#1A1A1F"),BorderBrush=Paint("#2C2C34"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(10),Padding=new Thickness(12,8,12,10),Margin=new Thickness(0,0,6,8),Child=body};
+            drop.Click+=(x,y)=>{gone.Add(name);list.Children.Remove(card);empty();note.Text="Forgotten here. Click Save to keep that change.";};
+            list.Children.Add(card);
+        }
+    }catch(Exception ex){note.Text="The remembered tasks could not be read: "+Preview(ex.Message,120);}
+    Btn(d,"BtnForgetAll").Click+=(x,y)=>{foreach(var w in Ways())gone.Add(RunStats.Str(w,"task"));list.Children.Clear();empty();note.Text="All forgotten here. Click Save to keep that change.";};
+    empty();return gone;
+ }
  void EditSkills(){
     var d=Dialog("Skills");var list=(Panel)d.FindName("PnlSkills");var note=(TextBlock)d.FindName("LblSkillStatus");var rules=(TextBox)d.FindName("TxtRules");rules.Text=saved.Rules;
     var cards=new List<TextBox[]>();
@@ -80,9 +127,10 @@ internal sealed partial class Program {
         cards.Add(pair);list.Children.Add(card);empty();return pair;
     };
     foreach(var s in saved.Skills)add(s[0],s[1],Apps(s));empty();
+    var forgotten=ShowWays(d,note);
     // Fresh from Teach. Stays available until it is saved or deleted.
     if(draft!=null){
-        var c=add(draft[0],draft[1],"");note.Text="Written from what you did. Check the steps, fix anything wrong, then click Save."+(draft[1].Contains("CHECK:")?" Lines with CHECK: are questions for you.":"");
+        var c=add(draft[0],draft[1],"");note.Text="Written from what was done. Check the steps, fix anything wrong, then click Save."+(draft[1].Contains("CHECK:")?" Lines with CHECK: are questions for you.":"");
         d.ContentRendered+=(x,y)=>{c[0].BringIntoView();c[1].BringIntoView();};
     }
     Btn(d,"BtnSkillAdd").Click+=(x,y)=>{
@@ -92,6 +140,8 @@ internal sealed partial class Program {
     Btn(d,"BtnSkillSave").Click+=(x,y)=>{
         var all=cards.ConvertAll(c=>new[]{c[0].Text,c[1].Text,c[2].Text.Trim()});var bad=CheckSkills(rules.Text.Trim(),all);
         if(bad!=null){note.Text=bad;return;}
+        try{Forget(forgotten);}catch(Exception ex){note.Text="The remembered tasks could not be changed: "+Preview(ex.Message,120);return;}
+        saved.Data["learn"]=((CheckBox)d.FindName("ChkLearn")).IsChecked==true;
         saved.Rules=rules.Text.Trim();saved.Skills.Clear();saved.Skills.AddRange(all);if(!SaveState()){note.Text="Could not save. Nothing was lost; try again.";return;}
         draft=null;DrawSkills();Line("MEMORY","Saved "+(saved.Rules.Length>0?"standing instructions and ":"")+all.Count+" skill"+(all.Count==1?"":"s")+". They go to the AI with every new task.","OK");d.Close();
     };

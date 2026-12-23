@@ -1,25 +1,38 @@
 //! In-process Rust engine bridge: config, credentials, async health check, and task runs.
-use crate::{model::{HealthLevel, HealthStatus}, watchdog::StopTrigger};
+use crate::{
+    front,
+    model::{HealthLevel, HealthStatus},
+    voice::{LiveVoiceOp, ONLINE_SPEECH_NAME, ONLINE_SPEECH_TOML, SpeechChoice, whisper_url},
+    watchdog::StopTrigger,
+};
+use base64::Engine as _;
 use deskdive::{
+    audio::{self, AudioBackend},
     config::{
         AppConfig, CredentialsStore, EnvFileStore, ModelEdit, ProviderConfig, RoleRoute,
         SecretValue, default_config_dir, persist::save_model_edit,
     },
     control::{ControlConfig, ControlHandle, DesktopClaim, SessionEvent, SessionState},
     desktop::{self, DesktopBackend},
-    embedded::bind_runtime,
-    overlay::{self, Overlay},
+    embedded::{bind_runtime, describe as embedded_describe},
+    models::DescribePart,
+    overlay::{self, Overlay, meter},
+    pace,
     telemetry::JsonlLedger,
 };
-use deskpilot_app_core::catalog;
+use deskpilot_app_core::{
+    catalog,
+    speed::{self, ModelList},
+    teach::{AskPart, LessonStep, ask_parts, picture_budget, read_draft},
+};
 use std::{
     collections::HashMap,
     fs,
-    path::PathBuf,
-    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc},
-    time::Duration,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering}, mpsc},
+    time::{Duration, Instant},
 };
-use tokio::sync::watch;
+use tokio::sync::{broadcast::error::RecvError, watch};
 
 pub const DEFAULT_CONFIG_TOML: &str = include_str!("../../linux/default-config.toml");
 
@@ -33,16 +46,35 @@ pub enum EngineEvent {
     Finished { result: String, summary: String },
     WatchdogStop(StopTrigger),
     ForceStopped(String),
+    MicLevel(f32),
+    TeachDraft { name: String, steps: String },
+    TeachError(String),
+}
+
+/// Held by tests that write the settings file, so they do not disturb each other.
+#[cfg(test)]
+pub static CONFIG: Mutex<()> = Mutex::new(());
+
+/// Tests never see the real settings or keys of the person running them.
+#[cfg(test)]
+fn config_dir() -> Option<PathBuf> {
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let _ = default_config_dir;
+    Some(DIR.get_or_init(|| tempfile::tempdir().unwrap()).path().join("deskdive"))
+}
+#[cfg(not(test))]
+fn config_dir() -> Option<PathBuf> {
+    default_config_dir()
 }
 
 pub fn config_path() -> Result<PathBuf, String> {
-    Ok(default_config_dir()
+    Ok(config_dir()
         .ok_or_else(|| "Home directory unavailable".to_owned())?
         .join("deskdive.toml"))
 }
 
 pub fn env_store_path() -> Result<PathBuf, String> {
-    Ok(default_config_dir()
+    Ok(config_dir()
         .ok_or_else(|| "Home directory unavailable".to_owned())?
         .join("env"))
 }
@@ -69,13 +101,14 @@ pub fn apply_provider_model(service_id: &str, model_slug: &str) -> Result<String
     if model.is_empty() {
         return Err("Model name cannot be empty".into());
     }
+    // Everything else a person wrote for this service, such as reasoning_effort, stays.
     let provider = ProviderConfig {
         kind: svc.kind.to_owned(),
         endpoint: Some(svc.endpoint.to_owned()),
         model: Some(model.to_owned()),
         api_key_env: Some(svc.key_env.to_owned()),
         credential_name: Some(svc.id.to_owned()),
-        ..Default::default()
+        ..current.providers.get(svc.id).cloned().unwrap_or_default()
     };
     let edit = if current.providers.contains_key(svc.id) {
         ModelEdit::Edit {
@@ -106,17 +139,30 @@ pub fn apply_provider_model(service_id: &str, model_slug: &str) -> Result<String
 }
 
 /// Returns which services currently have a saved credential or env var (NEVER returns any secret).
+/// Why saved keys cannot be used, if that is so. A key file copied from another computer usually
+/// has the wrong permissions, and then every key would just look "Not set".
+pub fn key_file_problem() -> Option<String> {
+    let path = env_store_path().ok()?;
+    EnvFileStore::new(&path).names().err().map(|_| {
+        format!(
+            "Your saved keys cannot be read. The file must belong to you and be private. In a terminal, run: chmod 600 {}",
+            path.display()
+        )
+    })
+}
+
 pub fn refresh_key_status() -> HashMap<String, bool> {
     let mut map = HashMap::new();
-    let store = env_store_path().ok().map(EnvFileStore::new);
+    // One look at the file for all services.
+    let names = env_store_path()
+        .ok()
+        .and_then(|path| EnvFileStore::new(path).names().ok())
+        .unwrap_or_default();
     for svc in catalog::SERVICES {
         let env_present = std::env::var(svc.key_env)
             .ok()
             .is_some_and(|v| !v.trim().is_empty());
-        let file_present = store.as_ref().is_some_and(|s| {
-            s.lookup(svc.id).ok().flatten().is_some()
-                || s.lookup(svc.key_env).ok().flatten().is_some()
-        });
+        let file_present = names.iter().any(|n| n == svc.id || n == svc.key_env);
         map.insert(svc.id.to_owned(), env_present || file_present);
     }
     map
@@ -178,6 +224,12 @@ pub fn spawn_health_check(
                     problems.push("DISPLAY not set".into());
                 } else {
                     notes.push(format!("X11 {disp}"));
+                }
+                if std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t.eq_ignore_ascii_case("wayland")) {
+                    problems.push(
+                        "Wayland login: clicking and the Escape stop key do not work reliably. Log out and choose an X11 (Xorg) session"
+                            .into(),
+                    );
                 }
             }
 
@@ -249,33 +301,208 @@ pub fn spawn_health_check(
     });
 }
 
-/// Handle to a live in-process engine run.
+/// The Speed setting worked out for the chosen model.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunPace {
+    /// The thinking level to ask for. Empty leaves the model's own.
+    pub effort: String,
+    pub route: &'static str,
+    pub step_groups: bool,
+    /// Where to remember how tasks were done. None while that is off.
+    pub learned: Option<PathBuf>,
+}
+
+impl RunPace {
+    /// `list` is the stored model list. It may be missing.
+    pub fn new(speed: &str, service: &str, model: &str, list: &Path) -> Self {
+        let list = ModelList::read(&fs::read(list).unwrap_or_default());
+        let levels = list.levels(&speed::list_name(service, model));
+        Self {
+            effort: speed::effort(speed, levels, service),
+            route: speed::route(speed),
+            step_groups: speed::step_groups(speed),
+            learned: None,
+        }
+    }
+
+    /// For this run only. The settings file stays as it is, and a thinking level in it wins.
+    fn apply(&self, app: &mut AppConfig) {
+        if self.step_groups {
+            app.control.action_block_enabled = true;
+        }
+        pace::choose(&self.effort, self.route);
+        pace::apply(app, &self.effort);
+    }
+}
+
+/// "next tab" and the like need no AI, but only in their exact words. While our own window is still
+/// in front it would get the keys, so then the AI finds the right one. Returns the text to send and
+/// whether the engine carries it out by itself.
+fn short_command(prompt: String, other_in_front: bool) -> (String, bool) {
+    if !deskdive::control::instant_command(&prompt) {
+        return (prompt, false);
+    }
+    let opens = prompt.trim_start().to_ascii_lowercase().starts_with("open ");
+    if other_in_front || opens {
+        return (prompt, true);
+    }
+    let text = format!("Do this in the program I was using, not in DeskPilot: {}", prompt.trim());
+    (text, false)
+}
+
+/// True when the stored model list is missing, damaged or more than a week old.
+fn list_is_old(list: &Path) -> bool {
+    const WEEK: Duration = Duration::from_secs(7 * 24 * 3600);
+    let changed = fs::metadata(list).and_then(|m| m.modified()).ok();
+    changed.is_none_or(|at| at.elapsed().is_ok_and(|age| age > WEEK))
+        || ModelList::read(&fs::read(list).unwrap_or_default()).is_empty()
+}
+
+/// Fetches OpenRouter's public model list now and then. It tells which thinking levels each model
+/// accepts. No key is sent. Without the list a safe level is used, so a failure is not reported.
+pub fn spawn_model_list(list: PathBuf) {
+    if cfg!(test) {
+        return;
+    }
+    std::thread::spawn(move || {
+        if !list_is_old(&list) {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+        let answer = rt.block_on(async {
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(30))
+                .build()
+                .ok()?;
+            let reply = client.get("https://openrouter.ai/api/v1/models").send().await;
+            reply.ok()?.error_for_status().ok()?.json().await.ok()
+        });
+        if let Some(bytes) = answer.as_ref().and_then(ModelList::shrink) {
+            let _ = deskpilot_app_core::file::write(&list, &bytes);
+        }
+    });
+}
+
+/// Who reports the end of a run: the engine, or the emergency stop when the engine is too slow.
+/// Exactly one of them does. After a forced stop the old engine is no longer heard, so it can
+/// neither write a second history entry nor end a run that was started afterwards.
+#[derive(Clone, Default)]
+pub struct RunEnd(Arc<AtomicU8>);
+
+impl RunEnd {
+    const LIVE: u8 = 0;
+    const FINISHED: u8 = 1;
+    const ABANDONED: u8 = 2;
+
+    fn claim(&self, state: u8) -> bool {
+        self.0
+            .compare_exchange(Self::LIVE, state, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+    /// The engine is done. False if the run was already given up.
+    pub fn finish(&self) -> bool {
+        self.claim(Self::FINISHED)
+    }
+    /// The engine took too long. False if it is done after all.
+    pub fn abandon(&self) -> bool {
+        self.claim(Self::ABANDONED)
+    }
+    pub fn is_finished(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::FINISHED
+    }
+    pub fn is_abandoned(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::ABANDONED
+    }
+}
+
+/// Handle to a live in-process engine run. Kept until the run has reported its end.
 pub struct ActiveRun {
     cancel: watch::Sender<bool>,
+    op_tx: tokio::sync::mpsc::UnboundedSender<LiveVoiceOp>,
     desktop: Arc<Mutex<Option<Arc<dyn DesktopBackend>>>>,
-    finished: Arc<AtomicBool>,
+    end: RunEnd,
+    /// Our main window, if it stepped aside for this run. 0 if not.
+    back_to: Arc<AtomicU32>,
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for FakeRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FakeRun")
+    }
+}
+
+/// Lets go of every key and button the AI may be holding down.
+fn release_inputs(desktop: &Mutex<Option<Arc<dyn DesktopBackend>>>) {
+    let desk = desktop.lock().ok().and_then(|g| g.clone());
+    if let Some(d) = desk
+        && let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+    {
+        let _ = rt.block_on(d.release_all_inputs());
+    }
+}
+
+#[cfg(test)]
+pub struct FakeRun {
+    pub cancel: watch::Receiver<bool>,
+    pub ops: tokio::sync::mpsc::UnboundedReceiver<LiveVoiceOp>,
+    pub end: RunEnd,
+    pub back_to: Arc<AtomicU32>,
 }
 
 impl ActiveRun {
+    /// A run without an engine or a desktop.
+    #[cfg(test)]
+    pub fn fake() -> (Self, FakeRun) {
+        let (cancel, cancel_rx) = watch::channel(false);
+        let (op_tx, ops) = tokio::sync::mpsc::unbounded_channel();
+        let end = RunEnd::default();
+        let back_to = Arc::<AtomicU32>::default();
+        let run = Self {
+            cancel,
+            op_tx,
+            desktop: Arc::default(),
+            end: end.clone(),
+            back_to: back_to.clone(),
+        };
+        (run, FakeRun { cancel: cancel_rx, ops, end, back_to })
+    }
+
     pub fn start(
         prompt: String,
         notes: String,
+        voice: bool,
+        speech_choice: SpeechChoice,
+        run_pace: RunPace,
+        initially_muted: bool,
         tx: mpsc::Sender<EngineEvent>,
         ctx: egui::Context,
     ) -> Result<Self, String> {
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        let (op_tx, mut op_rx) = tokio::sync::mpsc::unbounded_channel::<LiveVoiceOp>();
         let desktop_slot: Arc<Mutex<Option<Arc<dyn DesktopBackend>>>> =
             Arc::new(Mutex::new(None));
         let desktop_worker = desktop_slot.clone();
-        let finished = Arc::new(AtomicBool::new(false));
-        let finished_worker = finished.clone();
+        let end = RunEnd::default();
+        let end_worker = end.clone();
+        let back_to = Arc::new(AtomicU32::new(0));
+        let back_to_worker = back_to.clone();
 
         std::thread::Builder::new()
             .name("deskpilot-engine-run".into())
             .spawn(move || {
                 let emit = |ev: EngineEvent| {
-                    let _ = tx.send(ev);
-                    ctx.request_repaint();
+                    if !end_worker.is_abandoned() {
+                        let _ = tx.send(ev);
+                        ctx.request_repaint();
+                    }
                 };
 
                 let rt = match tokio::runtime::Builder::new_multi_thread()
@@ -285,19 +512,47 @@ impl ActiveRun {
                     Ok(rt) => rt,
                     Err(e) => {
                         emit(EngineEvent::Error(format!("Failed to start Tokio runtime: {e}")));
-                        emit(EngineEvent::Finished {
-                            result: "failed".into(),
-                            summary: e.to_string(),
-                        });
+                        if end_worker.finish() {
+                            emit(EngineEvent::Finished {
+                                result: "failed".into(),
+                                summary: e.to_string(),
+                            });
+                        }
                         return;
                     }
                 };
 
                 let desktop_inner = desktop_worker.clone();
                 let outcome: Result<(String, String), String> = rt.block_on(async move {
-                    let (cfg_path, mut app) = ensure_config()?;
-                    // Stage 3 runs text-only tasks in-process; voice comes in Stage 5.
-                    app.routing.speech = RoleRoute::Named("disabled".into());
+                    let (cfg_path, _) = ensure_config()?;
+                    let raw_toml = fs::read_to_string(&cfg_path)
+                        .map_err(|e| format!("read config: {e}"))?;
+                    let online = voice && speech_choice == SpeechChoice::Online;
+                    let mut app = AppConfig::from_toml_str(&if online {
+                        format!("{raw_toml}\n{ONLINE_SPEECH_TOML}")
+                    } else {
+                        raw_toml
+                    })
+                    .map_err(|e| format!("parse config: {e}"))?;
+
+                    run_pace.apply(&mut app);
+
+                    if !voice {
+                        app.routing.speech = RoleRoute::Named("disabled".into());
+                    } else if online {
+                        app.routing.speech = RoleRoute::Named(ONLINE_SPEECH_NAME.into());
+                    } else if let Some(local) = whisper_url()
+                        && let Some(provider) = app.providers.get_mut(app.routing.speech.provider())
+                    {
+                        provider.endpoint = Some(local);
+                    }
+                    if voice {
+                        app.control.min_silence_ms = app.control.min_silence_ms.max(1400);
+                        if online || speech_choice == SpeechChoice::Large {
+                            app.control.early_asr_ms = app.control.min_silence_ms;
+                        }
+                    }
+
                     let cfg_dir = cfg_path
                         .parent()
                         .ok_or_else(|| "Missing config directory".to_owned())?;
@@ -306,6 +561,10 @@ impl ActiveRun {
                     let _ = fs::create_dir_all(&run_dir);
                     let _claim = DesktopClaim::try_acquire(&run_dir)
                         .map_err(|e| format!("Another DeskPilot run is active: {e}"))?;
+                    // Switches on what the engine does only for a spoken session: noise does not
+                    // cancel a task, and the microphone level is measured.
+                    let _mode = meter::ModeLease::acquire(voice)
+                        .ok_or("The previous run is still closing. Try again in a moment.")?;
                     let ledger = Arc::new(
                         JsonlLedger::new(cfg_dir.join("ledger"))
                             .map_err(|e| format!("ledger init: {e}"))?,
@@ -321,45 +580,66 @@ impl ActiveRun {
                         .map_err(|e| format!("desktop unavailable: {e}"))?;
                     *desktop_inner.lock().unwrap() = Some(desk.clone());
 
+                    let mic: Option<Arc<dyn AudioBackend>> = if !voice {
+                        None
+                    } else {
+                        Some(audio::platform_audio().map_err(|e| {
+                            format!("Microphone unavailable ({e}). Switch to Text Only or check audio settings.")
+                        })?)
+                    };
+
                     // Keep the engine's built-in overlay pill hidden so there is strictly ONE pill
                     // (our floating X11 pill in linux-app, excluded via ExternalPillRegistration).
                     let view: Arc<dyn Overlay> = Arc::new(overlay::NoopOverlay::new());
                     let settings = ControlConfig {
                         review_timeout: Duration::from_secs(60),
-                        notes,
+                        settle: true,
+                        learned: run_pace.learned.clone(),
+                        notes: pace::notes(&notes, app.control.action_block_enabled),
                         ..ControlConfig::from(&app)
                     };
                     let ctl = ControlHandle::start_with_runtime(
                         settings,
                         desk.clone(),
                         view,
-                        None,
+                        mic,
                         models,
                         runtime,
                     )
                     .await
                     .map_err(|e| format!("engine startup: {e}"))?;
 
+                    if voice && initially_muted {
+                        let _ = ctl.set_muted(true).await;
+                    }
+
                     let mut events = ctl
                         .events()
                         .await
                         .map_err(|e| format!("event stream: {e}"))?;
 
-                    let task = if app.control.continuous_mode != Some(false) {
-                        format!(
-                            "{prompt}\nTo go to a website, use open_url with its full https address instead of typing it. For this task keep using tools until done. End a finished answer with TASK_COMPLETE. If blocked or you need the user, say NEEDS_INPUT and explain why. Only for an unfinished progress update needing another turn, end with a separate line CONTINUE_TASK."
-                        )
-                    } else {
-                        prompt
-                    };
-                    ctl.command(task)
-                        .await
-                        .map_err(|e| format!("submit task: {e}"))?;
+                    let front = front::step_aside();
+                    back_to_worker.store(front.back_to.unwrap_or(0), Ordering::Release);
+                    let mut quick = false;
+                    if !prompt.trim().is_empty() {
+                        let continuous = app.control.continuous_mode != Some(false);
+                        let (text, short) = short_command(prompt, front.other);
+                        quick = short;
+                        ctl.command(pace::task(&text, continuous))
+                            .await
+                            .map_err(|e| format!("submit task: {e}"))?;
+                    }
 
                     let mut answer = String::new();
                     let mut running = false;
+                    let mut text_only = false;
                     let mut outcome = "stopped";
                     let mut continuations = 0u8;
+                    let mut muted = initially_muted;
+                    let mut lost = false;
+                    let mut meter_tick = tokio::time::interval(Duration::from_millis(100));
+                    meter_tick
+                        .set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
                     loop {
                         tokio::select! {
@@ -368,17 +648,84 @@ impl ActiveRun {
                                 outcome = "stopped";
                                 break;
                             }
+                            Some(op) = op_rx.recv() => {
+                                if voice {
+                                    match op {
+                                        LiveVoiceOp::SetMuted(m) => {
+                                            muted = m;
+                                            let _ = ctl.set_muted(m).await;
+                                            if m {
+                                                emit(EngineEvent::MicLevel(0.0));
+                                            }
+                                        }
+                                        LiveVoiceOp::TextOnly => {
+                                            text_only = true;
+                                            muted = true;
+                                            let _ = ctl.set_muted(true).await;
+                                            emit(EngineEvent::MicLevel(0.0));
+                                            if !running
+                                                && ctl.status().await.is_ok_and(|s| {
+                                                    matches!(
+                                                        s.state,
+                                                        SessionState::Ready | SessionState::Listening
+                                                    )
+                                                })
+                                            {
+                                                outcome = "ended";
+                                                break;
+                                            }
+                                        }
+                                        LiveVoiceOp::VoiceAgain => {
+                                            text_only = false;
+                                            muted = false;
+                                            let _ = ctl.set_muted(false).await;
+                                        }
+                                    }
+                                }
+                            }
+                            _ = meter_tick.tick(), if voice => {
+                                // The newest of seven bars, 0 to 15.
+                                let level = if muted { 0.0 } else { meter::bars()[6] as f32 / 15.0 };
+                                emit(EngineEvent::MicLevel(level));
+                            }
                             ev = events.recv() => {
+                                let ev = match ev {
+                                    // Too many messages at once: some were dropped. Catch up from the
+                                    // current state instead of ending the run.
+                                    Err(RecvError::Lagged(_)) => match ctl.status().await {
+                                        Ok(status) => Ok(SessionEvent::State(status.state)),
+                                        Err(_) => Err(RecvError::Closed),
+                                    },
+                                    other => other,
+                                };
                                 match ev {
                                     Ok(SessionEvent::State(state)) => {
                                         emit(EngineEvent::Status(format!("State: {state:?}")));
                                         match state {
+                                            SessionState::Listening => {
+                                                if running {
+                                                    running = false;
+                                                    if !voice || text_only {
+                                                        outcome = if outcome == "failed" {
+                                                            "failed"
+                                                        } else if answer.contains("NEEDS_INPUT") {
+                                                            "needs_input"
+                                                        } else {
+                                                            "completed"
+                                                        };
+                                                        break;
+                                                    }
+                                                } else if text_only {
+                                                    outcome = "ended";
+                                                    break;
+                                                }
+                                            }
                                             SessionState::Running => {
                                                 running = true;
                                                 outcome = "stopped";
                                             }
                                             SessionState::Terminated => break,
-                                            SessionState::Ready | SessionState::Listening if running => {
+                                            SessionState::Ready if running => {
                                                 if app.control.continuous_mode != Some(false)
                                                     && continuations < 3
                                                     && answer.trim_end().lines().last() == Some("CONTINUE_TASK")
@@ -391,15 +738,22 @@ impl ActiveRun {
                                                         .command("Continue the same unfinished task from the current screen. Stop if complete or blocked.".into())
                                                         .await;
                                                 } else {
-                                                    outcome = if outcome == "failed" {
-                                                        "failed"
-                                                    } else if answer.contains("NEEDS_INPUT") {
-                                                        "needs_input"
-                                                    } else {
-                                                        "completed"
-                                                    };
-                                                    break;
+                                                    running = false;
+                                                    if !voice || text_only {
+                                                        outcome = if outcome == "failed" {
+                                                            "failed"
+                                                        } else if answer.contains("NEEDS_INPUT") {
+                                                            "needs_input"
+                                                        } else {
+                                                            "completed"
+                                                        };
+                                                        break;
+                                                    }
                                                 }
+                                            }
+                                            SessionState::Ready if text_only => {
+                                                outcome = "ended";
+                                                break;
                                             }
                                             _ => {}
                                         }
@@ -408,23 +762,45 @@ impl ActiveRun {
                                         answer.push_str(&delta);
                                         emit(EngineEvent::Answer(delta));
                                     }
+                                    Ok(SessionEvent::Learned { fresh }) => {
+                                        emit(EngineEvent::Log(
+                                            if fresh {
+                                                "Remembered how this was done, for the next time."
+                                            } else {
+                                                "Done before. Using what worked then."
+                                            }
+                                            .into(),
+                                        ));
+                                    }
                                     Ok(SessionEvent::Error(err)) => {
                                         outcome = "failed";
                                         emit(EngineEvent::Error(err));
                                     }
-                                    Err(_) => break,
+                                    Err(_) => {
+                                        lost = true;
+                                        break;
+                                    }
                                 }
                             }
                         }
                     }
 
+                    if quick && outcome == "completed" && answer.is_empty() {
+                        answer.push_str("Done.");
+                        emit(EngineEvent::Answer("Done.".into()));
+                    }
                     let _ = ctl.stop().await;
                     let _ = desk.release_all_inputs().await;
                     *desktop_inner.lock().unwrap() = None;
+                    if lost {
+                        return Err("The engine ended unexpectedly.".to_owned());
+                    }
                     Ok((outcome.to_owned(), answer))
                 });
 
-                finished_worker.store(true, Ordering::Release);
+                if !end_worker.finish() {
+                    return;
+                }
                 match outcome {
                     Ok((result, summary)) => emit(EngineEvent::Finished { result, summary }),
                     Err(e) => {
@@ -441,9 +817,20 @@ impl ActiveRun {
 
         Ok(Self {
             cancel: cancel_tx,
+            op_tx,
             desktop: desktop_slot,
-            finished,
+            end,
+            back_to,
         })
+    }
+
+    /// Our main window, if it stepped aside when this run started.
+    pub fn back_to(&self) -> Option<u32> {
+        Some(self.back_to.load(Ordering::Acquire)).filter(|&w| w != 0)
+    }
+
+    pub fn send_voice_op(&self, op: LiveVoiceOp) {
+        let _ = self.op_tx.send(op);
     }
 
     pub fn stop(&self) {
@@ -470,26 +857,323 @@ impl ActiveRun {
         ctx: egui::Context,
     ) {
         self.stop();
-        let finished = self.finished.clone();
+        let end = self.end.clone();
         let desktop = self.desktop.clone();
         std::thread::Builder::new()
             .name("deskpilot-stop-fallback".into())
             .spawn(move || {
                 std::thread::sleep(Duration::from_millis(250));
-                if !finished.load(Ordering::Acquire) {
-                    let desk = desktop.lock().ok().and_then(|g| g.clone());
-                    if let Some(d) = desk {
-                        if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                            .enable_all()
-                            .build()
-                        {
-                            let _ = rt.block_on(d.release_all_inputs());
-                        }
-                    }
+                // Also keeps a second press of Stop from reporting the end twice.
+                if end.abandon() {
+                    release_inputs(&desktop);
                     let _ = tx.send(EngineEvent::ForceStopped(source_label));
                     ctx.request_repaint();
                 }
             })
             .ok();
+    }
+
+    /// For closing the window: the program must not end while the AI still holds down a key or
+    /// mouse button. Waits until the engine is done, at most `limit`, then lets go itself.
+    pub fn stop_and_wait(&self, limit: Duration) -> bool {
+        self.stop();
+        let until = Instant::now() + limit;
+        while !self.end.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if self.end.abandon() {
+            let desktop = self.desktop.clone();
+            let (done, wait) = mpsc::channel();
+            std::thread::spawn(move || {
+                release_inputs(&desktop);
+                let _ = done.send(());
+            });
+            let _ = wait.recv_timeout(Duration::from_millis(500));
+        }
+        self.end.is_finished()
+    }
+}
+
+/// Calls DeskDive's shared `models::describe` (one vision call, no tools, up to 3 min, cancelable)
+/// to turn recorded Teach steps into an unsaved skill draft for Memory & Skills.
+pub fn spawn_describe_lesson(
+    steps: Vec<LessonStep>,
+    model_slug: String,
+    tx: mpsc::Sender<EngineEvent>,
+    ctx: egui::Context,
+) -> Arc<AtomicBool> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_worker = cancel.clone();
+    let cancel_after = cancel.clone();
+
+    std::thread::Builder::new()
+        .name("deskpilot-teach-describe".into())
+        .spawn(move || {
+            let emit = |ev: EngineEvent| {
+                let _ = tx.send(ev);
+                ctx.request_repaint();
+            };
+
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    emit(EngineEvent::TeachError(format!("Runtime init failed: {e}")));
+                    return;
+                }
+            };
+
+            let result: Result<(String, String), String> = rt.block_on(async move {
+                let (cfg_path, app) = ensure_config()?;
+                let cfg_dir = cfg_path
+                    .parent()
+                    .ok_or_else(|| "Missing config directory".to_owned())?;
+                let store = EnvFileStore::new(cfg_dir.join("env"));
+                let ledger = Arc::new(
+                    JsonlLedger::new(cfg_dir.join("ledger"))
+                        .map_err(|e| format!("ledger init: {e}"))?,
+                );
+                let budget = picture_budget(&model_slug);
+                let parts: Vec<DescribePart> = ask_parts(&steps, budget)
+                    .into_iter()
+                    .map(|p| match p {
+                        AskPart::Text(t) => DescribePart::Text(t),
+                        AskPart::Jpeg(bytes) => DescribePart::Jpeg(
+                            base64::engine::general_purpose::STANDARD.encode(bytes),
+                        ),
+                    })
+                    .collect();
+
+                let fut = embedded_describe(&app, &store, ledger, parts);
+                tokio::pin!(fut);
+                let deadline = tokio::time::sleep(Duration::from_secs(180));
+                tokio::pin!(deadline);
+
+                loop {
+                    tokio::select! {
+                        biased;
+                        res = &mut fut => {
+                            let (answer, _cost) = res.map_err(|e| format!("AI write-up failed: {e}"))?;
+                            return Ok(read_draft(&answer));
+                        }
+                        _ = &mut deadline => {
+                            return Err("AI write-up timed out after 3 minutes.".into());
+                        }
+                        _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                            if cancel_worker.load(Ordering::Acquire) {
+                                return Err("Teach write-up cancelled.".into());
+                            }
+                        }
+                    }
+                }
+            });
+
+            if cancel_after.load(Ordering::Acquire) {
+                return;
+            }
+            match result {
+                Ok((name, body)) => emit(EngineEvent::TeachDraft { name, steps: body }),
+                Err(e) => emit(EngineEvent::TeachError(e)),
+            }
+        })
+        .ok();
+
+    cancel
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_one_side_reports_the_end_of_a_run() {
+        let end = RunEnd::default();
+        assert!(end.finish());
+        assert!(!end.abandon() && !end.finish());
+        assert!(end.is_finished() && !end.is_abandoned());
+
+        let end = RunEnd::default();
+        assert!(end.abandon());
+        assert!(!end.abandon() && !end.finish());
+        assert!(end.is_abandoned());
+
+        // Both at the same moment, many times.
+        for _ in 0..200 {
+            let end = RunEnd::default();
+            let other = end.clone();
+            let engine = std::thread::spawn(move || other.finish());
+            let forced = end.abandon();
+            assert_ne!(engine.join().unwrap(), forced);
+        }
+    }
+
+    #[test]
+    fn a_forced_stop_is_reported_once_even_when_stop_is_pressed_twice() {
+        let (tx, rx) = mpsc::channel();
+        let ctx = egui::Context::default();
+        let (run, fake) = ActiveRun::fake();
+        run.stop_with_fallback("Escape key".into(), tx.clone(), ctx.clone());
+        run.stop_with_fallback("Stop button".into(), tx.clone(), ctx.clone());
+        assert!(*fake.cancel.borrow(), "the engine is asked to stop at once");
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Ok(EngineEvent::ForceStopped(_))
+        ));
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(rx.try_recv().is_err());
+        assert!(!fake.end.finish(), "the old engine is not heard any more");
+
+        // An engine that is quick enough needs no force.
+        let (run, fake) = ActiveRun::fake();
+        run.stop_with_fallback("Escape key".into(), tx, ctx);
+        assert!(fake.end.finish());
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn closing_waits_for_the_engine_but_not_forever() {
+        let (run, fake) = ActiveRun::fake();
+        let engine = std::thread::spawn(move || {
+            while !*fake.cancel.borrow() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::thread::sleep(Duration::from_millis(60));
+            fake.end.finish()
+        });
+        assert!(run.stop_and_wait(Duration::from_secs(5)));
+        assert!(engine.join().unwrap());
+
+        let (run, _stuck) = ActiveRun::fake();
+        let start = Instant::now();
+        assert!(!run.stop_and_wait(Duration::from_millis(100)));
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_short_command_never_goes_to_our_own_window() {
+        let go = |text: &str, other| short_command(text.into(), other);
+        for text in ["next tab", "press ctrl+t", "scroll down", "zoom in"] {
+            assert_eq!(go(text, true), (text.to_owned(), true));
+            let (sent, quick) = go(text, false);
+            assert!(!quick && sent.contains(text) && !deskdive::control::instant_command(&sent));
+        }
+        // Opening a page works from anywhere.
+        assert!(go("open https://example.com", false).1);
+        assert_eq!(go("book a table", true), ("book a table".to_owned(), false));
+    }
+
+    #[test]
+    fn the_speed_setting_reaches_the_run_but_not_the_settings_file() {
+        let _config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let list = dir.path().join("model-prices.json");
+        let pace = |speed: &str| RunPace::new(speed, "openrouter", "google/gemini-3.8-flash", &list);
+        // Not fetched yet: a level every model with a choice accepts.
+        assert_eq!(pace("fastest").effort, "low");
+        assert!(list_is_old(&list));
+        fs::write(
+            &list,
+            br#"[{"id":"google/gemini-3.8-flash","p":1,"c":1,"e":"minimal,low,high"}]"#,
+        )
+        .unwrap();
+        assert!(!list_is_old(&list));
+        assert_eq!(pace("fastest").effort, "minimal");
+        assert_eq!(pace("balanced").effort, "low");
+        assert_eq!(pace("careful"), RunPace::default());
+        assert_eq!((pace("turbo").route, pace("fastest").route), ("throughput", ""));
+
+        let (path, _) = ensure_config().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let load = |extra: &str| {
+            let name = "credential_name = \"openrouter\"";
+            AppConfig::from_toml_str(&text.replacen(name, &format!("{name}\n{extra}"), 1)).unwrap()
+        };
+        let level = |app: &AppConfig| app.providers["openrouter"].reasoning_effort.clone();
+        let mut app = load("");
+        let before = level(&app);
+        pace("fastest").apply(&mut app);
+        assert!(app.control.action_block_enabled);
+        if before.is_none() {
+            assert_eq!(level(&app).as_deref(), Some("minimal"));
+        }
+        let mut app = load("");
+        pace("careful").apply(&mut app);
+        assert_eq!((level(&app), app.control.action_block_enabled), (before, false));
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+
+        fs::write(&list, "{ damaged").unwrap();
+        assert!(list_is_old(&list));
+        assert_eq!(pace("fastest").effort, "low");
+    }
+
+    #[test]
+    fn choosing_a_model_keeps_other_settings_in_the_file() {
+        let _config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+        let (path, _) = ensure_config().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        for line in [
+            "takeover_on_input = \"hotkey_only\"",
+            "shell_confirm = \"never\"",
+            "uia_enabled = false",
+            "motion_trail = true",
+        ] {
+            assert!(text.contains(line), "{line}");
+        }
+        let text = text.replacen(
+            "credential_name = \"openrouter\"",
+            "credential_name = \"openrouter\"\nreasoning_effort = \"high\"",
+            1,
+        );
+        fs::write(&path, text).unwrap();
+        apply_provider_model("openrouter", "openai/gpt-6.1-terra").unwrap();
+        apply_provider_model("openrouter", "google/gemini-3.8-flash").unwrap();
+
+        let (_, after) = ensure_config().unwrap();
+        let provider = &after.providers["openrouter"];
+        assert_eq!(provider.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(provider.model.as_deref(), Some("google/gemini-3.8-flash"));
+        let text = fs::read_to_string(&path).unwrap();
+        for line in ["hotkey_only", "shell_confirm = \"never\"", "uia_enabled = false"] {
+            assert!(text.contains(line), "{line}");
+        }
+        assert!(apply_provider_model("openrouter", "  ").is_err());
+        assert!(apply_provider_model("no-such-service", "x").is_err());
+    }
+
+    #[test]
+    fn an_api_key_is_saved_privately_and_never_reported() {
+        let _config = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+        let made_up = concat!("sk-or-v1-", "made-up-for-this-test-0001");
+        assert!(save_service_key("mistral", "   ").is_err());
+        save_service_key("mistral", made_up).unwrap();
+        assert_eq!(refresh_key_status().get("mistral"), Some(&true));
+        assert!(!format!("{:?}", refresh_key_status()).contains("made-up"));
+        let (path, _) = ensure_config().unwrap();
+        assert!(!fs::read_to_string(path).unwrap().contains("made-up"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(env_store_path().unwrap()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "{mode:o}");
+        }
+        assert!(key_file_problem().is_none());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = env_store_path().unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(key_file_problem().unwrap().contains("chmod 600"));
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        // A key with a line break could smuggle in another entry. The message must not repeat it.
+        let error = save_service_key("mistral", "made-up\nOTHER=1").unwrap_err();
+        assert!(!error.contains("made-up"), "{error}");
+        remove_service_key("mistral").unwrap();
+        if std::env::var("MISTRAL_API_KEY").is_err() {
+            assert_eq!(refresh_key_status().get("mistral"), Some(&false));
+        }
     }
 }

@@ -20,6 +20,17 @@ Copyright (c) 2026 Freefall contributors
 https://github.com/walidboulanouar/freefall
 Streaming actions and separate verification. MIT.
 
+Hover
+Copyright (c) 2026 Hover contributors
+https://github.com/aceparam/hover
+Rules for comparing a click with the control at its point, and choosing a control from a list
+instead of by position. MIT.
+
+Hover (another program of the same name)
+Copyright (c) 2026 Prompt Advisers
+https://github.com/promptadvisers/hover
+Choosing a click with Gemini Decision 2, and its limits. MIT.
+
 OPENDIVE
 https://github.com/the-ternellius/OPENDIVE
 Planning and motor separation. Apache-2.0 portions only.
@@ -113,6 +124,8 @@ THIRD_PARTY_LICENSES/OFL-1.1.txt applies to JetBrains Mono, Plus Jakarta Sans,
 and Space Grotesk under site/assets/fonts/.
 THIRD_PARTY_LICENSES/open-skydive-MIT.txt
 THIRD_PARTY_LICENSES/freefall-MIT.txt
+THIRD_PARTY_LICENSES/hover-aceparam-MIT.txt
+THIRD_PARTY_LICENSES/hover-promptadvisers-MIT.txt
 THIRD_PARTY_LICENSES/crossterm-MIT.txt
 THIRD_PARTY_LICENSES/ratatui-MIT.txt
 THIRD_PARTY_LICENSES/compact_str-MIT.txt

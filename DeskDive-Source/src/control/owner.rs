@@ -19,6 +19,7 @@ use gate::{Effect, effect};
 pub(super) mod admission;
 pub(super) mod authority;
 mod dialogue;
+mod earlier;
 use dialogue::{Destination, Dialogue, Microphone, ToolCall, TurnWork, next_work};
 mod feedback;
 mod intervention;
@@ -52,6 +53,8 @@ enum Completion {
         ProposalOrigin,
         Option<Reply<()>>,
         Result<BrainInput, ControlError>,
+        /// A plain click whose control was found without the Brain.
+        Option<Action>,
     ),
     Admitted(Destination, Update, Result<AdmissionDecision, ControlError>),
     Proposed(Destination, Result<ResolvedAction, ControlError>),
@@ -144,6 +147,11 @@ pub(super) struct Owner {
     command_acted: bool,
     /// The last spoken command and when its latest words arrived.
     spoken: Option<(Instant, String)>,
+    /// Since when the answer is overdue. See `picture_is_old`.
+    overdue: Option<Instant>,
+    /// What was asked before, for the next conversation with the model.
+    earlier: earlier::Earlier,
+    listener: crate::learned::Listener,
     turn_outcome: CommandOutcome,
     terminal: Option<(Reply<CommandOutcome>, CommandOutcome)>,
     audio_queue: VecDeque<(u64, Pcm)>,
@@ -259,6 +267,9 @@ impl Owner {
             command_origin: None,
             command_acted: false,
             spoken: None,
+            overdue: None,
+            earlier: Default::default(),
+            listener: Default::default(),
             turn_outcome: CommandOutcome::Completed,
             terminal: None,
             audio_queue: VecDeque::new(),
@@ -460,6 +471,9 @@ impl Owner {
                             self.capture_request = work.capture_request;
                             self.status.observation_id = self.last.as_ref().map(|o| o.observation_id);
                             self.client_observation = None;
+                        }
+                        if let Some(run) = &mut self.block {
+                            run.learn(work.field, work.shown);
                         }
                         match (work.marker, completion) {
                             (Some(marker), Completion::Submitted(reply, None, None, Ok(receipt))) => {
@@ -860,11 +874,15 @@ impl Owner {
 
     async fn complete(&mut self, completion: Completion, entry: Option<TextEntryEvidence>) {
         match completion {
-            Completion::Prompt(origin, reply, result) => {
+            Completion::Prompt(origin, reply, result, click) => {
                 if !self.permits(&origin) {
                     if let Some(reply) = reply {
                         let _ = reply.send(Err(ModelError::Cancelled.into()));
                     }
+                    return;
+                }
+                if let Some(click) = click {
+                    self.submit_instant(Update::Ready(click), reply).await;
                     return;
                 }
                 if let Ok(BrainInput::Text(text)) = &result {
@@ -1114,6 +1132,8 @@ impl Owner {
             pacing: self.config.pacing,
             post_action: PostAction::Automatic,
             settle: None,
+            turned: false,
+            looks: vec![],
             entry: None,
             enter_without_review: self.config.enter_without_review,
             browser_keys: false,
@@ -1129,6 +1149,9 @@ impl Owner {
             capture_request: self.capture_request.clone(),
             client_frame: false,
             last: self.last.clone(),
+            planned_on: None,
+            field: None,
+            shown: None,
         }
     }
 
@@ -1228,6 +1251,14 @@ impl Owner {
         self.require_monitor().err()
     }
 
+    /// The connection was away for a while. Meanwhile the person
+    /// may have gone on working, and keys would go into whatever window is in front now.
+    fn picture_is_old(&mut self, update: &Update) -> bool {
+        const LONG: Duration = Duration::from_secs(30);
+        self.overdue.take().is_some_and(|since| since.elapsed() >= LONG)
+            && effect(update) == Effect::DesktopInput
+    }
+
     fn still_enabled(&self) -> bool {
         !matches!(
             self.command_origin,
@@ -1257,7 +1288,32 @@ impl Owner {
     async fn submit(&mut self, envelope: Envelope, update: Update, mut reply: Destination) {
         reply.still = ControlValidation::still_request(&update);
         let from_brain = reply.caller.is_none() && !self.instant_turn && self.dialogue.is_some();
-        if let Some(rejected) = self.reject(&envelope, &update, from_brain) {
+        let old = from_brain && self.picture_is_old(&update);
+        if old {
+            self.last = None;
+        }
+        let rejected = if old {
+            Some(Ok(self.nack(
+                "Nothing was done. The connection was away for a while, so your picture is old. Look at the new one and decide again.",
+            )))
+        } else {
+            self.reject(&envelope, &update, from_brain)
+        };
+        if let Some(rejected) = rejected {
+            // A step left no picture behind, so every request would be refused as stale. Take one.
+            if from_brain
+                && self.last.is_none()
+                && self.job.is_none()
+                && !blocked(self.status.state)
+                && matches!(rejected, Ok(ResultMsg::Nack { .. }))
+            {
+                let mut work = self.work_for(&reply);
+                self.job = Some(Box::pin(async move {
+                    let _ = work.capture(work.capture_request.clone()).await;
+                    (work, Completion::Submitted(reply, None, None, rejected))
+                }));
+                return;
+            }
             self.respond(reply, rejected);
             return;
         }
@@ -1349,7 +1405,11 @@ impl Owner {
             let block_obs = envelope
                 .observation_id
                 .or_else(|| self.local_observation_id());
-            let (run, first) = block::BlockRun::start(block, block_obs);
+            let (mut run, first) = block::BlockRun::start(block, block_obs);
+            run.planned_on = self
+                .last
+                .clone()
+                .filter(|frame| Some(frame.observation_id) == block_obs);
             self.block = Some(run);
             first
         } else {
@@ -1539,6 +1599,8 @@ impl Owner {
         let presentation = (entering || instant).then(|| (self.scene(), self.hud_context()));
         let cues = self.feedback();
         let fragment = matches!(update, Update::Begin(_) | Update::Delta(_));
+        let unproven = self.block.as_ref().and_then(block::BlockRun::unproven);
+        work.planned_on = self.block.as_ref().and_then(|run| run.planned_on.clone());
         let ack = self.ack();
         self.active_command = reply.active_tool();
         self.job = Some(Box::pin(async move {
@@ -1569,7 +1631,7 @@ impl Owner {
                 if waits
                     && reply.tool.is_some()
                     && let ResultMsg::Executed { receipt, .. } = result
-                    && let Err(failure) = work.after(receipt).await
+                    && let Err(failure) = work.after(receipt, None).await
                 {
                     return Ok(failure);
                 }
@@ -1591,7 +1653,7 @@ impl Owner {
                     // Verified actions already captured their post-action observation.
                     if !already_refreshed
                         && let ResultMsg::Executed { receipt, .. } = result
-                        && let Err(failure) = work.after(receipt).await
+                        && let Err(failure) = work.after(receipt, None).await
                     {
                         // A missing compulsory sample cannot buy another action.
                         progress = Some(gate::ActionProgress::Compared(false));
@@ -1608,6 +1670,7 @@ impl Owner {
                         if reply.options.return_observation && reply.caller.is_some() {
                             reply.post_frame = Some(Box::new(after.clone()));
                         }
+                        work.shown = unproven.map(|field| super::settle::written(&before, after, field));
                         let made_progress = gate::progressed_for(is_move, &before, after);
                         progress = Some(gate::ActionProgress::Compared(made_progress));
                     }

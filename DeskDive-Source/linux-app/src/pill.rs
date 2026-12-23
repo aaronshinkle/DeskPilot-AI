@@ -9,11 +9,19 @@ use egui::{Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Stroke, V
 
 pub const PILL_WINDOW_TITLE: &str = "DeskPilot AI Pill";
 
+pub fn main_window_title() -> String {
+    format!("DeskPilot AI {}", crate::model::APP_VERSION)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PillActions {
     pub toggle_repeat: bool,
     pub toggle_mute: bool,
     pub stop: bool,
+    pub teach_start: bool,
+    pub teach_done: bool,
+    pub teach_pause: bool,
+    pub teach_cancel: bool,
 }
 
 /// Manages X11 capture-exclusion registration for the floating pill viewport window.
@@ -49,6 +57,16 @@ impl PillExclusion {
                         return true;
                     }
                 }
+            }
+            if !visible {
+                // egui destroys the deferred viewport X11 window when hidden, so drop the stale
+                // registration and re-register the newly created X11 window ID when shown again.
+                if let Some(reg) = self.reg.take() {
+                    reg.set_visible(false);
+                    drop(reg);
+                }
+                self.last_visible = false;
+                return false;
             }
             if let Some(reg) = &self.reg {
                 if self.last_visible != visible {
@@ -180,6 +198,7 @@ pub fn draw_mic_icon(painter: &egui::Painter, rect: Rect, muted: bool, color: Co
 }
 
 /// Renders the compact floating pill contents inside the pill viewport.
+#[allow(clippy::too_many_arguments)]
 pub fn render_pill_ui(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -187,7 +206,9 @@ pub fn render_pill_ui(
     dot_color: Color32,
     repeat_active: bool,
     muted: bool,
+    mic_level: f32,
     running_or_waiting: bool,
+    teach_state: crate::teach::TeachState,
 ) -> PillActions {
     let mut actions = PillActions::default();
 
@@ -211,75 +232,148 @@ pub fn render_pill_ui(
                 );
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Stop button
-                    let stop_btn = egui::Button::new(
-                        RichText::new("■ Stop").strong().size(12.0).color(Color32::WHITE),
-                    )
-                    .fill(if running_or_waiting {
-                        p.danger
-                    } else {
-                        Color32::from_rgb(120, 45, 50)
-                    })
-                    .corner_radius(CornerRadius::same(14));
-                    if ui
-                        .add(stop_btn)
-                        .on_hover_text("Stop task & repeat series (or press Escape / Ctrl+Alt+Shift+Escape)")
-                        .clicked()
-                    {
-                        actions.stop = true;
-                    }
+                    match teach_state {
+                        crate::teach::TeachState::Watching | crate::teach::TeachState::Paused => {
+                            let cancel_btn = egui::Button::new(
+                                RichText::new("Cancel").size(11.5).color(p.text_primary),
+                            )
+                            .fill(p.input)
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .corner_radius(CornerRadius::same(14));
+                            if ui.add(cancel_btn).clicked() {
+                                actions.teach_cancel = true;
+                            }
 
-                    // Mic / Mute button (always mic icon; slashed circle ONLY when muted)
-                    let (mic_rect, mic_resp) =
-                        ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
-                    let mic_bg = if mic_resp.hovered() {
-                        p.input
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    ui.painter()
-                        .rect_filled(mic_rect, CornerRadius::same(13), mic_bg);
-                    draw_mic_icon(
-                        ui.painter(),
-                        mic_rect.shrink(3.0),
-                        muted,
-                        if muted { p.text_muted } else { p.text_primary },
-                    );
-                    if mic_resp
-                        .on_hover_text(if muted {
-                            "Mic muted (click to unmute; full voice comes in Stage 5)"
-                        } else {
-                            "Mic ready (click to mute; full voice comes in Stage 5)"
-                        })
-                        .clicked()
-                    {
-                        actions.toggle_mute = true;
-                    }
+                            let pause_txt = if teach_state == crate::teach::TeachState::Paused {
+                                "Resume"
+                            } else {
+                                "Pause"
+                            };
+                            let pause_btn = egui::Button::new(
+                                RichText::new(pause_txt).size(11.5).color(p.text_primary),
+                            )
+                            .fill(p.input)
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .corner_radius(CornerRadius::same(14));
+                            if ui.add(pause_btn).clicked() {
+                                actions.teach_pause = true;
+                            }
 
-                    // Repeat toggle button
-                    let rep_color = if repeat_active {
-                        p.accent
-                    } else {
-                        p.text_muted
-                    };
-                    let rep_btn = egui::Button::new(
-                        RichText::new("↻ Repeat")
-                            .size(11.5)
-                            .color(if repeat_active { Color32::WHITE } else { rep_color }),
-                    )
-                    .fill(if repeat_active { p.accent } else { p.input })
-                    .stroke(Stroke::new(1.0_f32, p.border))
-                    .corner_radius(CornerRadius::same(14));
-                    if ui
-                        .add(rep_btn)
-                        .on_hover_text(if repeat_active {
-                            "Repeat active — click to stop repeating after this round"
-                        } else {
-                            "Repeat typed task until stopped"
-                        })
-                        .clicked()
-                    {
-                        actions.toggle_repeat = true;
+                            let done_btn = egui::Button::new(
+                                RichText::new("✓ Done")
+                                    .strong()
+                                    .size(12.0)
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(p.accent)
+                            .corner_radius(CornerRadius::same(14));
+                            if ui.add(done_btn).clicked() {
+                                actions.teach_done = true;
+                            }
+                        }
+                        crate::teach::TeachState::Writing => {
+                            let cancel_btn = egui::Button::new(
+                                RichText::new("Cancel").size(11.5).color(Color32::WHITE),
+                            )
+                            .fill(p.danger)
+                            .corner_radius(CornerRadius::same(14));
+                            if ui.add(cancel_btn).clicked() {
+                                actions.teach_cancel = true;
+                            }
+                        }
+                        crate::teach::TeachState::Off => {
+                            // Stop button
+                            let stop_btn = egui::Button::new(
+                                RichText::new("■ Stop")
+                                    .strong()
+                                    .size(12.0)
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(if running_or_waiting {
+                                p.danger
+                            } else {
+                                Color32::from_rgb(120, 45, 50)
+                            })
+                            .corner_radius(CornerRadius::same(14));
+                            if ui
+                                .add(stop_btn)
+                                .on_hover_text("Stop task & repeat series (or press Escape / Ctrl+Alt+Shift+Escape)")
+                                .clicked()
+                            {
+                                actions.stop = true;
+                            }
+
+                            // Compact mic level bar + Mic/Mute button (always mic icon; slashed circle ONLY when muted)
+                            crate::voice::draw_mic_level_meter(ui, mic_level, muted, 26.0, 6.0);
+                            let (mic_rect, mic_resp) =
+                                ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
+                            let mic_bg = if mic_resp.hovered() {
+                                p.input
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            ui.painter()
+                                .rect_filled(mic_rect, CornerRadius::same(13), mic_bg);
+                            draw_mic_icon(
+                                ui.painter(),
+                                mic_rect.shrink(3.0),
+                                muted,
+                                if muted { p.text_muted } else { p.text_primary },
+                            );
+                            if mic_resp
+                                .on_hover_text(if muted {
+                                    "Microphone muted — click to unmute"
+                                } else {
+                                    "Microphone active — click to mute"
+                                })
+                                .clicked()
+                            {
+                                actions.toggle_mute = true;
+                            }
+
+                            // Teach button: visible whenever idle (including Voice Mode)
+                            if !running_or_waiting {
+                                let teach_btn = egui::Button::new(
+                                    RichText::new("Teach").size(11.5).color(p.text_primary),
+                                )
+                                .fill(p.input)
+                                .stroke(Stroke::new(1.0_f32, p.border))
+                                .corner_radius(CornerRadius::same(14));
+                                if ui
+                                    .add(teach_btn)
+                                    .on_hover_text("Record a task once so the AI drafts a reusable skill")
+                                    .clicked()
+                                {
+                                    actions.teach_start = true;
+                                }
+                            }
+
+                            // Repeat toggle button
+                            let rep_color = if repeat_active {
+                                p.accent
+                            } else {
+                                p.text_muted
+                            };
+                            let rep_btn = egui::Button::new(
+                                RichText::new("↻ Repeat")
+                                    .size(11.5)
+                                    .color(if repeat_active { Color32::WHITE } else { rep_color }),
+                            )
+                            .fill(if repeat_active { p.accent } else { p.input })
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .corner_radius(CornerRadius::same(14));
+                            if ui
+                                .add(rep_btn)
+                                .on_hover_text(if repeat_active {
+                                    "Repeat active — click to stop repeating after this round"
+                                } else {
+                                    "Repeat typed task until stopped"
+                                })
+                                .clicked()
+                            {
+                                actions.toggle_repeat = true;
+                            }
+                        }
                     }
                 });
             });

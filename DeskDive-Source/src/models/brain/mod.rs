@@ -6,6 +6,7 @@ pub(crate) mod echo;
 pub(crate) mod gemini_http;
 pub(super) mod gemini_live;
 pub mod history;
+pub mod loose;
 pub(super) mod media;
 pub(crate) mod ollama;
 pub(crate) mod openai_compat;

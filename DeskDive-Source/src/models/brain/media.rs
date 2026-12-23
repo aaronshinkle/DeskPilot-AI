@@ -4,7 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use image::{RgbImage, RgbaImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
 use serde_json::Value;
 
-use crate::{control::ResultMsg, models::ModelError};
+use crate::{control::ResultMsg, desktop::mark, models::ModelError};
 
 /// HTTP Brain image settings. Aggregate and Realtime set their own limits.
 #[derive(Clone, Debug)]
@@ -53,14 +53,23 @@ impl Vision {
 
 /// Encode off the async executor, preserving aspect ratio without upscaling.
 pub async fn jpeg(frame: Arc<RgbaImage>, limit: u32) -> Result<String, ModelError> {
-    encode(frame, limit, usize::MAX).await
+    encode(frame, limit, usize::MAX, None).await
+}
+
+/// The same, with a ring where the last click landed.
+pub(in crate::models) async fn marked(
+    frame: Arc<RgbaImage>,
+    limit: u32,
+    click: Option<(f64, f64)>,
+) -> Result<String, ModelError> {
+    encode(frame, limit, usize::MAX, click).await
 }
 
 pub(in crate::models) async fn realtime_jpeg(
     frame: Arc<RgbaImage>,
     limit: u32,
 ) -> Result<String, ModelError> {
-    encode(frame, limit, 256 * 1024).await
+    encode(frame, limit, 256 * 1024, None).await
 }
 
 /// The area around a point, a quarter of the picture wide and high, enlarged.
@@ -105,7 +114,12 @@ fn rgba_to_rgb(frame: &RgbaImage) -> RgbImage {
         .expect("rgb buffer length matches image dimensions")
 }
 
-async fn encode(frame: Arc<RgbaImage>, limit: u32, max_bytes: usize) -> Result<String, ModelError> {
+async fn encode(
+    frame: Arc<RgbaImage>,
+    limit: u32,
+    max_bytes: usize,
+    click: Option<(f64, f64)>,
+) -> Result<String, ModelError> {
     tokio::task::spawn_blocking(move || {
         let (width, height) = frame.dimensions();
         if width == 0 || height == 0 {
@@ -119,6 +133,9 @@ async fn encode(frame: Arc<RgbaImage>, limit: u32, max_bytes: usize) -> Result<S
         } else {
             rgba_to_rgb(frame.as_ref())
         };
+        if let Some(at) = click {
+            mark::ring(&mut rgb, at);
+        }
         let mut bytes = Vec::with_capacity(64 * 1024);
         loop {
             bytes.clear();

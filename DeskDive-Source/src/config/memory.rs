@@ -342,7 +342,7 @@ fn reject_link(path: &Path) -> io::Result<Option<fs::Metadata>> {
 #[cfg(windows)]
 fn check_owner_acl(path: &Path) -> io::Result<()> {
     // See credentials::owner_acl: keep a PowerShell 7 PSModulePath out of 5.1.
-    let status = std::process::Command::new("powershell.exe")
+    let status = super::credentials::hidden_powershell()
         .env_remove("PSModulePath")
         .args(["-NoProfile", "-NonInteractive", "-Command", r#"
         $ErrorActionPreference = 'Stop'

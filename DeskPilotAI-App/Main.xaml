@@ -871,6 +871,17 @@
                         <ComboBox x:Name="CmbPace" Width="200" Style="{StaticResource DarkComboBoxStyle}"
                                   ToolTip="How long the model may think before each step. Applies to every model."/>
                     </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <TextBlock Text="Clicks" Foreground="#A1A1AA" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <ComboBox x:Name="CmbAim" Width="200" Style="{StaticResource DarkComboBoxStyle}"
+                                  ToolTip="The AI says what it means to click. DeskPilot can compare that with what is really there."/>
+                    </StackPanel>
+                    <CheckBox x:Name="ChkReadPages" Content="Look things up without the browser" IsChecked="True" Margin="0,8,0,0"
+                              Style="{StaticResource ModernCheckBoxStyle}" FontSize="12.5" HorizontalAlignment="Left"
+                              ToolTip="The AI may read public web pages as text. That takes about a second instead of many clicks. It is never signed in, and every page shows in the console."/>
+                    <CheckBox x:Name="ChkQuick" Content="Quick clicks (Gemini Decision 2)" IsChecked="False" Margin="0,8,0,0"
+                              Style="{StaticResource ModernCheckBoxStyle}" FontSize="12.5" HorizontalAlignment="Left"
+                              ToolTip="The AI plans several clicks at once by name, and a small fast model from Google finds them. Needs your own Google Gemini key. The names of buttons and links on the screen go to Google."/>
                 </StackPanel>
             </Border>
         </Grid>
@@ -890,6 +901,10 @@
                 </Grid.RowDefinitions>
 
                 <Grid Grid.Row="0" Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock Text="TASK PROMPT" Style="{StaticResource SectionTitleStyle}"/>
                         <Button x:Name="BtnPromptHistory" Content="History &#x25BE;" Style="{StaticResource GhostButtonStyle}"
@@ -907,8 +922,14 @@
                         <CheckBox x:Name="ChkSpeakReplies" Content="Speak replies" IsChecked="True" VerticalAlignment="Center"
                                   Style="{StaticResource ModernCheckBoxStyle}" Margin="12,0,0,0"
                                   ToolTip="After a typed or spoken task, read the answer aloud with Windows' built-in voice (works offline, about 30 seconds at most). Untick to silence it."/>
+                        <CheckBox x:Name="ChkClickSound" Content="Click sound" IsChecked="True" VerticalAlignment="Center"
+                                  Style="{StaticResource ModernCheckBoxStyle}" Margin="12,0,0,0"
+                                  ToolTip="Plays a soft tick each time DeskPilot clicks. Tick or untick it at any time, also while a task runs."/>
+                        <CheckBox x:Name="ChkSaber" Content="Lightsaber sound" IsChecked="True" VerticalAlignment="Center"
+                                  Style="{StaticResource ModernCheckBoxStyle}" Margin="12,0,0,0"
+                                  ToolTip="A soft hum each time DeskPilot moves the mouse. Separate from the click sound. It stays silent while the microphone is open, so that it is not taken for your voice."/>
                     </StackPanel>
-                    <TextBlock Text="Enter or Ctrl+Enter to Run  &#x2022;  Shift+Enter for New Line"
+                    <TextBlock ToolTip="Enter or Ctrl+Enter runs the task. Shift+Enter starts a new line." Text="Enter runs  &#x2022;  Shift+Enter: new line" Grid.Column="1" Margin="12,0,0,0" TextTrimming="CharacterEllipsis"
                                FontSize="11.5" Foreground="#71717A" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                 </Grid>
 
@@ -1009,6 +1030,10 @@
                                   Style="{StaticResource DarkComboBoxStyle}" ToolTip="How spoken tasks are understood"/>
                         <CheckBox x:Name="ChkShowHud" Content="Show HUD Pill" IsChecked="True"
                                   Style="{StaticResource ModernCheckBoxStyle}" ToolTip="When unchecked, passes --headless"/>
+                        <CheckBox x:Name="ChkCard" Content="Reply card" IsChecked="True" Margin="18,0,0,0"
+                                  Style="{StaticResource ModernCheckBoxStyle}" ToolTip="A small card at the pill with the last answer, or with the reason when a task pauses or fails"/>
+                        <CheckBox x:Name="ChkToggle" Content="Shift+Space starts/stops" IsChecked="True" Margin="18,0,0,0"
+                                  Style="{StaticResource ModernCheckBoxStyle}" ToolTip="In any window: stops a running task. Otherwise starts what you typed, or opens the box to type a task. In Voice Mode it starts listening. Typing capitals with Shift held does not count."/>
                         <Border x:Name="BdrMicLevel" Visibility="Collapsed" Background="#111114" BorderBrush="#2C2C34" BorderThickness="1"
                                 CornerRadius="10" Padding="10,4" Margin="18,0,0,0" VerticalAlignment="Center"
                                 ToolTip="Live microphone level while a Voice Mode run is listening. Nothing is recorded.">
@@ -1096,6 +1121,8 @@
                                 ToolTip="Runs DeskPilot history"/>
                         <Button x:Name="BtnOpenConfig" Content="Open Config" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,8"
                                 ToolTip="Open the config file in Notepad (the GUI reloads it automatically after you save)"/>
+                        <Button x:Name="BtnDebugReport" Content="Debug Report" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,8"
+                                ToolTip="Saves the story of the last run in one file that you can give to any AI. Nothing is sent."/>
                         <Button x:Name="BtnOpenTui" Content="Terminal UI" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,8"
                                 ToolTip="Runs DeskPilot ui in a new PowerShell window"/>
                         <Button x:Name="BtnKillStuck" Content="Kill Stuck DeskPilot AI" Style="{StaticResource DangerSmallButtonStyle}" Margin="0,0,8,8"
@@ -1117,10 +1144,17 @@
 
                 <Grid Grid.Row="0" Margin="0,0,0,8">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="LIVE OUTPUT CONSOLE" Style="{StaticResource SectionTitleStyle}"/>
+                        <Border Background="#111114" BorderBrush="#2C2C34" BorderThickness="1" CornerRadius="10" Padding="3">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="TabActivity" Content="Activity" GroupName="OutputTab" Style="{StaticResource SegmentedToggleStyle}" ToolTip="Every step in plain words, with its result and time"/>
+                                <RadioButton x:Name="TabHistory" Content="History" GroupName="OutputTab" Style="{StaticResource SegmentedToggleStyle}" ToolTip="Your earlier tasks"/>
+                                <RadioButton x:Name="TabConsole" Content="Console" GroupName="OutputTab" Style="{StaticResource SegmentedToggleStyle}" ToolTip="Everything, with all technical details"/>
+                            </StackPanel>
+                        </Border>
                         <TextBlock x:Name="LblConsoleMeta" Text="" FontSize="11.5" Foreground="#71717A" Margin="12,0,0,0" VerticalAlignment="Center"/>
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button x:Name="BtnPastRuns" Content="Open Run History" Style="{StaticResource GhostButtonStyle}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                    <StackPanel x:Name="PnlConsoleTools" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                         <CheckBox x:Name="ChkAutoScroll" Content="Auto-scroll" IsChecked="True"
                                   Style="{StaticResource ModernCheckBoxStyle}" FontSize="12" Margin="0,0,12,0"/>
                         <Button x:Name="BtnCopyLog" Content="Copy Log" Style="{StaticResource GhostButtonStyle}" Margin="0,0,8,0"/>
@@ -1130,7 +1164,14 @@
                 </Grid>
 
                 <Border Grid.Row="1" Background="#0C0C0F" BorderBrush="#26262D" BorderThickness="1" CornerRadius="10" Height="520">
-                    <RichTextBox x:Name="Output" Foreground="#E4E4E7" Background="Transparent" BorderThickness="0" Padding="12" IsReadOnly="True" IsDocumentEnabled="False" FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="12.5" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"/>
+                    <Grid>
+                    <Grid x:Name="PnlActivityTab">
+                        <TextBlock x:Name="LblNoActivity" Text="Every step of a task shows here in plain words, as it happens." Foreground="#71717A" FontSize="12.5" Margin="14,12"/>
+                        <ScrollViewer x:Name="ScrActivity" VerticalScrollBarVisibility="Auto" Padding="14,8,12,10"><StackPanel x:Name="PnlActivity"/></ScrollViewer>
+                    </Grid>
+                    <ScrollViewer x:Name="PnlHistoryTab" VerticalScrollBarVisibility="Auto" Padding="14,12"><StackPanel x:Name="PnlPast"/></ScrollViewer>
+                    <Grid x:Name="PnlConsoleTab"><RichTextBox x:Name="Output" Foreground="#E4E4E7" Background="Transparent" BorderThickness="0" Padding="12" IsReadOnly="True" IsDocumentEnabled="False" FontFamily="Cascadia Mono, Consolas, Courier New" FontSize="12.5" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"/></Grid>
+                    </Grid>
                 </Border>
             </Grid>
         </Border>

@@ -9,9 +9,12 @@ use thiserror::Error;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+pub mod aim;
 mod driver;
 pub mod fake;
 pub mod focus;
+pub mod listing;
+pub mod mark;
 mod geometry;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 pub mod kwin;
@@ -176,6 +179,29 @@ pub trait DesktopBackend: Send + Sync {
     }
     fn release_all_inputs(&self) -> BoxFuture<'_, Result<(), DesktopError>>;
     fn capabilities(&self) -> Capabilities;
+    /// Starts reading the names of the controls in front, beside the picture just taken.
+    fn look_at_controls(&self) {}
+    /// Those controls, or an empty list when they are not known for the newest picture.
+    fn controls(&self) -> Vec<aim::Control> {
+        Vec::new()
+    }
+    /// Whether the window in front is what is at that pixel, and not an open menu or another window.
+    /// The list of controls says nothing about those.
+    fn in_front_at(&self, _point: (i32, i32)) -> bool {
+        true
+    }
+    /// Whether that list is ready. An empty one then means that the window names nothing.
+    fn controls_known(&self) -> bool {
+        true
+    }
+    /// Makes a passive picture a numbered one, as if `observe` had just taken it. None: take a new one.
+    fn adopt(&self, _picture: &Observation, _request: &CaptureRequest) -> Option<Observation> {
+        None
+    }
+    /// Whether typing would go into a text field, without a picture. None: it takes one to know.
+    fn typing_focus(&self) -> BoxFuture<'_, Option<bool>> {
+        Box::pin(async { None })
+    }
     /// Native shortcut for pasting the current clipboard contents.
     fn paste_chord(&self) -> Vec<String> {
         ctrl_v()

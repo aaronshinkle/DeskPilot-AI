@@ -61,6 +61,7 @@
             </StackPanel>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button x:Name="BtnRunReplay" Content="&#x25B6;  Watch Replay" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,0" IsEnabled="False"/>
+                <Button x:Name="BtnRunSkill" Content="Save as Skill" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,0" IsEnabled="False" ToolTip="Turns this run into steps you can check, name and use again."/>
                 <Button x:Name="BtnRunLoad" Content="Load Prompt" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,0"/>
                 <Button x:Name="BtnRunAgain" Content="&#x25B6;  Run Again" Style="{StaticResource PrimaryButtonStyle}" FontSize="12.5" Padding="16,7" Margin="0,0,8,0"/>
                 <Button x:Name="BtnRunClose" Content="Close" Style="{StaticResource GhostButtonStyle}" IsCancel="True"/>

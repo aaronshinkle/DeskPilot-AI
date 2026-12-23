@@ -319,7 +319,12 @@ impl DesktopBackend for ActionFeedback {
                 {
                     self.cues.send(HudCueKind::Pointer { at });
                 }
+                crate::desktop::mark::forget();
                 if let Some(cue) = impact {
+                    if let HudCueKind::Click { at } = &cue {
+                        crate::desktop::mark::clicked(*at);
+                        crate::overlay::meter::clicked();
+                    }
                     self.cues.send(cue);
                 }
             }
@@ -337,6 +342,36 @@ impl DesktopBackend for ActionFeedback {
 
     fn capabilities(&self) -> Capabilities {
         self.desktop.capabilities()
+    }
+
+    fn look_at_controls(&self) {
+        self.desktop.look_at_controls();
+    }
+
+    fn controls(&self) -> Vec<crate::desktop::aim::Control> {
+        self.desktop.controls()
+    }
+
+    fn in_front_at(&self, point: (i32, i32)) -> bool {
+        self.desktop.in_front_at(point)
+    }
+
+    fn controls_known(&self) -> bool {
+        self.desktop.controls_known()
+    }
+
+    fn adopt(&self, picture: &Observation, request: &CaptureRequest) -> Option<Observation> {
+        let observation = self.desktop.adopt(picture, request)?;
+        let mut state = self.state.lock().unwrap();
+        if state.acted && !state.streaming {
+            self.cues.send(HudCueKind::Phase(HudPhase::Checking));
+        }
+        state.remember(&observation);
+        Some(observation)
+    }
+
+    fn typing_focus(&self) -> BoxFuture<'_, Option<bool>> {
+        self.desktop.typing_focus()
     }
 
     fn paste_chord(&self) -> Vec<String> {

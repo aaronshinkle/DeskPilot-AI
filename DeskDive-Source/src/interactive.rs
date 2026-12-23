@@ -131,6 +131,8 @@ pub async fn run(
                     stdout.flush()?;
                     writing = true;
                 }
+                // Only a window that shows the remembered tasks turns this on.
+                SessionEvent::Learned { .. } => {}
                 SessionEvent::Error(reason) if !interactive => {
                     if let Ok(status) = control.status().await
                         && status.state == SessionState::Paused && status.pause_cause.is_some() {

@@ -27,7 +27,8 @@ use crate::{
             tools::{self, FinishOnSuccess, Scene},
             trace,
             transport::{
-                AttemptError, Events, Records, Recovery, Transport, invalid_response, output,
+                AttemptError, Events, Records, Recovery, Transport, again_after, invalid_response,
+                output, patience,
             },
         },
     },
@@ -79,7 +80,7 @@ impl<'a> BoundedWire<'a> {
             Ok::<_, AttemptError>((permit, Records::attempt(request()).await?))
         })
         .await
-        .map_err(|_| ModelError::DeadlineExceeded)??;
+        .map_err(|_| AttemptError::silent())??;
         Ok(Self {
             records,
             deadline,
@@ -158,6 +159,8 @@ pub(in crate::models) trait Codec: Clone + Send + Sync + 'static {
         data: String,
         detail: &str,
     ) -> Result<(), ModelError>;
+    /// Words that go with the picture that was attached last, and away with it.
+    fn attach_list(&self, _turn: &mut [Value], _text: String) {}
     fn prune_images(&self, turn: &mut [Value]);
     fn answer(&self, call: &Call, result: &Value) -> Value;
     fn answers(&self, items: Vec<Value>) -> Vec<Value> {
@@ -353,7 +356,10 @@ impl<C: Codec> Client<C> {
     ) -> Result<Assistant, AttemptError> {
         let cfg = &self.config;
         let mut tools = declarations_for_mode(cfg.motor, epoch.mode(), cfg.blocks, cfg.still);
-        if C::CHAT && epoch.mode() != crate::control::ExecutionMode::Guide {
+        if C::CHAT
+            && epoch.mode() != crate::control::ExecutionMode::Guide
+            && crate::ending::one_action_may_end_it()
+        {
             tools::allow_finish_on_success(&mut tools);
         }
 
@@ -419,18 +425,31 @@ impl<C: Codec> Client<C> {
         let prior_len = prior.len();
         let mut recovery = Recovery::default();
         let mut adapted = false;
+        let mut dropped = 0;
+        let mut trouble = None;
+        let limit = request_timeout(&config.billing, config.timeout_secs);
         let (calls, updates, finish_rule, text) = loop {
-            let reply = match self
-                .complete(
+            let began = Instant::now();
+            let answer = {
+                let asking = self.complete(
                     ctx,
                     &history.epoch,
-                    adapted || recovery.attempts() > 0,
+                    adapted || dropped > 0 || recovery.attempts() > 0,
                     prior,
                     &turn,
                     events,
-                )
-                .await
-            {
+                );
+                tokio::pin!(asking);
+                // The request has its own limit. Without a sign of life the owner's would run out
+                // at the same moment and pause the task before the request can be sent again.
+                loop {
+                    tokio::select! {
+                        answer = &mut asking => break answer,
+                        () = tokio::time::sleep(limit / 2) => events.emit(BrainEvent::Waiting).await?,
+                    }
+                }
+            };
+            let reply = match answer {
                 Ok(reply) => reply,
                 Err(e) if e.limited => {
                     recovery.retry(e.error)?;
@@ -444,8 +463,31 @@ impl<C: Codec> Client<C> {
                     adapted = true;
                     continue;
                 }
+                // Nothing was done with the lost answer, so asking again is safe.
+                Err(e) if e.dropped => {
+                    let since = *trouble.get_or_insert(began);
+                    let wait = again_after(dropped);
+                    if since.elapsed() + wait >= patience(limit) {
+                        return Err(match e.error {
+                            ModelError::DeadlineExceeded => {
+                                ModelError::Transport("HTTP request failed".into())
+                            }
+                            error => error,
+                        });
+                    }
+                    dropped += 1;
+                    crate::diary::network(format!(
+                        "The AI service did not answer properly. Trying again, number {dropped}, for up to {} s in all. ({})",
+                        patience(limit).as_secs(),
+                        e.error
+                    ));
+                    events.emit(BrainEvent::Waiting).await?;
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
                 Err(e) => return Err(e.error),
             };
+            (dropped, trouble) = (0, None);
             let mut ids = HashSet::new();
             if reply
                 .calls
@@ -499,7 +541,12 @@ impl<C: Codec> Client<C> {
         history.messages.truncate(prior_len);
         history.messages.extend(turn);
         history.pending = calls;
-        history.finish_rule = finish_rule;
+        // Some models set the flag without having been offered it.
+        history.finish_rule = if crate::ending::one_action_may_end_it() {
+            finish_rule
+        } else {
+            FinishOnSuccess::Never
+        };
         history.results.clear();
         if history.pending.is_empty() {
             history.merged = None;
@@ -634,10 +681,15 @@ impl<C: Codec> Brain for Client<C> {
                 if let Some((o, revision)) = screen.take() {
                     history.epoch.offer(&o, revision, &mut scene);
                     let vision = &client.config.vision;
-                    let image = media::jpeg(o.frame.clone(), vision.vision_max_edge).await?;
+                    let click = crate::desktop::mark::take(o.captured_at, o.bounds);
+                    let image =
+                        media::marked(o.frame.clone(), vision.vision_max_edge, click).await?;
                     client
                         .codec
                         .attach_image(&mut turn, image, &vision.image_detail)?;
+                    if let Some(list) = crate::desktop::listing::text(o.bounds).await {
+                        client.codec.attach_list(&mut turn, list);
+                    }
                     if let Some(point) = point {
                         let image = media::closer(o.frame, point).await?;
                         client

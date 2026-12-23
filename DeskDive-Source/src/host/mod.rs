@@ -122,6 +122,9 @@ impl SubmissionOutcome {
             ResultMsg::StillExported { .. } => Self::Rejected(Rejection::Invalid(
                 crate::control::STILL_EXPORT_UNAVAILABLE.into(),
             )),
+            ResultMsg::Read(_) => Self::Rejected(Rejection::Invalid(
+                "Reading pages is only for DeskPilot's own tasks".into(),
+            )),
             ResultMsg::Failed(reason) => Self::Rejected(Rejection::Failed(reason)),
             ResultMsg::Nack {
                 reason,

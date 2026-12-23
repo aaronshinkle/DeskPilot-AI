@@ -647,6 +647,7 @@ dependencies = [
  "unicode-width",
  "url",
  "uuid",
+ "windows",
  "windows-sys 0.101.0",
  "x11rb",
  "xxhash-rust",

@@ -307,12 +307,17 @@ impl Codec for ResponsesCodec {
         }
         Ok(())
     }
+    fn attach_list(&self, turn: &mut [Value], text: String) {
+        if let Some(Value::Array(parts)) = turn.last_mut().and_then(|m| m.get_mut("content")) {
+            parts.push(json!({"type":"input_text","text":text}));
+        }
+    }
     fn prune_images(&self, turn: &mut [Value]) {
         for item in turn {
             if item["role"] == "user"
                 && let Some(parts) = item["content"].as_array_mut()
             {
-                parts.retain(|part| part["type"] != "input_image");
+                parts.retain(|part| part["type"] != "input_image" && !super::chat::listed(part));
                 if parts.is_empty() {
                     parts.push(json!({"type":"input_text","text":"[prior screenshot omitted]"}));
                 }

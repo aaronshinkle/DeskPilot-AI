@@ -73,7 +73,9 @@ internal sealed class RunStats {
  public static double? Cost(string telemetry,DateTime from,DateTime to,double[] price,string only=null){
     double total=0,input=0,output=0;bool found=false;string session=null;
     foreach(var u in Rows(telemetry,"usage-*.jsonl",from,to)){
-        var id=Str(u,"session_id");if(only!=null&&id!=only)continue;if(session!=null&&session!=id)return null;session=id;
+        var id=Str(u,"session_id");
+        // The engine writes no session number into these rows. A row without one counts by its time alone.
+        if(id.Length>0){if(only!=null&&id!=only)continue;if(session!=null&&session!=id)return null;session=id;}
         if(Str(u,"micro_usd").Length>0){total+=Num(u,"micro_usd")/1000000;found=true;}
         else{input+=Num(u,"input_tokens");output+=Num(u,"output_tokens");}
     }
@@ -110,9 +112,9 @@ internal sealed partial class Program {
  bool SaveState(){
     try{
         saved.Data["theme"]=Theme.Light?"light":"dark";saved.Data["runMode"]=ShownVoice?"voice":"text";
-        saved.Data["speakReplies"]=Check("ChkSpeakReplies");saved.Data["recordReplays"]=Check("ChkRecordReplay");
+        saved.Data["speakReplies"]=Check("ChkSpeakReplies");saved.Data["clickSound"]=Check("ChkClickSound");saved.Data["saberSound"]=SaberOn;saved.Data["readPages"]=Check("ChkReadPages");saved.Data["quickClicks"]=Check("ChkQuick");saved.Data["recordReplays"]=Check("ChkRecordReplay");
         saved.Data["speech"]=speech;saved.Data["pace"]=pace;
-        saved.Data["showHud"]=Check("ChkShowHud");saved.Data["autoScroll"]=Check("ChkAutoScroll");
+        saved.Data["showHud"]=Check("ChkShowHud");saved.Data["replyCard"]=Check("ChkCard");saved.Data["shiftSpace"]=Check("ChkToggle");saved.Data["autoScroll"]=Check("ChkAutoScroll");
         saved.Data["voiceHotkey"]=saved.Get("voiceHotkey","Ctrl+Alt+Space");saved.Data["emergencyHotkey"]=saved.Get("emergencyHotkey","Ctrl+Alt+Shift+Escape");
         if(main.IsLoaded){
             var b=main.WindowState==WindowState.Normal?new Rect(main.Left,main.Top,main.ActualWidth,main.ActualHeight):main.RestoreBounds;
@@ -238,6 +240,7 @@ internal sealed partial class Program {
     if(rounds!=0)RoundDone();
     if(saved.Runs.Count>State.MaxRuns)saved.Runs.RemoveRange(State.MaxRuns,saved.Runs.Count-State.MaxRuns);
     if(SaveState())CleanReplays();
+    DrawPast();
     if(frames>0)Line("REPLAY","Replay saved ("+frames+" frames). Watch it from Run History.");
     LastRun();
 #if !FIXTURE
@@ -436,8 +439,9 @@ internal sealed partial class Program {
     if(!SaveState()){saved.Runs.AddRange(before);return;}
     CleanReplays();LastRun();Line("SYS","Run history cleared.");
  }
- void ShowRuns(){
-    var d=Dialog("RunHistory");var list=(ListBox)d.FindName("LstRuns");var panel=(Panel)d.FindName("PnlRunDetail");var replay=Btn(d,"BtnRunReplay");
+ void ShowRuns(){ShowRuns(0);}
+ void ShowRuns(int pick){
+    var d=Dialog("RunHistory");var list=(ListBox)d.FindName("LstRuns");var panel=(Panel)d.FindName("PnlRunDetail");var replay=Btn(d,"BtnRunReplay");var skill=Btn(d,"BtnRunSkill");
     Func<RunEntry> now=()=>{var i=list.SelectedItem as FrameworkElement;return i==null?null:(RunEntry)i.Tag;};
     Action fill=()=>{
         list.Items.Clear();
@@ -445,10 +449,11 @@ internal sealed partial class Program {
             var s=new StackPanel{Tag=r};s.Children.Add(Words(r.Result+"   "+r.Duration+"   "+When(r.At,"MMM d  h:mm tt"),Tone(r.Result),11,"SemiBold","0,0,0,3"));s.Children.Add(Words(Preview(r.Prompt),"#E4E4E7",12.5));list.Items.Add(s);
         }
         ((TextBlock)d.FindName("LblRunCount")).Text=saved.Runs.Count+" runs";
-        if(list.Items.Count>0)list.SelectedIndex=0;else Detail(panel,null);
+        if(list.Items.Count>0){list.SelectedIndex=Math.Min(pick,list.Items.Count-1);list.ScrollIntoView(list.SelectedItem);}else Detail(panel,null);
     };
-    list.SelectionChanged+=(s,e)=>{var r=now();Detail(panel,r);replay.IsEnabled=r!=null&&r.Replay.Length>0&&Directory.Exists(r.Replay);replay.ToolTip=replay.IsEnabled?r.Frames+" frames, about one a second":"No replay was saved for this run.";};
+    list.SelectionChanged+=(s,e)=>{var r=now();Detail(panel,r);skill.IsEnabled=CanSave(r);replay.IsEnabled=r!=null&&r.Replay.Length>0&&Directory.Exists(r.Replay);replay.ToolTip=replay.IsEnabled?r.Frames+" frames, about one a second":"No replay was saved for this run.";};
     replay.Click+=(s,e)=>Safely("Replay",()=>{var r=now();if(r!=null)ShowReplay(r.Replay,r.Prompt,d);});
+    skill.Click+=(s,e)=>Safely("Save as skill",()=>{var r=now();if(r!=null)SaveRun(r,d);});
     Btn(d,"BtnRunScores").Click+=(s,e)=>Safely("Scoreboard",ShowScores);
     Btn(d,"BtnRunLoad").Click+=(s,e)=>{var r=now();if(r!=null){d.Close();Put(r.Prompt);}};
     Btn(d,"BtnRunAgain").Click+=(s,e)=>{var r=now();if(r!=null){d.Close();if(r.Prompt.StartsWith("(spoken task"))Line("SYS","That task was spoken, so there is no text to run again.","WARN");else Safely("Run again",()=>Again(r.Prompt));}};

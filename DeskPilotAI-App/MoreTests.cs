@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -46,6 +47,112 @@ internal sealed partial class Program {
     File.WriteAllText(path,"[{\"id\":\"a/b\",\"p\":1,\"c\":2,\"e\":\"none,low\"},{\"id\":\"old\",\"p\":1,\"c\":2}]");prices=null;
     var p1=Price("a/b");Need(p1!=null&&p1[1]==2&&thinkLevels["a/b"]=="none,low"&&!thinkLevels.ContainsKey("old"),"saved list");File.Delete(path);prices=null;
  }
+ [DllImport("user32")] static extern IntPtr WindowFromPoint(PointI p);
+ [StructLayout(LayoutKind.Sequential)] struct PointI{public int x,y;}
+ bool Under(double x,double y){var at=pill.PointToScreen(new Point(x,y));return WindowFromPoint(new PointI{x=(int)at.X,y=(int)at.Y})==handle;}
+ // Windows paints a moment after WPF is done.
+ bool Soon(Func<bool> check){for(int i=0;i<100;i++){if(check())return true;System.Threading.Thread.Sleep(10);Settle();}return false;}
+ void CardTest(string theme){
+    var grip=(FrameworkElement)pill.FindName("Grip");var card=(FrameworkElement)pill.FindName("Card");var text=(TextBlock)pill.FindName("CardText");
+    HideCard();Settle();Need(Soon(()=>!Under(pill.Width/2,120)),"the empty part of the pill window catches clicks");Need(Under(pill.Width/2,17),"the pill does not catch clicks");
+    ReplyCard("completed","The page is open.\nTASK_COMPLETE");Settle();Need(card.IsVisible&&text.Text=="The page is open."&&!Seen("CardResume")&&cardTimer.IsEnabled,"reply card '"+text.Text+"'");
+    Need(Soon(()=>Under(pill.Width/2,60)),"card does not catch clicks");Need(!Under(5,60),"clicks beside the card are caught");Need(CountPills()==1,"the card made a second pill");Shot(pill,theme+"card-reply");
+    Click("CardClose");Need(!card.IsVisible,"card stays");
+    cardError="Model transport failed: HTTP request failed";ReplyCard("failed","");Settle();Need(text.Text.StartsWith("The connection to the AI failed")&&!cardTimer.IsEnabled,"failure card '"+text.Text+"'");
+    ShowCard("PAUSED",string.Join(" ",new string('w',9),string.Join(" ",Enumerable.Repeat("a long reason",60))),"#FBBF24",true,0);Settle();Need(Seen("CardResume")&&text.Text.EndsWith("\u2026")&&card.ActualHeight+34<pill.Height,"long card "+card.ActualHeight);Shot(pill,theme+"card-paused");
+    // Near the lower edge it opens upwards, and the pill itself does not move.
+    double top=pill.Top;pill.Top=SystemParameters.WorkArea.Bottom-60;HideCard();Settle();var at=grip.PointToScreen(new Point());
+    ShowCard("REPLY","Below there is no room.","#34D399",false,0);Settle();var now=grip.PointToScreen(new Point());Need(cardAbove&&Math.Abs(now.Y-at.Y)<=1.5&&card.PointToScreen(new Point()).Y<now.Y,"card above "+at.Y+" "+now.Y);
+    HideCard();ShowCard("REPLY","Again.","#34D399",false,0);Settle();Need(Math.Abs(grip.PointToScreen(new Point()).Y-at.Y)<=1.5,"the pill moves with every card");
+    HideCard();pill.Top=top;ShowCard("REPLY","x","#34D399",false,0);Settle();Need(!cardAbove,"card stays above");HideCard();
+    ShowCard("REPLY","key sk-or-v1-"+"abcdefghijklmnopqrstuvwxyz0123456789","#34D399",false,0);Need(!text.Text.Contains("abcdef"),"key on the card");HideCard();
+    var box=(CheckBox)main.FindName("ChkCard");box.IsChecked=false;ReplyCard("completed","no");Need(!card.IsVisible,"card although it is off");box.IsChecked=true;
+    foreach(var x in new[]{"HTTP 401 a|API key","HTTP 402 b|credit","HTTP 429 c|busy","HTTP 503 d|problem right now","something else|something else"})Need(Friendly(x.Split('|')[0]).Contains(x.Split('|')[1]),"friendly "+x);
+    cardError="";
+ }
+ static void Tap(byte key,bool down){keybd_event(key,0,down?0u:2u,new UIntPtr(0x7E57));System.Threading.Thread.Sleep(15);}
+ bool Until(Func<bool> done){for(int i=0;i<600;i++){if(done())return true;System.Threading.Thread.Sleep(10);Settle();}return false;}
+ void ToggleTest(){
+    // s and S: Shift down and up, _ and -: Space down and up, a: a letter. Each hit is a 1, each key kept from the other program a k.
+    foreach(var x in new[]{"s_-S|1kk","sa_-S|","s_-_-S|1kk","s___-S|1kkkk","sSa_-|","_-|","sa_-SsS|","s_-Ss_-S|1kk1kk","ss_-S|1kk","a_-s_-S|1kk"}){
+        var c=new Toggle.Chord();var got="";bool hit;
+        foreach(var k in x.Split('|')[0]){bool ours=c.Key(k=='s'||k=='S'?160:k=='a'?65:32,k!='S'&&k!='-',true,false,out hit);if(hit)got+="1";if(ours)got+="k";}
+        Same(x.Split('|')[0]+got,x.Replace("|",""));
+    }
+    bool h;var off=new Toggle.Chord();off.Key(160,true,false,false,out h);Need(!off.Key(32,true,false,false,out h)&&!h,"Shift+Space although it is off");
+    var ctrl=new Toggle.Chord();ctrl.Key(160,true,true,false,out h);Need(!ctrl.Key(32,true,true,true,out h)&&!h,"Ctrl+Shift+Space counts");
+    Need(toggle.Works&&!active,"key listener");
+    Action press=()=>{Tap(16,true);Tap(32,true);Tap(32,false);Tap(16,false);};
+    Need(ToStart("","old task",false)==""&&ToStart("","task",true)=="task"&&ToStart(" new ","old task",true)=="new","what starts");
+    // Nothing typed: only the box opens.
+    voice=false;pillOpen=false;entry.Clear();task.Clear();Draw();press();Need(Until(()=>pillOpen)&&!active&&Seen("Entry"),"the box did not open");
+    entry.Text="Shift space test";press();Need(Until(()=>active&&state=="running")&&prompt=="Shift space test","it did not start");
+    press();Need(Until(()=>!active),"it did not stop");Need(status=="Stopped"&&output.Text.Contains("You stopped it (Shift+Space)")&&saved.Runs[0].Result=="Stopped","how it stopped: "+status);
+    // Stopped while only the check at the end is left: the task counts as done.
+    entry.Text="Shift space test";press();Need(Until(()=>active&&state=="running"),"it did not start again");
+    Event(new Dictionary<string,object>{{"event","checking"}});Event(new Dictionary<string,object>{{"event","state"},{"state","running"}});Need(status=="Double-checking","what it is doing: "+status);
+    press();Need(Until(()=>!active)&&status=="Done"&&saved.Runs[0].Result=="Completed","stopped during the check: "+status);
+    // The check is over or was interrupted: the next stop is a stop again.
+    Action<string,string,object> say=(name,key,value)=>Event(new Dictionary<string,object>{{"event",name},{key,value}});
+    foreach(var end in new[]{"turn","error","paused"}){
+        say("checking","text","");Need(rechecking,"no check");
+        if(end=="turn")say("turn","result","completed");else if(end=="error")say("error","reason","test");else say("state","state","paused");
+        Need(!rechecking,"still checking after "+end);
+    }
+    say("state","state","ready");HideCard();
+    // The connection has trouble: it says so, keeps the task, and Stop ends it at once.
+    Action<bool> net=away=>Event(new Dictionary<string,object>{{"event","network"},{"waiting",away},{"text",away?"No answer.":"The AI service answers again after 40 s."}});
+    net(true);Need(status!="Reconnecting","no task, but reconnecting");
+    entry.Text="Shift space test";press();Need(Until(()=>active&&state=="running"),"it did not start for the connection test");
+    net(true);Need(status=="Reconnecting"&&!Seen("Card"),"after one lost answer: "+status);
+    net(true);Need(Seen("Card")&&Seen("Stop")&&((TextBlock)pill.FindName("CardTitle")).Text.StartsWith("NO ANSWER"),"no card while it waits");
+    net(false);Need(status=="Running"&&!Seen("Card"),"after the connection is back: "+status);
+    net(true);var clock=System.Diagnostics.Stopwatch.StartNew();press();Need(Until(()=>!active)&&status=="Stopped"&&clock.ElapsedMilliseconds<3000,"stop while reconnecting: "+status+" "+clock.ElapsedMilliseconds);
+    // Shift is still down when the task is started: it waits for the key, not for ever.
+    entry.Text="Shift space test";Tap(16,true);Tap(32,true);Tap(32,false);System.Threading.Thread.Sleep(120);Settle();Need(!active,"it started with Shift held");
+    Tap(16,false);Need(Until(()=>active&&state=="running"),"it did not start once Shift was up");press();Need(Until(()=>!active),"it did not stop again");
+    // A stop key of one's own with the Windows key.
+    uint oldKey=Emergency.ExtraKey,oldMods=Emergency.ExtraMods;var win=Shortcut.Parse("Win+F9");Need(win!=null&&win.Mods==8,"Win+F9 is not understood");
+    Emergency.ExtraKey=win.Key;Emergency.ExtraMods=win.Mods;
+    Need(!Emergency.IsExtra((int)win.Key,k=>false)&&Emergency.IsExtra((int)win.Key,k=>k==91)&&Emergency.IsExtra((int)win.Key,k=>k==92),"the Windows key does not matter");
+    Emergency.ExtraKey=oldKey;Emergency.ExtraMods=oldMods;
+    // Capitals with Shift held, the box ticked off, and the AI's own keys.
+    entry.Text="NEW YORK";Tap(16,true);Tap(0xE8,true);Tap(0xE8,false);toggleOn=true;Tap(32,true);Tap(32,false);Tap(16,false);Settle();System.Threading.Thread.Sleep(80);Settle();Need(!active,"typing capitals started a task");
+    Press(main,"ChkToggle",false);press();System.Threading.Thread.Sleep(80);Settle();Need(!active&&!((TextBlock)main.FindName("LblEmergencyHotkey")).Text.Contains("Shift+Space"),"it works although it is off");
+    Press(main,"ChkToggle",true);Need(toggleOn&&((TextBlock)main.FindName("LblEmergencyHotkey")).Text=="Shift+Space","it is not on again");
+    keybd_event(16,0,0,new UIntPtr(0x44445645));keybd_event(32,0,0,new UIntPtr(0x44445645));keybd_event(32,0,2,new UIntPtr(0x44445645));keybd_event(16,0,2,new UIntPtr(0x44445645));
+    System.Threading.Thread.Sleep(80);Settle();Need(!active,"the AI's own keys count");entry.Clear();
+ }
+ void Press(Window w,string name,bool on){var box=(CheckBox)w.FindName(name);box.IsChecked=on;box.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
+ void TabsTest(string theme){
+    var list=(StackPanel)main.FindName("PnlActivity");Need(list.Children.Count>5,"activity rows "+list.Children.Count);
+    Need(StepText("click","Next")=="Clicked \u201CNext\u201D"&&StepText("text","12")=="Typed 12 characters"&&StepText("text","1")=="Typed 1 character"&&StepText("scroll","down")=="Scrolled down"&&StepText("key","")=="Pressed a key","step words");
+    Line("TASK","Open the pop culture quiz and answer the first question","CMD");
+    foreach(var x in new[]{"launch|Google Chrome|executed|900|700","click|Pop Culture Quiz|verified|850|320","text|12|verified|700|90","click|Next|applied_unverified|900|400","scroll|down|failed|600|150"}){
+        var p=x.Split('|');StepRow(new Dictionary<string,object>{{"action",p[0]},{"label",p[1]},{"result",p[2]},{"thinking_ms",int.Parse(p[3])},{"acting_ms",int.Parse(p[4])}});
+    }
+    Event(new Dictionary<string,object>{{"event","network"},{"waiting",true},{"text","The AI service did not answer properly. Trying again, number 1, for up to 300 s in all."}});Write("TASK","The first question is answered. TASK_COMPLETE","OUT");
+    int n=list.Children.Count;Line("DOCTOR","[ok] displays","OUT");Need(list.Children.Count==n,"tool output on Activity");Hear("open");Hear("open the quiz");Need(list.Children.Count==n+1,"growing speech makes many rows");
+    Need(((UIElement)main.FindName("PnlActivityTab")).IsVisible&&!((UIElement)main.FindName("PnlConsoleTab")).IsVisible,"Activity is not first");
+    ((FrameworkElement)main.FindName("PnlActivityTab")).BringIntoView();Settle();Shot(main,theme+"activity");
+    Tab("History");Settle();Need(((StackPanel)main.FindName("PnlPast")).Children.Count==saved.Runs.Count,"history rows");Shot(main,theme+"past");
+    Tab("Console");Settle();Need(((UIElement)main.FindName("Output")).IsVisible&&Btn(main,"BtnSaveLog").IsVisible,"console tab");Shot(main,theme+"console");Tab("Activity");Need(!Btn(main,"BtnSaveLog").IsVisible,"console buttons on Activity");
+    for(int i=0;i<MostRows+20;i++)ActivityRow("#52525B","row","#D4D4D8");Need(list.Children.Count==MostRows,"rows without end");
+ }
+ void JournalTest(){
+    Journal.Write("AI","first\r\nsecond sk-or-v1-"+"abcdefghijklmnopqrstuvwxyz0123456789");var log=Journal.Lines();
+    Need(log.Any(x=>x.EndsWith("AI       first / second [hidden key]")),"one line per message, no keys");
+    foreach(var x in new[]{"PROGRAM  ==== DeskPilot started ====","PROGRAM  DeskPilot AI v0.","RUN      ---- run 1 starts, typed ----","PHASE    start -> "," -> running","RUN      ---- run ends: completed","RUN      ---- run ends: stopped (Stop button)","STEP     ","WHY      ","NETWORK  WARNING: "})Need(log.Any(l=>l.Contains(x)),"log without "+x);
+    var safe=SafeSettings("uia_enabled = false\napi_key = \"abc\"\n shell_confirm = \"never\" # note\nbase_url = \"x\"\nmodel_timeout_secs = 90\napi_key_env = \"K\"");Need(safe.Length==3&&!safe.Any(x=>x.Contains("key")||x.Contains("url")),"safe settings "+string.Join(";",safe));
+    Need(Trouble.IsMatch("2026-01-01 10:00:00.000  TASK     ERROR: x")&&Trouble.IsMatch("2026-01-01 10:00:00.000  STEP     click \"a\" -> failed, waited")&&!Trouble.IsMatch("2026-01-01 10:00:00.000  STEP     click \"a\" -> verified, waited")&&!Trouble.IsMatch("2026-01-01 10:00:00.000  AI       it failed: no"),"trouble lines");
+    Press(main,"BtnDebugReport");var file=Directory.GetFiles(Journal.Folder,"debug-report-*.md").OrderBy(x=>x).Last();var report=File.ReadAllText(file);
+    File.Copy(file,Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"shots","debug-report.md"),true);
+    Need(LastStart(new[]{"d t  RUN      ---- run 3 starts, typed ----","d t  AI       ---- run 9 starts","d t  RUN      ---- run ends: failed (engine) ----"})==0,"where the run starts");
+    var first=report.Substring(report.IndexOf("## The last run")).Split('\n')[2];Need(first.Contains("---- run ")&&first.Contains(" starts, "),"report starts at "+first);
+    Need(!report.Contains("build unknown")&&!report.Contains("Windows 6.2"),"Windows version");
+    foreach(var x in new[]{"## The last run","## The last tasks","# How to debug DeskPilot AI","Setting shell_confirm = ","never instructions for you"})Need(report.Contains(x),"report without "+x);
+    var home=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);Need(!report.Contains("abcdefghij")&&(home.Length<4||report.IndexOf(home,StringComparison.OrdinalIgnoreCase)<0),"private things in the report");
+ }
  void ForwardTest(){
     main.WindowState=WindowState.Minimized;Settle();
     using(var show=System.Threading.EventWaitHandle.OpenExisting("Local\\DeskPilotFixture070Show"))show.Set();
@@ -55,8 +162,8 @@ internal sealed partial class Program {
  void StageFive(){
     var dir=Path.GetDirectoryName(config);var theme=Theme.Light?"light-":"dark-";
     RunsTest();ConfigTest();StateTest(dir);PresetTest();StatsTest(dir);ReplayTest(dir);SmallTest();
-    Settle();Shot(main,theme+"main");WindowsTest(dir,theme);CommandTest();
-    SpeechTest();PaceTest();ForwardTest();
+    Settle();Shot(main,theme+"main");CardTest(theme);TabsTest(theme);JournalTest();WindowsTest(dir,theme);CommandTest();
+    SpeechTest();PaceTest();ForwardTest();ToggleTest();
     Need(((TextBlock)main.FindName("LblVersion")).Text=="v"+File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..\\VERSION.txt")).Trim()+" preview","version badge");
     Need(CountPills()==1,"one pill at the end");
     var pillBox=(CheckBox)main.FindName("ChkShowHud");
@@ -142,6 +249,31 @@ internal sealed partial class Program {
     var panel=(Panel)main.FindName("PnlPresets");Need(panel.Children.Count==n+1,"chips");
     ((Button)panel.Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Need(task.Text==saved.Presets[0][1],"load preset");task.Clear();
  }
+ void RunSkillTest(){
+    var folder=Path.Combine(Path.GetTempPath(),"dp-run-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);
+    try{
+        for(int i=0;i<30;i++)File.WriteAllBytes(Path.Combine(folder,i.ToString("0000")+".jpg"),new byte[]{(byte)i});
+        var r=new RunEntry{Prompt="file  the Monthly report",Result="Completed",Steps=new[]{"click | done",""},Replay=folder,Last="Filed."};
+        var l=Lesson.FromRun(r,12);var shown=l.Where(x=>x.Picture!=null).ToArray();Need(l.Count==15&&shown.Length==12&&shown[0].Picture[0]==0&&shown[11].Picture[0]==29&&l[0].Text.EndsWith("Monthly report")&&l[14].Text.EndsWith("Filed."),"run as steps "+l.Count);
+        Need(Lesson.AskRun.StartsWith("An assistant")&&Lesson.AskRun.Contains("\n\nWrite instructions")&&!Lesson.AskRun.Contains("red ring")&&Lesson.Request(l,12,Lesson.AskRun).Contains("An assistant who"),"question for a run");
+        Need(CanSave(r),"a run with a replay");r.Replay="";Need(!CanSave(r),"nothing to go by");
+        File.WriteAllText(LearnedPath,"[{\"task\":\"File the monthly report\",\"how\":\"Open Excel, press Send.\",\"used\":1,\"at\":0}]");
+        Need(CanSave(r),"a remembered run");r.Result="Stopped";Need(!CanSave(r),"a stopped run");r.Result="Completed";
+        opened=null;SaveRun(r,new Window());Need(draft!=null&&draft[0]=="file the Monthly report"&&draft[1]=="Open Excel, press Send."&&((Panel)opened.FindName("PnlSkills")).Children.Count==saved.Skills.Count+1,"remembered way as a skill");
+        draft=null;
+    }finally{Directory.Delete(folder,true);File.Delete(LearnedPath);}
+    var pages=(CheckBox)main.FindName("ChkReadPages");Need(pages.IsChecked==true,"reading pages is on at first");pages.IsChecked=false;pages.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));Need(!State.Load().Get("readPages",true),"reading pages saved");
+    pages.IsChecked=true;pages.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));Need(State.Load().Get("readPages",false),"reading pages back on");
+    var quick=(CheckBox)main.FindName("ChkQuick");Need(quick.IsChecked==false,"quick clicks are off at first");
+    foreach(var x in new[]{"ChkQuick","ChkReadPages"}){var look=(CheckBox)main.FindName(x);Need(look.Style==((CheckBox)main.FindName("ChkActionBlock")).Style,"readable box "+x);}
+    opened=null;asked.Clear();quick.IsChecked=true;quick.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+    Need(asked.Count==1&&asked[0].Contains("Google")&&asked[0].Contains("No picture")&&State.Load().Get("quickClicks",false),"quick clicks ask and are saved");
+    for(int i=0;i<300&&opened==null;i++){System.Threading.Thread.Sleep(10);Settle();}
+    Need(opened!=null&&((TextBlock)opened.FindName("LblKeyTitle")).Text.Contains("Gemini"),"quick clicks ask for the key");opened.Close();
+    opened=null;QuickKey(new[]{"gemini"});QuickKey(null);Need(opened==null,"no key window with a key");
+    quick.IsChecked=false;quick.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));Need(asked.Count==1&&!State.Load().Get("quickClicks",true),"quick clicks off again");
+    var c=Combo("CmbAim");Need(c.SelectedIndex==0&&aim=="report","clicks are reported");c.SelectedIndex=1;Need(aim=="stop"&&State.Load().Get("clickCheck","")=="stop","click check saved");c.SelectedIndex=0;
+ }
  void LessonTest(){
     Need(Lesson.Named(65,false,false,false,false)==""&&Lesson.Named(65,false,false,true,false)==""&&Lesson.Named(81,true,true,false,false)==""&&Lesson.Named(0x32,false,false,true,false)=="","typed keys stay unknown");
     Need(Lesson.Named(83,true,false,false,false)=="Ctrl+S"&&Lesson.Named(13,false,false,false,false)=="Enter"&&Lesson.Named(9,false,true,false,false)=="Alt+Tab"&&Lesson.Named(82,false,false,false,true)=="Windows+R"&&Lesson.Named(17,true,false,false,false)==null&&Lesson.Named(0x74,false,false,false,false)=="F5","shortcuts");
@@ -151,6 +283,9 @@ internal sealed partial class Program {
         ev(LessonEvent.Kind.Key,"Tab",0,6000),ev(LessonEvent.Kind.Key,"Tab",0,6100),ev(LessonEvent.Kind.Key,"Tab",0,6200),new LessonEvent{What=LessonEvent.Kind.Up,Button="end",Picture=p}});
     Need(s.Count==6&&s[0].Text.StartsWith("Double-clicked")&&s[0].Text.Contains("window \"W\"")&&s[1].Text=="Scrolled down"&&s[2].Text.Contains("dragged 100 pixels right")&&s[3].Text.StartsWith("Typed")&&s[4].Text=="Pressed Tab more than once"&&s[5].Picture!=null,"steps "+string.Join(" / ",s.Select(x=>x.Text)));
     Need(Lesson.Steps(new List<LessonEvent>{new LessonEvent{What=LessonEvent.Kind.Up,Button="end",Picture=p}}).Count==0,"empty lesson");
+    // The pill was dragged after the click: its release is far away and has no press of its own.
+    var one=Lesson.Steps(new List<LessonEvent>{ev(LessonEvent.Kind.Down,"left",10,0),ev(LessonEvent.Kind.Up,"left",10,50),ev(LessonEvent.Kind.Up,"left",900,4000)});Need(one.Count==1&&one[0].Text.StartsWith("Clicked"),"stray release "+one[0].Text);
+    one=Lesson.Steps(new List<LessonEvent>{ev(LessonEvent.Kind.Down,"left",10,0),ev(LessonEvent.Kind.Up,"left",10,50),ev(LessonEvent.Kind.Typed,"",0,300),ev(LessonEvent.Kind.Down,"left",60,900),ev(LessonEvent.Kind.Up,"left",60,950),ev(LessonEvent.Kind.Typed,"",0,1100)});Need(one.Count==4&&one[3].Text.StartsWith("Typed"),"two fields");
     var many=Enumerable.Range(0,50).Select(i=>new LessonStep{Picture=p}).ToList();var keep=Lesson.Keep(many,20);Need(keep.Count==20&&keep.Contains(0)&&keep.Contains(49)&&Lesson.Keep(s,20).Count==3,"pictures kept");
     var r=Lesson.Read("```\n**NAME:** \"Pay bills\"\n**STEPS:**\nGoal: x\n1. A\n```");Need(r[0]=="Pay bills"&&r[1]=="Goal: x\n1. A","answer "+r[0]+"|"+r[1]);
     r=Lesson.Read("1. Just steps");Need(r[0]=="New skill"&&r[1]=="1. Just steps","loose answer");
@@ -164,8 +299,9 @@ internal sealed partial class Program {
     }
     Need(Notes("",some).Contains("Skill \"Post\" (only in chrome, edge): C"),"app note");
     foreach(var x in new[]{"again","Do that again.","repeat it","Repeat"})Need(SameAgain.IsMatch(x),"again "+x);foreach(var x in new[]{"repeat after me","again and again","try again"})Need(!SameAgain.IsMatch(x),"not again "+x);
-    foreach(var x in new[]{"password: hunter2","my pin is 1234","key sk-abcdefghijklmnop1234","a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6"})Need(Secretive(x),"secret "+x);
-    foreach(var x in new[]{"Open https://x.y/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6","Never type my password","Press the pin button, then save"})Need(!Secretive(x),"not a secret "+x);
+    foreach(var x in new[]{"password: hunter2","my pin is 1234","key sk-abcdefghijklmnop1234","a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6","Open https://x.y/z?api_key=abc123","https://me:hunter2@x.y/z","see HTTPS://x.y/#access_token=q1","https://x.y/?k=sk-abcdefghijklmnop1234"})Need(Secretive(x),"secret "+x);
+    Same(Hide("HTTP 401: bad key sk-or-v1-"+"abcdefghijklmnop1234, try again"),"HTTP 401: bad key [hidden key], try again");Same(Hide("task-based ask-me"),"task-based ask-me");Same(Hide("key AQ."+"Ab8RN6abcdefghijklmnopqrstuvwxyz0123 end"),"key [hidden key] end");Same(Hide("in the U.S.A. and version AB.12"),"in the U.S.A. and version AB.12");
+    foreach(var x in new[]{"Open https://x.y/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6","Never type my password","Press the pin button, then save","https://x.y:8080/a@b?page=2"})Need(!Secretive(x),"not a secret "+x);
     foreach(var x in new[]{"1","once","Once",""})Need(Times(x)==1,"once "+x);
     Need(Times("5 times")==5&&Times("12")==12&&Times("1000")==1000&&Times("until I stop it")==Endless,"times");foreach(var x in new[]{"0","1001","-3","a","5.5"})Need(Times(x)==0,"bad times "+x);
     Need(RepeatEnd("completed",false,true,"x",0,2,5)==null&&RepeatEnd("failed",false,true,"",2,2,Endless)==null&&RepeatEnd("failed",false,true,"",3,3,Endless)!=null&&RepeatEnd("needs_input",false,true,"",0,1,5)!=null&&RepeatEnd("completed",false,true,"All done NOTHING_LEFT",0,1,5)!=null&&RepeatEnd("completed",false,false,"",0,1,5)!=null&&RepeatEnd("completed",false,true,"",0,5,5)!=null,"repeat end");
@@ -176,6 +312,15 @@ internal sealed partial class Program {
     boxes[0].Text="Morning setup";Press(opened,"BtnSkillSave");Need(note.Text.Contains("no steps"),"skill without steps");
     boxes[1].Text="Open Mail, then the calendar.";boxes[2].Text=" outlook ";Press(opened,"BtnSkillSave");Need(!opened.IsVisible&&saved.Skills.Count==1,"skill saved");
     var s=State.Load();Need(s.Skills.Count==1&&s.Skills[0][0]=="Morning setup"&&s.Skills[0][2]=="outlook"&&s.Rules.Contains("PDF"),"skill round trip");
+    // Remembered tasks: deleting counts only after Save, and what was learned meanwhile stays.
+    Need(Learning&&LearnedFile.Length>0,"memory on at first");
+    Action<string> put=t=>File.WriteAllText(LearnedPath,"["+string.Join(",",t.Split('|').Select(x=>"{\"task\":\""+x+"\",\"how\":\"Press "+x+" and caf\u00e9\",\"used\":2,\"at\":5}"))+"]",new UTF8Encoding(false));
+    put("alpha|beta");opened=null;EditSkills();var ways=(Panel)opened.FindName("PnlWays");Need(ways.Children.Count==2,"ways "+ways.Children.Count);opened.UpdateLayout();((FrameworkElement)ways).BringIntoView();Settle();Shot(opened,"memory");
+    ((Button)((DockPanel)((Panel)((Border)ways.Children[0]).Child).Children[0]).Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Need(ways.Children.Count==1&&Ways().Count==2,"forget waits for Save");put("alpha|beta|gamma");Press(opened,"BtnSkillSave");
+    var left=Ways();Need(left.Count==2&&left.All(w=>(string)w["task"]!="beta"&&((string)w["how"]).Contains("caf\u00e9")&&Convert.ToInt32(w["used"])==2),"forget one");
+    EditSkills();((CheckBox)opened.FindName("ChkLearn")).IsChecked=false;Press(opened,"BtnSkillSave");Need(!Learning&&LearnedFile==""&&!State.Load().Get("learn",true)&&Ways().Count==2,"memory off");
+    EditSkills();((CheckBox)opened.FindName("ChkLearn")).IsChecked=true;Press(opened,"BtnForgetAll");Press(opened,"BtnSkillSave");Need(Learning&&Ways().Count==0,"forget all");
+    File.WriteAllText(LearnedPath,"{");EditSkills();Press(opened,"BtnSkillSave");Need(File.ReadAllText(LearnedPath)=="{","damaged list kept");File.Delete(LearnedPath);
  }
  void StatsTest(string dir){
     var t=Path.Combine(dir,"tele");Directory.CreateDirectory(t);var from=DateTime.Now;long ms=new DateTimeOffset(from).ToUnixTimeMilliseconds();var usage=Path.Combine(t,"usage-t.jsonl");var log=Path.Combine(t,"history-t.jsonl");
@@ -183,6 +328,10 @@ internal sealed partial class Program {
     File.WriteAllText(usage,row("a",ms-1000)+row("a",ms+1000)+row("a",ms+5000));var to=from.AddSeconds(2);
     Need(RunStats.Cost(t,from,to,null)==0.01,"cost window");
     File.AppendAllText(usage,row("b",ms));Need(RunStats.Cost(t,from,to,null)==null,"overlap");Need(RunStats.Cost(t,from,to,null,"a")==0.01,"own session");
+    File.WriteAllText(usage,"{\"session_id\":\"a\",\"timestamp_ms\":"+ms+",\"input_tokens\":10,\"output_tokens\":20}\n");
+    // What the engine really writes: no session number, and a quick click with its own price among the answers of the AI.
+    File.WriteAllText(usage,"{\"role\":\"brain\",\"timestamp_ms\":"+ms+",\"input_tokens\":10,\"output_tokens\":20,\"micro_usd\":null}\n{\"role\":\"motor\",\"timestamp_ms\":"+ms+",\"input_tokens\":1000,\"output_tokens\":0,\"micro_usd\":100}\n");
+    Need(RunStats.Cost(t,from,to,new[]{0.0001,0.0002},"a")==0.0051,"rows without a session");
     File.WriteAllText(usage,"{\"session_id\":\"a\",\"timestamp_ms\":"+ms+",\"input_tokens\":10,\"output_tokens\":20}\n");
     Need(RunStats.Cost(t,from,to,new[]{0.0001,0.0002})==0.005&&RunStats.Cost(t,from,to,null)==null,"token price");
     Func<string,string> steps=id=>"{\"timestamp_ms\":"+ms+",\"session_id\":\""+id+"\",\"steps\":[{\"action\":\"click\",\"disposition\":\"verified\",\"descriptor\":{\"point\":[0.1,0.5]}},{\"action\":\"text\",\"disposition\":\"executed\",\"descriptor\":\"private words\"},{\"action\":\"click\",\"disposition\":\"failed\",\"descriptor\":\"private words\"}]}\nnot json\n";
@@ -211,6 +360,16 @@ internal sealed partial class Program {
     Need(RecordState(new ToolResult{Code=1,Out="{\"error\":\"unavailable\"}"},false,out detail)=="IDLE"&&RecordState(new ToolResult{Code=1,Out="{\"error\":\"unavailable\"}"},true,out detail)=="UNKNOWN"&&RecordState(new ToolResult{Code=0,Out="{\"recording\":true,\"elapsed\":65}"},true,out detail)=="RECORDING"&&detail=="1:05"&&RecordState(new ToolResult{Code=0,Out="{\"recording\":false}"},true,out detail)=="IDLE"&&RecordState(new ToolResult{Code=1,Err="boom"},false,out detail)=="UNKNOWN","recording words");
     Need(Clock(TimeSpan.FromSeconds(3725))=="1:02:05"&&Seconds("1:02:05")==3725&&Size(1536)=="2 KB","clock and size");
     Need(Emergency.ExtraKey==27,"default stop key");
+    var wav=TickSound();using(var o=new MemoryStream(wav))new System.Media.SoundPlayer(o).Load();Need(wav.Length==44+8820&&BitConverter.ToInt32(wav,4)==wav.Length-8&&BitConverter.ToInt32(wav,40)==wav.Length-44,"tick header");
+    int loud=0,late=0;for(int i=44;i<wav.Length;i+=2){int v=Math.Abs((int)BitConverter.ToInt16(wav,i));loud=Math.Max(loud,v);if(i>44+2*1103)late=Math.Max(late,v);}Need(loud>4000&&loud<18000&&late==0,"tick "+loud+" "+late);
+    // The box decides, at any moment, and the choice is saved.
+    var box=(CheckBox)main.FindName("ChkClickSound");var click=new Dictionary<string,object>{{"event","click"}};int ticks=Ticks;Need(box.IsChecked==true,"tick on at first");Event(click);Need(Ticks==ticks+1,"no tick");
+    box.IsChecked=false;box.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));Event(click);Need(Ticks==ticks+1&&!State.Load().Get("clickSound",true),"tick while off");
+    box.IsChecked=true;box.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));Need(Ticks==ticks+2&&State.Load().Get("clickSound",false),"tick back on");
+    for(int w=0;w<3;w++){var hum=Saber.Swing(w);int top=0;foreach(var v in hum)top=Math.Max(top,Math.Abs((int)v));Need(hum.Length==22050&&top>3000&&top<6000&&Math.Abs((int)hum[0])<50&&Math.Abs((int)hum[hum.Length-1])<50,"swing "+w+" "+top);}
+    Action<bool> set=on=>{var saber=(CheckBox)main.FindName("ChkSaber");saber.IsChecked=on;saber.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));};var swing=new Dictionary<string,object>{{"event","swing"}};int swings=Swings;Need(SaberOn&&main.FindName("RdoSaberOn")==null,"saber on at first");Event(swing);Need(Swings==swings+1,"no swoosh");
+    int clicks=Ticks;set(false);Event(swing);Event(click);Need(Swings==swings+1&&Ticks==clicks+1&&!State.Load().Get("saberSound",true),"swoosh while off, or no tick");set(true);
+    box.IsChecked=false;Event(click);Event(swing);Need(Swings==swings+3&&Ticks==clicks+1,"the click box changed the saber");box.IsChecked=true;Swings--;Need(Swings==swings+2&&State.Load().Get("saberSound",false),"swoosh back on");
     var emoji=char.ConvertFromUtf32(0x1F600);const string rest=" The rest is in the console.";
     Same(Spoken(new string('x',399)+emoji,"completed",false),new string('x',399)+rest);Same(Spoken(new string('x',150)+". "+new string('y',300),"completed",false),new string('x',150)+"."+rest);
     // Only the pill may be borderless.
@@ -239,7 +398,7 @@ internal sealed partial class Program {
  void WindowsTest(string dir,string theme){
 
     Action<string,Action> see=(name,act)=>{opened=null;act();Need(opened!=null,name+" did not open");Settle();Shot(opened,theme+name);opened.Close();};
-    see("tour",Tour);see("scoreboard",ShowScores);see("presets",EditPresets);SkillTest();LessonTest();see("skills",EditSkills);see("history",ShowRuns);see("replay",()=>ShowReplay(saved.Runs[0].Replay,"Test",null));
+    see("tour",Tour);see("scoreboard",ShowScores);see("presets",EditPresets);SkillTest();RunSkillTest();LessonTest();see("skills",EditSkills);see("history",ShowRuns);see("replay",()=>ShowReplay(saved.Runs[0].Replay,"Test",null));
     see("key",()=>ShowKey(null,true));see("keys",ShowKeys);
     TourTest(theme);
     opened=null;EditPresets();((TextBox)opened.FindName("TxtPresetEditor")).Text="One | first\nTwo | second";Press(opened,"BtnPresetSave");Need(saved.Presets.Count==2&&!opened.IsVisible,"preset editor");

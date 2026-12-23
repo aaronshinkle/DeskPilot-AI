@@ -5,10 +5,13 @@
 mod commands;
 
 mod engine;
+mod front;
 mod model;
 mod pill;
+mod teach;
 mod theme;
 mod ui;
+mod voice;
 mod watchdog;
 
 use deskpilot_app_core::state::default_path;
@@ -42,8 +45,8 @@ fn main() -> ExitCode {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!("DeskPilot AI {APP_VERSION}"))
-            .with_inner_size([960.0, 760.0])
+            .with_title(pill::main_window_title())
+            .with_inner_size([960.0, 800.0])
             .with_min_inner_size([720.0, 540.0])
             .with_decorations(true),
         ..Default::default()

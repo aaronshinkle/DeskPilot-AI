@@ -48,7 +48,7 @@ One OpenRouter key works for every model in the list. You can also use keys from
   new TourPage{Group="START HERE",Title="Your first task",Where="Task",Text=@"1. Click in the **Task Prompt** box and type what you want.
 2. Click **Run Task** or press Enter. Shift+Enter starts a new line.
 3. Take your hand off the mouse and watch. The small bar at the top of the screen, called the pill, shows what is happening.
-4. When it is done, the answer appears in the card under the prompt box and in the console at the bottom.
+4. Every step shows in the **Activity** tab at the bottom. When it is done, the answer appears in a small card at the pill and under the prompt box.
 # Try one of these
 > Take a screenshot and describe what is currently on my screen.
 > Open Notepad and type: Hello from DeskPilot AI.
@@ -58,6 +58,7 @@ The first one only looks at the screen, so it is the safest way to check that yo
 Sometimes the AI stops and needs you, for example at a sign-in page. Do that part yourself, or change the task, and run it again."},
   new TourPage{Group="START HERE",Title="How to stop it",Where="Run",Text=@"Learn this before you give it anything important. Each of these ends the task:
 |Stop button|On the pill, and in the main window. There, the red Emergency Stop takes the place of Run Task while a task runs|
+|Shift+Space|The easy one. Works in any window: press Shift, then Space. The same keys also start a task|
 |Escape|Works in any window while a task runs|
 |Ctrl+Alt+Shift+Escape|The emergency stop. It works in any window, even when DeskPilot seems stuck|
 # Pause instead
@@ -111,6 +112,7 @@ With Small and Large, your voice never leaves this PC.
 * **Text Only** turns the microphone off right away.
 * Say website names clearly, with the ending: ""go to drudgereport dot com"".
 * Background noise is ignored while a task runs.
+* You can add to a task or correct it while it runs, and refer to what you asked before: ""keep going"", ""no, the other one"".
 * Untick **Speak replies** if you don't want answers read aloud."},
   new TourPage{Group="EVERY DAY",Title="Instant commands",Where="Task",Text=@"Some short commands don't need the AI. DeskPilot does them at once, and they are free. Type or say one **on its own**:
 |scroll down, scroll up|Also ""scroll down 10""|
@@ -166,7 +168,12 @@ GPT-6.1 Terra with **Fastest + fast lane**. It costs about $2/$10 that way."},
 |Run History|The cost of each run|
 |Usage / Cost|A summary in the console|
 |The company's website|The real bill. DeskPilot's numbers are estimates|"},
-  new TourPage{Group="DO MORE",Title="Memory and skills",Where="BtnSkills",Press="BtnSkills",Label="Open Memory & Skills",Text=@"The AI forgets everything when a task ends. **Memory & Skills** gives it what it should always know.
+  new TourPage{Group="DO MORE",Title="Memory and skills",Where="BtnSkills",Press="BtnSkills",Label="Open Memory & Skills",Text=@"By itself the AI forgets everything when a task ends. **Memory & Skills** gives it what it should know.
+# Remembered tasks
+This works by itself. When a task of several steps is done, the AI notes the quickest way to do it again. Ask for the same or a very similar task later, and it gets that note.
+* The console says **Remembered how this was done**, and later **Done before. Using what worked then.**
+* The notes stay on this PC. A note goes to the AI only when it fits your task.
+* If a note is wrong, click **Forget** next to it. To turn all of this off, untick **Remember how tasks were done**.
 # Standing instructions
 Things that are true for every task. For example:
 * Always use Chrome, not Edge.
@@ -207,7 +214,7 @@ Click **Repeat** on the pill while a task runs to keep doing it. Click it again 
 * the AI says there is nothing left to do,
 * it needs you, or
 * three rounds in a row fail.
-Stop, Escape and the emergency keys end all of it.
+Stop, Shift+Space, Escape and the emergency keys end all of it.
 ! Watch the first two or three rounds. A small mistake that is repeated 100 times is a big one."},
   new TourPage{Group="DO MORE",Title="Presets and earlier prompts",Where="PnlPresets",Press="BtnEditPresets",Label="Edit presets",Text=@"# Presets
 The chips under the prompt box hold tasks you use often. Click one to put it in the box.
@@ -222,6 +229,7 @@ The chips under the prompt box hold tasks you use often. Click one to put it in 
 * **Watch Replay** plays back small pictures of the screen, about one per second. This is the best way to see what went wrong.
 * **Load Prompt** puts the task back in the box so you can improve it.
 * **Run Again** does it once more.
+* **Save as Skill** turns a run that worked into steps you can check, name and use again.
 # Replays
 They stay on this PC, and only the newest 20 are kept. Untick **Record replays** to turn them off. Password manager programs are greyed out in them.
 # The Scoreboard
@@ -251,35 +259,37 @@ When it asks, a card with **Confirm** and **Cancel** appears. You have 60 second
 * Messages to other people. Ask for a draft and send it yourself.
 * Statements you have to confirm personally, tests, and ""I am not a robot"" checks. Do these yourself.
 AI models make mistakes. Stay nearby, and check the result."},
-  new TourPage{Group="HELP",Title="When something goes wrong",Where="BtnDoctor",Press="BtnDoctor",Label="Run Doctor Check",Leave=true,Text=@"|Nothing happens|Look at the console at the bottom. It says why a task ended. Then click **Doctor Check**.|
+  new TourPage{Group="HELP",Title="When something goes wrong",Where="BtnDoctor",Press="BtnDoctor",Label="Run Doctor Check",Leave=true,Text=@"|Nothing happens|Look at the **Activity** tab at the bottom. Red and yellow lines say what went wrong. Then click **Doctor Check**.|
 |Problem with the key or credit|Open **API Keys** and save the key again. Check your credit on the company's website.|
-|It is slow|Set Speed to Fastest and try GPT-6.1 Terra or another small model.|
+|It is slow|Set Speed to Fastest and try GPT-6.1 Terra or another small model. With a Google Gemini key, also try **Quick clicks** in Quick Config.|
 |Clicks miss|Maximize the window and set the page zoom to 100% or more. Try another model and compare on the Scoreboard.|
-|It stops too early|Read the last line of the run. Say more clearly when the task is finished.|
+|It stops too early|After longer tasks DeskPilot asks the AI once whether everything is done. If it still stops, say more clearly when the task is finished, for example: until the results page.|
 |It goes round in circles|Stop it. Say which button or box to use, or set Speed to Balanced.|
 |It does not hear you|Check that the microphone is not muted and that Windows uses the right one. Watch the moving bars.|
 |It hears the wrong words|Choose Large speech, or type names and web addresses.|
 |A task seems stuck|Press Ctrl+Alt+Shift+Escape. If it still hangs, use **Kill Stuck DeskPilot AI**.|
 # Asking someone for help
-**Save Log** saves the console as a text file. Read it first: it contains your tasks."},
+**Debug Report** saves the story of the last run in one file, with a guide for the AI that reads it. Give that file to any AI and ask what went wrong. Read it first: it contains your tasks and the AI's answers, but no keys."},
   new TourPage{Group="HELP",Title="Keys and buttons at a glance",Text=@"# Keys
 |Enter|Run the task|
 |Shift+Enter|New line in the prompt box|
+|Shift+Space|Stop the task. When nothing runs: start what you typed, or open the box to type. In Voice Mode: start listening|
 |Escape|Stop the task|
 |Ctrl+Alt+Shift+Escape|Emergency stop, from any window|
 |Ctrl+Alt+Space|Speak a task, from any window (or Ctrl+Alt+V)|
 |Ctrl+Click in History|Run an earlier task right away|
 # Other buttons in the main window
 @>Light mode|Switches between the dark and the light look.
-@>Quick Config|The Speed box, and the time limit for each reply. **Save** keeps a changed limit.
+@>Quick Config|The Speed box, the Clicks box (report or stop clicks that would hit the wrong thing), looking things up without the browser, quick clicks with a Google key, and the time limit for each reply. **Save** keeps a changed limit.
 @>Doctor Check|Tests the settings, the key and the speech service.
 @>Agent History|The engine's own list of sessions.
 @>Open Config|All settings as a text file, for experts.
 @>Terminal UI|The engine in a text window, for experts.
+@>Shift+Space starts/stops|Turn it off if another program needs these keys. Excel uses them to select a row.
 @>Kill Stuck|Ends DeskPilot processes that were left behind."},
   new TourPage{Group="HELP",Title="You are ready",Where="BtnTour",Text=@"# Your first half hour
 1. Run the screenshot task to check your key.
-2. Press Escape during a task once, so you know how stopping feels.
+2. Press Shift+Space during a task once, so you know how stopping feels.
 3. Try a task on a website you know.
 4. Do the same task with a second model and look at the Scoreboard.
 5. Write one standing instruction.

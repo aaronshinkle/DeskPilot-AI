@@ -905,6 +905,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-scanner",
+ "windows 0.62.2",
  "windows-sys 0.101.0",
  "x11rb 0.14.0",
  "xxhash-rust",
@@ -922,12 +923,14 @@ dependencies = [
 name = "deskpilot-linux-app"
 version = "0.8.0"
 dependencies = [
+ "base64 0.23.1",
  "clap",
  "deskdive",
  "deskpilot-app-core",
  "eframe",
  "egui",
  "futures",
+ "image",
  "reqwest",
  "serde",
  "serde_json",

@@ -55,42 +55,59 @@ pub(super) fn verify_focused_window_id(observation: &Observation, expected_id: &
     }
 }
 
-/// ShellExecute can start a process or hand off to an existing one. Pin the
-/// first unique process match and never switch windows or repeat the launch.
+/// ShellExecute can start a process or hand off to an existing one. A browser that is already open
+/// adds another window, which is then the one in front, so any window of the launched process in
+/// front counts. With only one window it is brought forward once. Never repeats the launch.
 pub(super) async fn reconcile_foreground(
     work: &mut work::Work,
     target: &str,
     receipt: Receipt,
 ) -> Result<Evidence, ControlError> {
-    use crate::desktop::{FocusMatch, win32_plan};
-
     work.last = None;
     let limit = work.ctx.deadline;
-    work.ctx.deadline = work
-        .ctx
-        .deadline
-        .min(receipt.completed_at + Duration::from_secs(5));
+    work.ctx.deadline = limit.min(receipt.completed_at + Duration::from_secs(5));
+    // Running out of time cancels whatever waited. Only this search may end by it: the picture
+    // for the model still has to be taken.
+    let token = work.ctx.cancellation_token.child_token();
+    let token = std::mem::replace(&mut work.ctx.cancellation_token, token);
+    let mut several = false;
+    let result = find_foreground(work, target, receipt, limit, &mut several).await;
+    work.ctx.deadline = limit;
+    work.ctx.cancellation_token = token;
+    match result {
+        Err(_) if several && !work.ctx.cancellation_token.is_cancelled() => {
+            Err(DesktopError::Backend("Ambiguous launch window".into()).into())
+        }
+        result => result,
+    }
+}
+
+async fn find_foreground(
+    work: &mut work::Work,
+    target: &str,
+    receipt: Receipt,
+    limit: Instant,
+    several: &mut bool,
+) -> Result<Evidence, ControlError> {
+    use crate::desktop::win32_plan;
+
     let poll = || async {
         tokio::time::sleep(Duration::from_millis(100)).await;
         Ok::<_, DesktopError>(())
     };
-    let id = loop {
+    let mut activated = false;
+    let mut settled = work.settle.is_none();
+    loop {
         let windows = work
             .wait(work.desktop.list_windows())
             .await?
             .ok_or_else(|| DesktopError::Unavailable("Window enumeration unavailable".into()))?;
-        match win32_plan::pick_launch_window(&windows, target)? {
-            FocusMatch::Unique(window) => break window.id.clone(),
-            FocusMatch::Ambiguous(_) => {
-                return Err(DesktopError::Backend("Ambiguous launch window".into()).into());
-            }
-            FocusMatch::None => work.wait(poll()).await?,
+        let own = win32_plan::launch_windows(&windows, target)?;
+        *several = own.len() > 1;
+        if own.is_empty() {
+            work.wait(poll()).await?;
+            continue;
         }
-    };
-
-    let mut activated = false;
-    let mut settled = work.settle.is_none();
-    loop {
         let frame = work.capture_raw(work.capture_request.clone(), None).await?;
         // Let the owner process takeover queued during capture or HUD restore
         // before we request activation or publish a foreground claim.
@@ -99,15 +116,18 @@ pub(super) async fn reconcile_foreground(
             Ok::<_, DesktopError>(())
         })
         .await?;
-        let verdict = verify_focused_window_id(&frame, &id);
-        if matches!(verdict, Verdict::Confirmed { .. }) && !settled {
-            // The window is there but may still be empty. Let it draw first.
-            settled = true;
-            work.ctx.deadline = limit.min(Instant::now() + Duration::from_secs(5));
-            work.settle(None, Instant::now()).await;
-            continue;
-        }
-        if matches!(verdict, Verdict::Confirmed { .. }) {
+        let front = own
+            .iter()
+            .map(|window| verify_focused_window_id(&frame, &window.id))
+            .find(|verdict| matches!(verdict, Verdict::Confirmed { .. }));
+        if let Some(verdict) = front {
+            if !settled {
+                // The window is there but may still be empty. Let it draw first.
+                settled = true;
+                work.ctx.deadline = limit.min(Instant::now() + Duration::from_secs(5));
+                work.settle(None, Instant::now(), None).await;
+                continue;
+            }
             let observation_id = frame.observation_id;
             work.last = Some(frame);
             return Ok(Evidence {
@@ -116,9 +136,10 @@ pub(super) async fn reconcile_foreground(
                 elapsed: receipt.started_at.elapsed(),
             });
         }
-        if activated {
+        if activated || own.len() > 1 {
             work.wait(poll()).await?;
         } else {
+            let id = own[0].id.clone();
             if !work.wait(work.desktop.focus_window_by_id(&id)).await? {
                 return Err(
                     DesktopError::Unavailable("Window activation unavailable".into()).into(),

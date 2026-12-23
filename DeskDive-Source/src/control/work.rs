@@ -5,13 +5,14 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     desktop::{
-        FocusMatch, InterventionSource, Primitive, TextEntryEvidence, focus::pick_focus_window,
+        FocusMatch, InterventionSource, Primitive, TextEntryEvidence, aim, focus::pick_focus_window,
     },
     models::{Check, Ctx, Decider, Motor, MotorGoal, OsPredicate, Verify, motor::telemetry},
     overlay::{
-        ConfirmPreview, HudContext, HudPresentation, PillState, ReviewPrompt, Scene,
+        CaptureStrategy, ConfirmPreview, HudContext, HudPresentation, PillState, ReviewPrompt, Scene,
         TrustedPresentation,
     },
+    reader,
 };
 
 use super::owner::session::Location;
@@ -23,6 +24,10 @@ pub(super) struct Work {
     pub post_action: PostAction,
     /// How long the screen may take to react before `after` takes its picture.
     pub settle: Option<super::settle::Patience>,
+    /// A large part of the screen changed after the action and then came to rest.
+    pub turned: bool,
+    /// The screen before the mouse set out to click, and once it had arrived.
+    pub looks: Vec<Observation>,
     pub entry: Option<TextEntryEvidence>,
     pub enter_without_review: bool,
     /// The keys mean something else outside a browser ("next tab"), unlike keys the user named.
@@ -40,6 +45,12 @@ pub(super) struct Work {
     /// Client captures return to their own slot and never become Brain feedback.
     pub client_frame: bool,
     pub last: Option<Observation>,
+    /// The picture that a step of a group was planned from, which may be older than `last`.
+    pub planned_on: Option<Observation>,
+    /// The text field that this step's click went into.
+    pub field: Option<Rect>,
+    /// Whether what this step typed shows where it should.
+    pub shown: Option<bool>,
 }
 
 // A sequence of inconclusive tool results must not drive an unbounded
@@ -188,6 +199,7 @@ impl Work {
         let observation = self.capture_raw(request.clone(), None).await?;
         self.capture_request = request;
         self.last = Some(observation.clone());
+        self.desktop.look_at_controls();
         Ok(observation)
     }
 
@@ -199,9 +211,27 @@ impl Work {
     }
 
     // A failed refresh after an input cannot leave its original frame current.
-    pub async fn after(&mut self, receipt: Receipt) -> Result<Observation, ResultMsg> {
+    pub async fn after(
+        &mut self,
+        receipt: Receipt,
+        clicked: Option<(i32, i32)>,
+    ) -> Result<Observation, ResultMsg> {
         let before = self.last.take();
-        self.settle(before.as_ref(), receipt.completed_at).await;
+        // The picture that ended the wait is as good as a new one, unless our own drawing is in it.
+        let settled = self.settle(before.as_ref(), receipt.completed_at, clicked).await;
+        self.turned = settled.as_ref().is_some_and(|(_, turned)| *turned);
+        if let Some((seen, _)) = settled
+            && !self.ctx.cancellation_token.is_cancelled()
+            && match self.overlay.hud_diagnostics() {
+                Some((_, strategy)) => strategy == CaptureStrategy::Native,
+                None => !self.overlay.supports_confirmation(),
+            }
+            && let Some(observation) = self.desktop.adopt(&seen, &self.capture_request)
+        {
+            self.last = Some(observation.clone());
+            self.desktop.look_at_controls();
+            return Ok(observation);
+        }
         self.capture(self.capture_request.clone())
             .await
             .map_err(|err| ResultMsg::AppliedUnverified {
@@ -353,6 +383,29 @@ impl Work {
     ) -> Result<(), ControlError> {
         let fresh = self.capture(self.capture_request.clone()).await?;
         gate::recheck(before, &fresh, pin).map_err(ControlError::ReviewRejected)
+    }
+
+    /// Whether the control that the model named is known to be somewhere else.
+    fn misses(&self, point: NormPoint, bounds: Rect) -> bool {
+        aim::named(point).zip(point.to_pixel(bounds).ok()).is_some_and(|(wanted, at)| {
+            matches!(
+                aim::check(&wanted, at, &self.desktop.controls()),
+                aim::Verdict::Other { .. } | aim::Verdict::Near { .. }
+            )
+        })
+    }
+
+    /// What to tell the model instead of clicking, when another control is at its point.
+    fn wrong_aim(&self, point: NormPoint, bounds: Rect) -> Option<String> {
+        let mode = aim::mode();
+        if mode == aim::Mode::Off {
+            return None;
+        }
+        let wanted = aim::named(point)?;
+        let verdict = aim::check(&wanted, point.to_pixel(bounds).ok()?, &self.desktop.controls());
+        let stop = mode == aim::Mode::Stop;
+        aim::report(&wanted, &verdict, stop);
+        aim::message(&verdict, bounds).filter(|_| stop)
     }
 
     async fn drive_fresh(
@@ -552,6 +605,19 @@ impl Work {
                 None,
             ));
         }
+        if let Update::SemanticAction { intent, target, .. } = &update
+            && intent == reader::INTENT
+        {
+            let page = self
+                .wait(async { Ok::<_, ModelError>(reader::fetch_for_task(target).await) })
+                .await?;
+            // The answer comes with a picture that is no older than the page.
+            self.capture(self.capture_request.clone()).await?;
+            return Ok(match page {
+                Ok(text) => ResultMsg::Read(text),
+                Err(reason) => ResultMsg::Failed(reason),
+            });
+        }
         // Looking closer at a point only needs a fresh picture. The model client enlarges the area.
         if matches!(
             update,
@@ -612,6 +678,12 @@ impl Work {
         let mut resolved_window_id: Option<String> = None;
         let mut grounded = false;
         let mut effect = String::new();
+        // Where a click went, in desktop pixels.
+        let mut clicked = None;
+        // What a click that does nothing was on.
+        let mut nearby = None;
+        // What a scroll that moves nothing means.
+        let mut ended: Option<String> = None;
         let (receipt, target_roi) = match update {
             Update::SemanticAction {
                 intent,
@@ -728,6 +800,10 @@ impl Work {
                             });
                         if name == "launch_app" && win32 {
                             let result = native::reconcile_foreground(self, &target, receipt).await;
+                            // Without a picture the model could not go on from here.
+                            if result.is_err() && !self.ctx.cancellation_token.is_cancelled() {
+                                let _ = self.capture(self.capture_request.clone()).await;
+                            }
                             return Ok(match result {
                                 Ok(evidence) => ResultMsg::Verified(evidence),
                                 Err(error) => ResultMsg::AppliedUnverified {
@@ -771,7 +847,69 @@ impl Work {
                     .await?,
                 None,
             ),
-            Update::Ready(action) => {
+            Update::Ready(mut action) => {
+                let mut id = None;
+                if let Action::Click { target, .. } = &mut action
+                    && let Target::Point(point) = *target
+                    && pin.is_none()
+                {
+                    id = crate::desktop::listing::chosen(point);
+                    if let Some(gone) = self.follow_target(&mut before, target, &mut id).await? {
+                        return Ok(gone);
+                    }
+                }
+                if let Action::Scroll { delta, .. } = &action {
+                    let (way, back) = if *delta < 0 { ("down", "up") } else { ("up", "down") };
+                    ended = Some(format!(
+                        "Nothing scrolled: the page most likely ends here. Do not scroll {way} again. Use what is visible now, or scroll {back}."
+                    ));
+                }
+                if let Action::Click { target, .. } = &mut action
+                    && let Target::Point(point) = *target
+                    && aim::wanted()
+                    && let Ok(at) = point.to_pixel(before.bounds)
+                    // The list is that of the window in front. It knows nothing of the taskbar.
+                    && let Some(inside) = before.active_window.as_ref().and_then(|w| w.bounds)
+                    && aim::contains(&inside, at)
+                    && self.desktop.in_front_at(at)
+                {
+                    let controls = self.desktop.controls();
+                    if pin.is_none()
+                        && let Some(better) = crate::models::motor::quick::mend(point, &controls, before.bounds)
+                    {
+                        *target = better;
+                    } else {
+                        nearby = aim::nearby(at, &controls, before.bounds);
+                    }
+                }
+                if let Action::Click { target, .. } = &mut action
+                    && let Target::Point(point) = *target
+                    && pin.is_none()
+                {
+                    // Before the mouse sets out: it must not rest on a wrong control and open its menu.
+                    if let Some(text) = self.wrong_aim(point, before.bounds) {
+                        // The ring would show where an earlier click landed, not this one.
+                        crate::desktop::mark::forget();
+                        return Ok(ResultMsg::Failed(text));
+                    }
+                    // Once more when it has arrived, as a page can start to slide in between.
+                    if self.settle.is_some() {
+                        self.apply(&before, Primitive::Move { point }).await?;
+                        if let Some(gone) = self.follow_target(&mut before, target, &mut id).await? {
+                            return Ok(gone);
+                        }
+                    }
+                }
+                if let Action::Click {
+                    target: Target::Point(point),
+                    ..
+                } = &action
+                    && aim::wanted()
+                    && let Ok(at) = point.to_pixel(before.bounds)
+                {
+                    self.field = aim::text_field(at, &self.desktop.controls())
+                        .filter(|_| !self.misses(*point, before.bounds));
+                }
                 effect = match &action {
                     Action::Click { .. } => "The requested target was clicked.",
                     Action::Drag { .. } => "The item moved to its destination.",
@@ -779,6 +917,9 @@ impl Work {
                     _ => "",
                 }
                 .into();
+                if let Action::Click { target: Target::Point(point), .. } = &action {
+                    clicked = point.to_pixel(before.bounds).ok();
+                }
                 grounded = true;
                 self.drive_fresh(&mut before, motion::goal(action)?, pin)
                     .await?
@@ -795,11 +936,15 @@ impl Work {
                 grounded.then(|| receipt.started_at.saturating_duration_since(started_at));
             return Ok(executed(receipt, grounding));
         }
-        let after = match self.after(receipt).await {
+        let after = match self.after(receipt, clicked).await {
             Ok(frame) => frame,
             Err(failure) => return Ok(failure),
         };
         let observation_id = after.observation_id;
+        if clicked.is_some() {
+            self.looks.insert(0, before.clone());
+        }
+        let line = clicked.map(|at| (before.clone(), after.clone(), at));
         let check = Check {
             target_roi,
             before,
@@ -826,6 +971,42 @@ impl Work {
                     });
                 }
             }
+        };
+        let verdict = match (verdict, line) {
+            (Verdict::Uncertain { .. }, Some((before, after, at)))
+                if crate::frame::mark_in_line(&before, &after, at) =>
+            {
+                Verdict::Confirmed { reason: "A mark changed in the line that was clicked".into() }
+            }
+            // Next at the bottom of a page: the button stays and everything above it is new.
+            (Verdict::Uncertain { .. }, Some(_)) if self.turned => {
+                Verdict::Confirmed { reason: "The page changed after the click".into() }
+            }
+            (Verdict::Uncertain { .. }, Some((_, after, at)))
+                if super::settle::caused(&self.looks, &after, at) =>
+            {
+                Verdict::Confirmed { reason: "Something changed right after the click".into() }
+            }
+            (verdict, _) => verdict,
+        };
+        if let Verdict::Uncertain { reason } = &verdict
+            && reason.starts_with("No visible change")
+        {
+            nearby = nearby.or(ended);
+        }
+        let verdict = match (verdict, nearby) {
+            (Verdict::Uncertain { reason }, Some(nearby)) => {
+                let effect = if reason.starts_with("No visible change") {
+                    "No effect"
+                } else {
+                    "The screen changed, but not where the click was"
+                };
+                crate::diary::note(format!("{effect}. {nearby}"));
+                Verdict::Uncertain {
+                    reason: format!("{reason}. {nearby}"),
+                }
+            }
+            (verdict, _) => verdict,
         };
         Ok(ResultMsg::Verified(Evidence {
             observation_id,

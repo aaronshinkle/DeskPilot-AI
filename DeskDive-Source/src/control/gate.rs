@@ -215,6 +215,22 @@ fn shell(text: &str) -> bool {
         })
 }
 
+/// Whether this label needs a confirmation. The owner approved plain Submit without one. What also
+/// pays, orders, sends or deletes still asks.
+pub(crate) fn needs_card(label: &str) -> bool {
+    const MONEY: [&str; 14] = [
+        "payment", "payments", "order", "orders", "bid", "offer", "donation", "transfer", "deposit",
+        "withdrawal", "bet", "trade", "refund", "subscription",
+    ];
+    let label = label.to_lowercase();
+    let words: Vec<&str> = label.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    if !words.contains(&"submit") {
+        return destructive(&label);
+    }
+    let rest: Vec<&str> = words.into_iter().filter(|word| *word != "submit").collect();
+    rest.iter().any(|word| MONEY.contains(word)) || destructive(&rest.join(" "))
+}
+
 pub(super) fn destructive(label: &str) -> bool {
     // These labels are often embedded in unsegmented button text.
     if [
@@ -297,6 +313,8 @@ pub(super) enum Effect {
 pub(super) fn effect(update: &Update) -> Effect {
     match update {
         Update::StillExport => Effect::StillExport,
+        // Reads the internet, touches nothing on the desktop.
+        Update::SemanticAction { intent, .. } if intent == crate::reader::INTENT => Effect::ReadOnly,
         Update::SemanticAction { .. } | Update::Block(_) => Effect::DesktopInput,
         Update::Ready(action) => match action {
             Action::Move { .. }
@@ -398,17 +416,16 @@ pub(super) fn requires_review(update: &Update) -> bool {
                 to: Target::Query(label),
                 ..
             },
-        ) => destructive(label),
+        ) => needs_card(label),
         Update::SemanticAction {
             intent,
             target,
             expected_effect,
         } => {
-            destructive(intent)
+            // Together: "Submit" may stand in one part and "payment" in another.
+            needs_card(&format!("{intent} {target} {expected_effect}"))
                 || shell(intent)
                 || shell(target)
-                || destructive(target)
-                || destructive(expected_effect)
                 || (intent.eq_ignore_ascii_case("clipboard_paste") && has_control_key(target))
         }
         Update::Block(block) => block
@@ -818,6 +835,31 @@ pub(super) fn recheck(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_submit_needs_no_card_and_everything_else_still_does() {
+        for free in ["Submit", "SUBMIT", "Submit answer", "submit the form", "Next"] {
+            assert!(!needs_card(free), "{free}");
+        }
+        for asks in [
+            "Submit payment", "Submit order", "Submit and pay", "Submit & send", "Submit offer", "Send", "Buy now",
+            "Delete", "Submit deletion, delete all", "\u{63d0}\u{4ea4}",
+        ] {
+            assert!(needs_card(asks), "{asks}");
+        }
+        let action = |intent: &str, target: &str, expected_effect: &str| {
+            requires_review(&Update::SemanticAction {
+                intent: intent.into(),
+                target: target.into(),
+                expected_effect: expected_effect.into(),
+            })
+        };
+        assert!(!action("click", "Submit", "The answer is accepted") && !action("submit", "quiz", ""));
+        assert!(action("Submit", "payment", "") && action("click", "Submit", "The order is placed"));
+        assert!(action("click", "Submit", "Send the message") && action("click", "Buy", ""));
+        // It still counts as a click when the model uses it as the name of an action.
+        assert!(destructive("submit"));
+    }
 
     fn obs_with(frame: image::RgbaImage) -> Observation {
         Observation {

@@ -4,16 +4,18 @@
 #[path = "../../src/main.rs"]
 mod commands;
 
-mod pace;
 mod speech;
 mod teach;
 
 use deskdive::{
     audio::{self, AudioBackend},
-    config::{AppConfig, EnvFileStore},
+    config::{AppConfig, EnvFileStore, RoleRoute, SecretValue},
     control::{ControlConfig, ControlHandle, DesktopClaim, SessionEvent, SessionState},
-    desktop::{self, DesktopBackend},
+    desktop::{self, DesktopBackend, aim, mark},
+    ending::{Ending, More},
     overlay::{self, Overlay, meter},
+    models::{brain, motor},
+    pace,
     telemetry::JsonlLedger,
 };
 use serde_json::{Value, json};
@@ -73,10 +75,6 @@ fn release(run: &Run) -> bool {
         .build()
         .is_ok_and(|rt| rt.block_on(desk.release_all_inputs()).is_ok())
 }
-/// Said with every request, typed or spoken: a website in one step instead of three, and no
-/// switch that is already right gets flipped to the wrong side.
-const HINTS: &str = "To go to a website, use open_url with its full https address instead of typing it. Before using a switch or tick box, look whether it is already as wanted; if so, leave it. Before reporting success, check in the newest picture that the result is really there. A plain grey area hides a password manager: ask the user to act there.";
-const STEPS: &str = "When you already know the next steps, send up to three together with action_block, for example click a field, type the text and press Enter. Do not include a click on something that only appears after an earlier step.";
 fn lookup(id: u64) -> Option<Arc<Run>> {
     SLOT.lock().ok()?.as_ref().filter(|r| r.id == id).cloned()
 }
@@ -132,15 +130,17 @@ pub unsafe extern "C" fn dp_start(
             events: Mutex::default(),
             desktop: Mutex::default(),
             #[cfg(feature = "fixture")]
-            fake: Arc::new(desktop::FakeDesktop::new()),
+            fake: Arc::new(desktop::FakeDesktop::new().striped()),
         });
         let r = run.clone();
         if std::thread::Builder::new().name("DeskPilot session".into()).spawn(move||{
+ deskdive::diary::keep_warnings();
  let result=catch_unwind(AssertUnwindSafe(||{
  let _mode=meter::ModeLease::acquire(r.voice).ok_or("busy")?;
  let rt=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|_|"runtime")?;
  rt.block_on(session(&r,path.into(),text,notes,rx,stop))
  }));
+ for text in deskdive::diary::rest(){r.emit(json!({"event":"log","text":text}));}
  match result {
  Ok(Ok(outcome))=>r.finish(outcome),
  // An error skips the normal ending, so let go of the inputs here.
@@ -231,10 +231,32 @@ async fn session(
     if std::env::var("DESKPILOT_STEPS").is_ok_and(|on| on == "1") {
         app.control.action_block_enabled = true;
     }
+    let quick_clicks = std::env::var("DESKPILOT_QUICK").is_ok_and(|on| on == "1");
+    motor::quick::set_on(quick_clicks);
+    if quick_clicks {
+        app.control.action_block_enabled = true;
+    }
+    aim::set_mode(match std::env::var("DESKPILOT_CLICKCHECK").as_deref() {
+        Ok("report") => aim::Mode::Report,
+        Ok("stop") => aim::Mode::Stop,
+        _ => aim::Mode::Off,
+    });
+    // A ring in the model's next picture, where its last click landed.
+    aim::forget_names();
+    mark::set_on(std::env::var("DESKPILOT_RING").is_ok_and(|on| on == "1"));
+    desktop::listing::set_on(std::env::var("DESKPILOT_LIST").is_ok_and(|on| on == "1"));
+    deskdive::reader::allow(std::env::var("DESKPILOT_READER").is_ok_and(|on| on == "1"));
     pace::apply(
         &mut app,
         &std::env::var("DESKPILOT_EFFORT").unwrap_or_default(),
     );
+    brain::loose::set_model(match &app.routing.brain {
+        RoleRoute::WithModel { model, .. } => model,
+        RoleRoute::Named(name) => {
+            let service = app.providers.get(name);
+            service.and_then(|s| s.model.as_deref()).unwrap_or_default()
+        }
+    });
     // People pause inside a sentence, above all before a name. 600 ms cut
     // "go to ... drudgereport.com" into separate requests.
     app.control.min_silence_ms = app.control.min_silence_ms.max(1400);
@@ -245,9 +267,21 @@ async fn session(
     let root = path.parent().ok_or("config directory")?;
     let _claim = DesktopClaim::try_acquire(&root.join("run")).map_err(|_| "desktop in use")?;
     let ledger = Arc::new(JsonlLedger::new(root.join("telemetry")).map_err(|_| "telemetry")?);
-    let (mut models, runtime, _) =
-        deskdive::embedded::bind_runtime(&app, &EnvFileStore::new(root.join("env")), ledger)
-            .map_err(|e| format!("model settings: {e}"))?;
+    let store = EnvFileStore::new(root.join("env"));
+    let costs = deskdive::telemetry::usage::auxiliary_usage_sink(ledger.clone());
+    let (mut models, runtime, _) = deskdive::embedded::bind_runtime(&app, &store, ledger)
+        .map_err(|e| format!("model settings: {e}"))?;
+    // The key goes from the key store to the one place that sends it, like the keys of the models.
+    let google = if quick_clicks {
+        let saved = store.lookup("gemini").ok().flatten();
+        saved.or_else(|| std::env::var("GEMINI_API_KEY").ok().map(SecretValue::new))
+    } else {
+        None
+    };
+    if quick_clicks && google.is_none() {
+        motor::quick::set_on(false);
+        r.emit(json!({"event":"quick","text":"No Google Gemini key is saved, so quick clicks are off for this task."}));
+    }
     if online {
         speech::HUSH.store(false, Ordering::Release);
         models.speech = Arc::new(speech::Online {
@@ -290,14 +324,22 @@ async fn session(
     if *stop.borrow() {
         return Ok("stopped");
     }
+    if let Some(key) = google {
+        models.motor = Arc::new(
+            motor::quick::Picker::new(models.motor, desk.clone(), key, Some(costs))
+                .map_err(|e| e.to_string())?,
+        );
+    }
     *r.desktop.lock().unwrap() = Some(desk.clone());
     // Ten seconds is too short to read a card that shows a long text.
     let settings = ControlConfig {
         review_timeout: Duration::from_secs(60),
         settle: true,
-        notes: format!("{notes}\n{HINTS} {}", if app.control.action_block_enabled { STEPS } else { "" })
-            .trim()
-            .into(),
+        // The window sets this to its own file while "remember how tasks were done" is on.
+        learned: std::env::var_os("DESKPILOT_LEARNED")
+            .filter(|file| !file.is_empty())
+            .map(Into::into),
+        notes: pace::notes(&notes, app.control.action_block_enabled),
         ..ControlConfig::from(&app)
     };
     let ctl = ControlHandle::start_with_runtime(settings, desk.clone(), view, mic, models, runtime)
@@ -346,13 +388,17 @@ async fn session(
             std::thread::park();
         }
     }
+    let whole = app.control.continuous_mode != Some(false);
+    deskdive::ending::whole_tasks(whole);
     let mut clock = tokio::time::interval(Duration::from_millis(80));
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut muted = false;
     // The user chose Text Only: the microphone is off and the session closes after the current task.
     let mut text_only = false;
     let mut answer = String::new();
-    let mut count = 0;
+    let mut ending = Ending::of(&text);
+    // The answer to our own check. Shown only when it says something new.
+    let mut held: Option<String> = None;
     let mut typed = !text.is_empty();
     let mut running = false;
     let mut outcome = "stopped";
@@ -360,13 +406,7 @@ async fn session(
     if typed && !*stop.borrow() {
         // "scroll down", "next tab" and the like need no model, but only in their exact words.
         quick = deskdive::control::instant_command(&text);
-        let task = if app.control.continuous_mode != Some(false) && !quick {
-            format!(
-                "{text}\nFor this task keep using tools until done. End a finished answer with TASK_COMPLETE. If blocked or you need the user, say NEEDS_INPUT and explain why. Only for an unfinished progress update needing another turn, end with a separate line CONTINUE_TASK."
-            )
-        } else {
-            text
-        };
+        let task = pace::task(&text, app.control.continuous_mode != Some(false));
         ctl.command(task).await.map_err(|e| e.to_string())?;
     }
     loop {
@@ -384,24 +424,42 @@ async fn session(
         match state{
         // A retry after an error starts clean.
         SessionState::Running=>{running=true;outcome="stopped";}
-        SessionState::Paused|SessionState::Editing=>{running=false;typed=false;},
+        // A typed task stays one after a pause. In Voice Mode the next words may be a new task.
+        SessionState::Paused|SessionState::Editing=>{
+        running=false;typed&= !r.voice;
+        // The check is off. What the AI said meanwhile must not surface in the next answer.
+        show_held(r,&mut held);
+        // The next picture may be of another task: its last click is not this one's.
+        mark::forget();
+        if r.voice{answer.clear();ending=Ending::default();}
+        },
         SessionState::Terminated=>break,
         SessionState::Ready|SessionState::Listening if running=>{
-        if typed && app.control.continuous_mode!=Some(false) && count<3 && answer.trim_end().lines().last()==Some("CONTINUE_TASK") && !answer.contains("NEEDS_INPUT") && !answer.contains("TASK_COMPLETE"){
-        count+=1;answer.clear();ctl.command("Continue the same unfinished task from the current screen. Stop if complete or blocked.".into()).await.map_err(|_|"continuation")?;
+        // Steps come on their own channel and may still be waiting there.
+        while let Some(step)=deskdive::steps::take(){ending.step();r.emit(json!({"event":"step","step":step}));}
+        let acted=ending.acted();
+        let more=if (typed||r.voice) && whole && !quick && outcome!="failed"{ending.next(&answer,!typed)}else{None};
+        if let Some(text)=held.take() && (acted || !text.contains("TASK_COMPLETE")){r.emit(json!({"event":"answer","text":format!("\n{text}")}));}
+        // When it cannot be asked, for example because the user just began to speak, the task is over.
+        if let Some(more)=more && ctl.command(more.text().into()).await.is_ok(){
+        r.emit(json!({"event":"log","text":if more==More::Check{"The AI stopped. Asking it once whether everything is done."}else{"The AI wants another turn. The task goes on."}}));
+        // The person has the answer already, so the window can say what is still going on.
+        if more==More::Check && answer.contains("TASK_COMPLETE"){r.emit(json!({"event":"checking"}));}
+        answer.clear();held=Some(String::new());
         }else{
         let result=if outcome=="failed"{"failed"}else if answer.contains("NEEDS_INPUT"){"needs_input"}else{"completed"};
         if quick && result=="completed" && answer.is_empty(){r.emit(json!({"event":"answer","text":"Done."}));}
         r.emit(json!({"event":"turn","result":result}));
         if !r.voice || text_only{outcome=result;break}
-        running=false;answer.clear();typed=false;
+        running=false;answer.clear();typed=false;ending=Ending::default();mark::forget();
         }
         }
         _=>{}
         }
         }
-        SessionEvent::Text(delta)=>{answer.push_str(&delta);r.emit(json!({"event":"answer","text":delta}));}
-        SessionEvent::Error(text)=>{r.emit(json!({"event":"error","reason":text.chars().take(600).collect::<String>()}));outcome="failed";}
+        SessionEvent::Text(delta)=>{answer.push_str(&delta);match &mut held{Some(text)=>text.push_str(&delta),None=>r.emit(json!({"event":"answer","text":delta}))}}
+        SessionEvent::Learned{fresh}=>r.emit(json!({"event":"learned","fresh":fresh})),
+        SessionEvent::Error(text)=>{show_held(r,&mut held);r.emit(json!({"event":"error","reason":text.chars().take(600).collect::<String>()}));outcome="failed";}
         },
         Some((op,s))=inbox.recv()=>{
         let result=match op{
@@ -409,7 +467,8 @@ async fn session(
             if ctl.status().await.is_ok_and(|state|state.state==SessionState::Editing) && ctl.resume().await.is_err(){
                 r.emit(json!({"event":"rejected","op":op}));continue
             }
-            answer.clear();count=0;typed=true;quick=false;ctl.command(s).await
+            // "Resume" for a spoken task: nobody asked that one for the closing words.
+            answer.clear();ending=Ending::of(&s);held=None;typed= !(r.voice&&pace::carries_on(&s));quick=false;mark::forget();ctl.command(pace::task(&s,app.control.continuous_mode!=Some(false))).await
         },
         2=>ctl.pause().await,3=>ctl.resume().await,
         4|5 if r.voice=>ctl.set_muted(op==4).await,
@@ -424,6 +483,18 @@ async fn session(
         if text_only && !running && ctl.status().await.is_ok_and(|s|matches!(s.state,SessionState::Ready|SessionState::Listening)){outcome="ended";break}
         }
         },
+        _=meter::next_click()=>r.emit(json!({"event":"click"})),
+        _=meter::next_swing()=>r.emit(json!({"event":"swing"})),
+        text=aim::next_report()=>r.emit(json!({"event":"aim","text":text})),
+        text=deskdive::diary::next()=>r.emit(json!({"event":"log","text":text})),
+        text=deskdive::diary::next_network()=>r.emit(json!({"event":"network","waiting":!text.starts_with(deskdive::diary::BACK),"text":text})),
+        step=deskdive::steps::next()=>{
+        ending.step();
+        if let Some(text)=held.take(){r.emit(json!({"event":"answer","text":format!("\n{text}")}));}
+        r.emit(json!({"event":"step","step":step}));
+        },
+        text=motor::quick::next_report()=>r.emit(json!({"event":"quick","text":text})),
+        text=deskdive::reader::next_report()=>r.emit(json!({"event":"read","text":text})),
         _=clock.tick(),if r.voice=>r.emit(json!({"event":"level","value":if muted{0}else{meter::bars()[6]}}))
         }
     }
@@ -432,6 +503,15 @@ async fn session(
         .await
         .map_err(|_| "release failed")?;
     Ok(outcome)
+}
+/// What was kept back as a mere reply to our own check, when the check ends some other way.
+fn show_held(r: &Run, held: &mut Option<String>) {
+    if let Some(text) = held.take()
+        && !text.trim().is_empty()
+        && !text.contains("TASK_COMPLETE")
+    {
+        r.emit(json!({"event":"answer","text":format!("\n{text}")}));
+    }
 }
 #[cfg(feature = "fixture")]
 #[unsafe(no_mangle)]
