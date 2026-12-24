@@ -21,6 +21,8 @@ foreach($f in 'DeskPilotAI.exe','deskpilot_engine.dll','DeskPilot.Host.dll'){
 Copy-Item "$bin\default-config.toml","$bin\deskpilot-ai.ico","$app\README.md","$app\HANDOFF.md","$app\DEBUGGING.md","$app\WHERE-WE-ARE.md","$engine\LICENSE-MIT","$engine\LICENSE-APACHE","$engine\NOTICE" $run
 Copy-Item "$engine\THIRD_PARTY_LICENSES" $run -Recurse
 foreach($f in 'whisper-server.exe','whisper-server-compat.exe','ggml-base-q5_1.bin','LICENSE'){Copy-Item "$bin\whisper\$f" "$run\whisper"}
+New-Item -ItemType Directory -Force "$run\parakeet"|Out-Null
+foreach($f in 'parakeet-server.exe','tdt-0.6b-v2-q8_0.gguf','LICENSE','MODEL-LICENSE.txt'){Copy-Item "$bin\parakeet\$f" "$run\parakeet"}
 
 # Source: committed files only, without internal notes
 foreach($repo in @($app,'DeskPilotAI-App'),@($engine,'DeskDive-Source')){
@@ -42,7 +44,7 @@ $me='(?i)users[\\/]+'+[regex]::Escape($env:USERNAME)+'\b'
 $count=0
 foreach($f in Get-ChildItem $stage -Recurse -File -Force){
  if($f.Name -in 'gui-state.json','learned.json','env','deskdive.toml','PROGRESS.md' -or $f.FullName -match '\\(replays|logs)\\' -or $f.Name -like 'debug-report-*'){throw "Private file: $($f.FullName)"}
- if($f.Name -like 'ggml-*'){continue}
+ if($f.Name -like 'ggml-*' -or $f.Extension -eq '.gguf'){continue}
  $text=$latin.GetString([IO.File]::ReadAllBytes($f.FullName))
  if($text -cmatch $keys){throw "Possible API key in $($f.FullName)"}
  if($text -match $me -or $text.Replace("`0",'') -match $me){throw "User folder name in $($f.FullName)"}

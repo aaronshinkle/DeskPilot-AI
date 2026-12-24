@@ -32,6 +32,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 url = "2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 x11rb = { version = "0.14", default-features = false, features = ["xinput"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

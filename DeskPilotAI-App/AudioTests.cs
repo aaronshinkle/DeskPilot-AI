@@ -10,8 +10,18 @@ class AudioTests {
     using(var synth=new SpeechSynthesizer())
     using(var wav=new MemoryStream())
     using(var client=new HttpClient(new HttpClientHandler{UseProxy=false,AllowAutoRedirect=false})){
-        host.Large=args.Length>1&&args[1]=="large";
+        host.Model=args.Length>1?args[1]:"small";
         if(!host.EnsureStarted(25000))throw new Exception("Local Whisper unavailable or in use");
+        Console.WriteLine(host.Model+(host.Notice==null?"":" "+host.Notice));
+        for(int i=2;i<args.Length;i++){
+            using(var form=new MultipartFormDataContent()){
+                form.Add(new StringContent("whisper-1"),"model");form.Add(new StringContent("true"),"stream");
+                var file=new ByteArrayContent(File.ReadAllBytes(args[i]));file.Headers.TryAddWithoutValidation("Content-Type","audio/wav");form.Add(file,"file","audio.wav");
+                var watch=System.Diagnostics.Stopwatch.StartNew();
+                Console.WriteLine(Path.GetFileName(args[i])+" "+client.PostAsync("http://127.0.0.1:18767/v1/audio/transcriptions",form).Result.Content.ReadAsStringAsync().Result.Trim()+" "+watch.ElapsedMilliseconds+" ms");
+            }
+        }
+        if(args.Length>2)return;
         synth.SetOutputToAudioStream(wav,new SpeechAudioFormatInfo(16000,AudioBitsPerSample.Sixteen,AudioChannel.Mono));
         synth.Speak("Open the calculator and add five plus seven.");
         synth.SetOutputToNull();
@@ -36,7 +46,7 @@ class AudioTests {
                     if(!resp.IsSuccessStatusCode)Console.WriteLine(resp.Content.ReadAsStringAsync().Result.Substring(0,Math.Min(150,resp.Content.ReadAsStringAsync().Result.Length)));
                     var answer=resp.EnsureSuccessStatusCode().Content.ReadAsStringAsync().Result;
                     if(muted?answer!="{\"text\":\"\"}":!answer.ToLowerInvariant().Contains("calculator"))throw new Exception("Unexpected transcription");
-                    Console.WriteLine("PASS synthesized audio to local Whisper. Large="+host.Large+" Muted="+muted+" "+clock.ElapsedMilliseconds+" ms "+answer);
+                    Console.WriteLine("PASS synthesized audio to local speech. Model="+host.Model+" Muted="+muted+" "+clock.ElapsedMilliseconds+" ms "+answer);
                 }
             }
         }

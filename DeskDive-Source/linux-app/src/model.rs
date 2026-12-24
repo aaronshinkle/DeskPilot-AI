@@ -1,6 +1,9 @@
 //! Pure UI state, presets, history, Memory & Skills, Repeat series, and CLI/GUI dispatch logic
 //! (unit-testable without a display).
 use crate::{
+    activity::{self, MOST_ROWS, Row, Tone},
+    engine::Extras,
+    journal::{Journal, now},
     teach::TeachState,
     voice::{SpeechChoice, VoiceAvailability, probe_availability},
 };
@@ -19,7 +22,7 @@ use deskdive::learned::{Learned, Way};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap},
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -49,8 +52,40 @@ pub enum RunMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BottomTab {
+    Activity,
     Console,
     History,
+}
+
+impl BottomTab {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Activity => "Activity",
+            Self::Console => "Console",
+            Self::History => "History",
+        }
+    }
+}
+
+/// The small card at the pill: the last answer, or why it stopped.
+#[derive(Clone, Debug)]
+pub struct Card {
+    pub title: &'static str,
+    pub text: String,
+    pub tone: Tone,
+    pub resume: bool,
+    /// None: it stays until something happens or it is closed.
+    pub until: Option<Instant>,
+}
+
+/// What a run did and cost, from the engine's own records.
+#[derive(Clone, Debug, Default)]
+pub struct Figures {
+    pub steps: Vec<String>,
+    pub summary: String,
+    pub clicks: Option<i64>,
+    pub landed: Option<i64>,
+    pub cost: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,6 +117,7 @@ pub enum LogKind {
     Info,
     Answer,
     Error,
+    Warn,
     System,
 }
 
@@ -163,10 +199,78 @@ pub struct AppModel {
     pub teach_check_lines: Vec<String>,
     pub teach_draft_unsaved: bool,
 
+    // What the run is doing, and what the person sees of it
+    pub journal: Journal,
+    pub activity: Vec<Row>,
+    /// The engine's state: "running", "paused" and so on. Empty while no engine runs.
+    pub phase: String,
+    /// The answer to the present request, and how much of it the log has already.
+    pub reply: String,
+    logged: usize,
+    pub card: Option<Card>,
+    /// A step waits for Confirm or Cancel.
+    pub confirm: Option<String>,
+    pub last_error: String,
+    /// How often in a row the AI did not answer.
+    pub offline: u32,
+    /// The answer is there. Only the question whether everything is done is still open.
+    pub rechecking: bool,
+    /// Resume was pressed: when the engine is ready again, the same task goes on.
+    pub continuing: bool,
+    /// The engine did some work since the run started.
+    pub worked: bool,
+    /// The last request has reported its own end.
+    pub reported: bool,
+    pub runs: u32,
+    pub run_began_ms: u64,
+    pub figures: Figures,
+
+    // The box on the pill
+    pub entry_open: bool,
+    pub entry: String,
+    pub entry_focus: bool,
+
+    // Choices
+    pub extras: Extras,
+    pub reply_card: bool,
+    pub shift_space: bool,
+    pub record_replays: bool,
+    /// The pictures of the present run.
+    pub replay: Option<PathBuf>,
+    pub speak_replies: bool,
+    pub click_sound: bool,
+    pub saber_sound: bool,
+
+    // Tutorial
+    pub tour_open: bool,
+    pub tour_page: usize,
+    pub tour_read: BTreeSet<usize>,
+
+    /// The run that is shown in full in Run History.
+    pub history_open: Option<usize>,
+    pub show_scores: bool,
+
     /// The settings file is there but could not be read. It is then left alone.
     pub settings_locked: bool,
     #[cfg(test)]
     pub fake_voice: Option<bool>,
+}
+
+/// What to do about clicks that would hit something else, as on Windows.
+pub const CLICK_CHECKS: [(&str, &str, &str); 3] = [
+    ("report", "Report wrong clicks", "A click that lands on something else is made and noted in the console."),
+    ("stop", "Stop wrong clicks", "A click that would land on something else is not made. The AI hears what is there and aims again."),
+    ("off", "Don't check clicks", "Control names on the screen are not read, and the system's accessibility service is not switched on. Try this if a web browser feels slower."),
+];
+
+/// "VOICE: text" says itself where it belongs.
+fn split_tag(text: &str) -> (Option<&str>, &str) {
+    match text.split_once(": ") {
+        Some((tag, rest)) if (2..=8).contains(&tag.len()) && tag.bytes().all(|b| b.is_ascii_uppercase()) => {
+            (Some(tag), rest)
+        }
+        _ => (None, text),
+    }
 }
 
 /// Returns true when the binary should open the GUI window instead of running a CLI subcommand.
@@ -182,6 +286,7 @@ pub fn should_launch_gui(args: &[String]) -> bool {
 }
 
 /// Simple UTC ISO-8601 timestamp without external date crates.
+#[cfg(not(target_os = "linux"))]
 pub fn timestamp_iso() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -203,6 +308,12 @@ pub fn timestamp_iso() -> String {
     let mo = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if mo <= 2 { y + 1 } else { y };
     format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
+}
+
+/// The time on this computer, for the lists.
+fn local_time() -> String {
+    let now = now();
+    format!("{} {}", now.date, &now.time[..8])
 }
 
 impl AppModel {
@@ -249,6 +360,36 @@ impl AppModel {
         let speed = speed::speed(&state.get("pace", before)).id;
         let speech_choice = SpeechChoice::from_id(&state.get("speechChoice", "small"));
         let voice_availability = probe_availability(speech_choice, false);
+        let journal = match state_path.parent() {
+            Some(dir) => Journal::open(dir.join("logs")),
+            None => Journal::default(),
+        };
+        let usual = Extras::default();
+        let mut click_check = state.get("clickCheck", &usual.click_check);
+        if !CLICK_CHECKS.iter().any(|c| c.0 == click_check) {
+            click_check = usual.click_check;
+        }
+        let extras = Extras {
+            click_check,
+            quick: state.flag("quickClicks", usual.quick),
+            ring: state.flag("clickRing", usual.ring),
+            list: state.flag("clickList", usual.list),
+            read_pages: state.flag("readPages", usual.read_pages),
+        };
+        let active_tab = match &*state.get("outputTab", "Activity") {
+            "Console" => BottomTab::Console,
+            "History" => BottomTab::History,
+            _ => BottomTab::Activity,
+        };
+        let on = |key: &str| state.flag(key, true);
+        let (reply_card, shift_space) = (on("replyCard"), on("shiftSpace"));
+        let record_replays = on("recordReplays");
+        let (speak_replies, click_sound) = (on("speakReplies"), on("clickSound"));
+        let (saber_sound, tour_open) = (on("saberSound"), on("tour"));
+        let whole = |v: &Value| v.as_u64().map(|n| n as usize);
+        let tour_page = state.data.get("tourPage").and_then(whole).unwrap_or(0);
+        let read = state.data.get("tourRead").and_then(Value::as_array);
+        let tour_read = read.into_iter().flatten().filter_map(whole).collect();
 
         logs.push(LogLine {
             kind: LogKind::System,
@@ -276,7 +417,7 @@ impl AppModel {
             status_text: "AGENT READY".into(),
             live_progress: String::new(),
             logs,
-            active_tab: BottomTab::Console,
+            active_tab,
             show_api_keys: false,
             key_inputs: HashMap::new(),
             key_saved: HashMap::new(),
@@ -312,6 +453,38 @@ impl AppModel {
             teach_clicks: 0,
             teach_check_lines: Vec::new(),
             teach_draft_unsaved: false,
+            journal,
+            activity: Vec::new(),
+            phase: String::new(),
+            reply: String::new(),
+            logged: 0,
+            card: None,
+            confirm: None,
+            last_error: String::new(),
+            offline: 0,
+            rechecking: false,
+            continuing: false,
+            worked: false,
+            reported: false,
+            runs: 0,
+            run_began_ms: 0,
+            figures: Figures::default(),
+            entry_open: false,
+            entry: String::new(),
+            entry_focus: false,
+            extras,
+            reply_card,
+            shift_space,
+            record_replays,
+            replay: None,
+            speak_replies,
+            click_sound,
+            saber_sound,
+            tour_open,
+            tour_page,
+            tour_read,
+            history_open: None,
+            show_scores: false,
             settings_locked,
             #[cfg(test)]
             fake_voice: None,
@@ -329,10 +502,191 @@ impl AppModel {
             return;
         }
         let text = skills::scrub(&text).into_owned();
+        let (tag, said) = split_tag(&text);
+        let (tag, mark) = match kind {
+            LogKind::Error => (tag.unwrap_or("TASK"), "ERROR: "),
+            LogKind::Warn => (tag.unwrap_or("TASK"), "WARNING: "),
+            LogKind::Info => (tag.unwrap_or("CONFIG"), ""),
+            LogKind::Answer | LogKind::System => (tag.unwrap_or("TASK"), ""),
+        };
+        self.journal.write(tag, &format!("{mark}{said}"));
+        match kind {
+            LogKind::Error => self.row(Tone::Bad, said.to_owned(), false),
+            LogKind::Warn => self.row(Tone::Warn, said.to_owned(), false),
+            _ => {}
+        }
+        self.print(kind, text);
+    }
+
+    fn print(&mut self, kind: LogKind, text: String) {
         if self.logs.len() >= 1000 {
             self.logs.drain(0..200);
         }
         self.logs.push(LogLine { kind, text });
+    }
+
+    pub fn row(&mut self, tone: Tone, text: String, strong: bool) {
+        let (word, took, tip) = Default::default();
+        self.add_row(Row { time: String::new(), tone, text, word, took, tip, strong });
+    }
+
+    pub fn add_row(&mut self, mut row: Row) {
+        row.time = now().time[..8].to_owned();
+        row.text = skills::scrub(&row.text).into_owned();
+        self.activity.push(row);
+        if self.activity.len() > MOST_ROWS {
+            self.activity.drain(..self.activity.len() - MOST_ROWS);
+        }
+    }
+
+    /// The AI's words arrive in small pieces. In the console they stay together.
+    pub fn hear(&mut self, piece: &str) {
+        self.reply.push_str(piece);
+        let text = skills::scrub(self.reply[self.logged..].trim_start()).into_owned();
+        if text.is_empty() {
+            return;
+        }
+        match self.logs.last_mut() {
+            Some(line) if line.kind == LogKind::Answer => line.text = text,
+            _ => self.print(LogKind::Answer, text),
+        }
+    }
+
+    /// Something else happens now, so what the AI said until here is complete.
+    pub fn flush(&mut self) {
+        let text = self.reply[self.logged..].trim().to_owned();
+        self.logged = self.reply.len();
+        if text.is_empty() {
+            return;
+        }
+        self.journal.write("AI", &text);
+        let shown = activity::without_signals(&text);
+        if !shown.is_empty() {
+            self.row(Tone::Quiet, shown, false);
+        }
+    }
+
+    pub fn forget_reply(&mut self) {
+        self.reply.clear();
+        self.logged = 0;
+    }
+
+    /// Nothing of the run before may show up in the next one.
+    pub fn fresh_run(&mut self) {
+        self.forget_reply();
+        self.phase.clear();
+        self.last_error.clear();
+        self.card = None;
+        self.confirm = None;
+        self.offline = 0;
+        self.rechecking = false;
+        self.continuing = false;
+        self.worked = false;
+        self.reported = false;
+        self.entry.clear();
+        self.entry_open = false;
+        self.figures = Figures::default();
+    }
+
+    pub fn show_card(&mut self, title: &'static str, text: &str, tone: Tone, resume: bool, seconds: u64) {
+        let text = skills::scrub(text.trim());
+        if !self.reply_card || text.is_empty() || !self.show_hud {
+            return;
+        }
+        let until = (seconds > 0).then(|| Instant::now() + Duration::from_secs(seconds));
+        self.card = Some(Card { title, text: activity::short(&text, 320), tone, resume, until });
+    }
+
+    /// The card at the end of a request.
+    pub fn show_reply(&mut self, result: &str) {
+        let said = activity::plain(&self.reply);
+        match result {
+            "failed" => {
+                let error = match &*self.last_error {
+                    "" => "DeskPilot stopped because of a problem. The console says more.".into(),
+                    error => activity::friendly(error),
+                };
+                self.show_card("COULD NOT GO ON", &error, Tone::Bad, false, 0);
+            }
+            "needs_input" => self.show_card("NEEDS YOU", &said, Tone::Warn, false, 0),
+            "completed" if self.repeat_rounds == 0 => self.show_card("REPLY", &said, Tone::Ok, false, 14),
+            _ => {}
+        }
+    }
+
+    /// The connection to the AI has trouble. The engine keeps trying by itself for up to five minutes.
+    pub fn network(&mut self, waiting: bool) {
+        if self.phase != "running" {
+            return;
+        }
+        if waiting {
+            self.offline += 1;
+            // One hiccup is over before anybody could read about it.
+            if self.offline == 2 {
+                self.show_card(
+                    "NO ANSWER FROM THE AI",
+                    "The connection to the AI has trouble. DeskPilot keeps trying for up to 5 minutes and then goes on by itself. You can stop at any time.",
+                    Tone::Warn,
+                    false,
+                    0,
+                );
+            }
+        } else {
+            if self.offline > 1 {
+                self.card = None;
+            }
+            self.offline = 0;
+        }
+    }
+
+    /// Deletes replays beyond the newest ones that the history lists.
+    pub fn clean_replays(&self, all: &std::path::Path) {
+        let listed = self.state.runs.iter().filter(|r| !r.replay.is_empty()).map(|r| PathBuf::from(&r.replay));
+        let keep: Vec<_> = listed.take(crate::replay::KEPT).chain(self.replay.clone()).collect();
+        crate::replay::clean(all, &keep);
+    }
+
+    /// What the running task is doing, in a word or two.
+    pub fn phase_label(&self) -> Option<&'static str> {
+        Some(match &*self.phase {
+            _ if self.confirm.is_some() => "Confirm?",
+            "running" if self.offline > 0 => "Reconnecting",
+            "running" if self.rechecking => "Double-checking",
+            "paused" => "Paused",
+            "editing" => "Change the task",
+            "listening" if self.mic_off() => "Muted",
+            "listening" => "Listening",
+            "running" if self.run_mode == RunMode::VoiceMode => "Working",
+            _ => return None,
+        })
+    }
+
+    /// The version, the choices and the harmless settings, for the log and the debug report.
+    pub fn facts(&self, config: &str) -> Vec<String> {
+        let x = &self.extras;
+        let system = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+        let system = system.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).unwrap_or("unknown");
+        let env = |key| std::env::var(key).unwrap_or_else(|_| "unknown".into());
+        let mut facts = vec![
+            format!("DeskPilot AI {APP_VERSION} for Linux"),
+            format!(
+                "System {}, desktop {}, session {}",
+                system.trim_matches('"'),
+                env("XDG_CURRENT_DESKTOP"),
+                env("XDG_SESSION_TYPE")
+            ),
+            format!(
+                "AI {} / {}, speed {}, click check {}, speech {}",
+                self.provider_id, self.model_slug, self.speed, x.click_check, self.speech_choice.id()
+            ),
+            format!(
+                "Boxes: read pages {}, quick clicks {}, click ring {}, click list {}, click sound {}, saber sound {}, speak replies {}, pill {}, reply card {}, Shift+Space {}, replays {}, memory {}",
+                x.read_pages, x.quick, x.ring, x.list, self.click_sound, self.saber_sound, self.speak_replies,
+                self.show_hud, self.reply_card, self.shift_space, self.record_replays, self.remembers()
+            ),
+        ];
+        facts.extend(crate::journal::safe_settings(config).into_iter().map(|s| format!("Setting {s}")));
+        facts
     }
 
     pub fn toggle_theme(&mut self) {
@@ -624,6 +978,12 @@ impl AppModel {
 
     pub fn begin_run(&mut self, display_prompt: &str) {
         let clean = display_prompt.trim().to_owned();
+        self.fresh_run();
+        self.runs += 1;
+        let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        self.run_began_ms = since.as_millis() as u64;
+        let kind = if self.run_mode == RunMode::VoiceMode { "spoken" } else { "typed" };
+        self.journal.write("RUN", &format!("---- run {} starts, {kind} ----", self.runs));
         // A spoken session has no task text that could be repeated.
         if !clean.is_empty() && self.run_mode != RunMode::VoiceMode {
             self.state.prompts.retain(|p| p != &clean);
@@ -647,6 +1007,7 @@ impl AppModel {
         } else {
             format!("▶ Starting task: {clean}")
         };
+        self.row(Tone::Accent, label.trim_start_matches('\u{25b6}').trim().to_owned(), true);
         self.push_log(LogKind::System, label);
         self.save_state();
     }
@@ -667,24 +1028,37 @@ impl AppModel {
             .run_started
             .map(|t| format!("{:.1}s", t.elapsed().as_secs_f32()))
             .unwrap_or_else(|| "0.0s".into());
+        self.flush();
+        let figures = std::mem::take(&mut self.figures);
+        // A spoken session in which nobody asked for anything is not a run.
+        let empty = self.run_mode == RunMode::VoiceMode && !self.worked && result == "completed";
+        let replay = self.replay.take();
+        let frames = replay.as_deref().map_or(0, crate::replay::count);
         let prompt = self.active_prompt.clone();
-        if !prompt.is_empty() {
+        if !prompt.is_empty() && !empty {
             let entry = RunEntry {
-                at: timestamp_iso(),
+                at: local_time(),
                 prompt,
                 result: result.to_owned(),
                 duration: elapsed.clone(),
-                summary: summary.chars().take(240).collect(),
-                last: summary.chars().take(120).collect(),
+                summary: if figures.summary.is_empty() {
+                    summary.chars().take(240).collect()
+                } else {
+                    figures.summary.clone()
+                },
+                last: summary.chars().take(600).collect(),
                 model: format!("{}/{}", self.provider_id, self.model_slug),
-                replay: String::new(),
-                steps: vec![],
+                replay: match &replay {
+                    Some(folder) if frames > 0 => folder.display().to_string(),
+                    _ => String::new(),
+                },
+                steps: figures.steps,
                 voice: self.run_mode == RunMode::VoiceMode,
                 series: self.repeat_series.clone(),
-                clicks: None,
-                landed: None,
-                cost: None,
-                frames: 0,
+                clicks: figures.clicks,
+                landed: figures.landed,
+                cost: figures.cost,
+                frames: frames as i64,
             };
             self.state.runs.insert(0, entry);
             if !self.repeat_series.is_empty() {
@@ -692,7 +1066,16 @@ impl AppModel {
             }
             self.state.runs.truncate(MAX_RUNS);
         }
+        let source = match &*self.stop_source {
+            "" => String::new(),
+            source => format!(" ({source})"),
+        };
+        self.journal.write("RUN", &format!("---- run ends: {result}{source} ----"));
         self.running = false;
+        self.phase.clear();
+        self.confirm = None;
+        self.offline = 0;
+        self.rechecking = false;
         self.run_started = None;
         self.live_progress.clear();
         self.push_log(
@@ -749,6 +1132,7 @@ impl AppModel {
         RepeatNextAction::Done(None)
     }
 
+    #[cfg(test)]
     pub fn finish_run(&mut self, result: &str, summary: &str) {
         let _ = self.finish_run_with_repeat(result, summary, false, true);
     }
@@ -836,6 +1220,9 @@ impl AppModel {
             return format!("Next in {left}s");
         }
         if self.running {
+            if let Some(label) = self.phase_label() {
+                return label.into();
+            }
             if self.repeat_rounds != 0 {
                 return round_name(self.repeat_round, self.repeat_rounds);
             }
@@ -900,7 +1287,23 @@ impl AppModel {
             .data
             .insert("speechChoice".into(), json!(self.speech_choice.id()));
         self.state.data.insert("muted".into(), json!(self.muted));
-        let now = timestamp_iso();
+        for (key, value) in [
+            ("outputTab", json!(self.active_tab.id())),
+            ("clickCheck", json!(self.extras.click_check)),
+            ("quickClicks", json!(self.extras.quick)),
+            ("readPages", json!(self.extras.read_pages)),
+            ("replyCard", json!(self.reply_card)),
+            ("shiftSpace", json!(self.shift_space)),
+            ("recordReplays", json!(self.record_replays)),
+            ("speakReplies", json!(self.speak_replies)),
+            ("clickSound", json!(self.click_sound)),
+            ("saberSound", json!(self.saber_sound)),
+            ("tourPage", json!(self.tour_page)),
+            ("tourRead", json!(self.tour_read)),
+        ] {
+            self.state.data.insert(key.into(), value);
+        }
+        let now = local_time();
         if let Err(e) = self.state.save(&self.state_path, &now) {
             self.push_log(
                 LogKind::Error,
@@ -920,10 +1323,6 @@ impl AppModel {
             .iter()
             .filter(|m| catalog::fits(m.slug, svc))
             .collect()
-    }
-
-    pub fn state_file_exists(&self) -> bool {
-        Path::new(&self.state_path).exists()
     }
 }
 

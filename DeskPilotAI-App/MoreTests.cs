@@ -17,14 +17,23 @@ internal sealed partial class Program {
  static Dispatcher main_{get{return Dispatcher.CurrentDispatcher;}}
  void SpeechTest(){
     var c=(ComboBox)main.FindName("CmbSpeech");
-    Need(c.Items.Count==3&&c.SelectedIndex==0&&speech=="small","speech choices");
-    Need(((ComboBoxItem)c.Items[1]).IsEnabled==relay.HasLarge,"large needs its file");
-    c.SelectedIndex=2;Need(speech=="online"&&(string)State.Load().Data["speech"]=="online"&&((TextBlock)main.FindName("LblFooterLeft")).Text.Contains("Online speech"),"online saved");
+    Need(c.Items.Count==4&&c.SelectedIndex==1&&speech=="small","speech choices");
+    Need(string.Join(",",c.Items.Cast<ComboBoxItem>().Select(x=>(string)x.Content).ToArray())=="Speech: Parakeet,Speech: Whisper Small,Speech: Whisper Large,Speech: Online (OpenRouter)","speech names");
+    Need(((ComboBoxItem)c.Items[0]).IsEnabled==relay.HasParakeet,"Parakeet needs its file");
+    var wav=new byte[60+44+8];System.Text.Encoding.ASCII.GetBytes("RIFF").CopyTo(wav,60);System.Text.Encoding.ASCII.GetBytes("data").CopyTo(wav,96);BitConverter.GetBytes(4).CopyTo(wav,100);BitConverter.GetBytes((short)-1000).CopyTo(wav,104);BitConverter.GetBytes((short)4000).CopyTo(wav,106);wav[108]=9;
+    DeskPilotSpeech.SpeechHost.Louder(wav);Need(BitConverter.ToInt16(wav,104)==-5500&&BitConverter.ToInt16(wav,106)==22000&&wav[108]==9,"quiet sound made louder");
+    Need(DeskPilotSpeech.SpeechHost.IsNoise("Mm-hmm.")&&!DeskPilotSpeech.SpeechHost.IsNoise("Yeah."),"noise words");
+    Need(((ComboBoxItem)c.Items[2]).IsEnabled==relay.HasLarge,"large needs its file");
+    c.SelectedIndex=3;Need(speech=="online"&&(string)State.Load().Data["speech"]=="online"&&((TextBlock)main.FindName("LblFooterLeft")).Text.Contains("Online speech"),"online saved");
     Hear("Open Notepad");Need(output.Text.Contains("Heard: \"Open Notepad\""),"heard line");
-    c.SelectedIndex=0;Need(speech=="small","back to small");
+    c.SelectedIndex=1;Need(speech=="small","back to small");
     Need(DeskPilotSpeech.SpeechHost.Once(" Drudge Report. Drudge Report. ")=="Drudge Report","said twice");
     Need(DeskPilotSpeech.SpeechHost.Once(" Open the calculator.  Open the calculator.  Open the calculator.  Open the cal ")=="Open the calculator","looped");
     Need(DeskPilotSpeech.SpeechHost.Once("Open the calculator. Open the calculator. Then close it.").Contains("close it"),"never loses words");
+    var known=Names.Split("Drudge Report, Nauvoo\nBrigham Young; Albuquerque, Joseph Smith");
+    Need(known.Length==5&&Names.Fix("Fredge Report and the City of Naboo.",known)=="Drudge Report and the City of Nauvoo."&&Names.Fix("weather in albacurkey",known)=="weather in Albuquerque","names put in");
+    foreach(var x in new[]{"Open DrudgeReport.com","Open the credit report.","Joseph is with the smith.","Open the weather report.","Never mind."})Need(Names.Fix(x,known)==x,"no name in: "+x);
+    var behind=Behind();Need(behind!=IntPtr.Zero&&IsWindowVisible(behind)&&!Ours(behind),"window behind DeskPilot");
     foreach(var x in new[]{"Go to DrudgeReport.com","no no","open the report and report back"})Need(DeskPilotSpeech.SpeechHost.Once(x)==x,"said once: "+x);
     var clip=System.Text.Encoding.ASCII.GetBytes("--b\r\nrest"+new string('x',96000));
     var fit=System.Text.Encoding.ASCII.GetString(DeskPilotSpeech.SpeechHost.FitToClip(clip,"multipart/form-data; boundary=b"));
@@ -42,6 +51,9 @@ internal sealed partial class Program {
     }
     var c=Combo("CmbPace");Need(c.Items.Count==4&&c.SelectedIndex==0&&pace=="fastest","fastest is the default");
     c.SelectedIndex=3;Need(pace=="careful"&&State.Load().Get("pace","")=="careful","speed saved");c.SelectedIndex=0;
+    var st=Combo("CmbStronger");Need(st.Items.Count==StrongerModels.Length+1&&st.SelectedIndex==0&&stronger=="","no stronger model at first, "+st.Items.Count);
+    st.SelectedIndex=1;Need(stronger.Contains("/")&&State.Load().Get("strongerModel","")==stronger,"stronger model saved");st.SelectedIndex=0;Need(stronger==""&&(State.Load().Data["strongerModel"] as string)=="","stronger model off");
+    foreach(var x in new[]{"a/big|openrouter|b/small|a/big","a/big|openrouter|a/big|","|openrouter|b/small|","openai/big|openai|gpt-small|big","openai/big|openai|big|","google/big|openai|gpt-small|","anthropic/big|anthropic|small|"}){var p=x.Split('|');Need(StrongerFor(p[0],p[1],p[2])==p[3],"stronger "+x);}
     // The list on disk is what a run uses.
     var path=Path.Combine(Path.GetDirectoryName(config),"model-prices.json");
     File.WriteAllText(path,"[{\"id\":\"a/b\",\"p\":1,\"c\":2,\"e\":\"none,low\"},{\"id\":\"old\",\"p\":1,\"c\":2}]");prices=null;
@@ -126,7 +138,7 @@ internal sealed partial class Program {
  void Press(Window w,string name,bool on){var box=(CheckBox)w.FindName(name);box.IsChecked=on;box.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
  void TabsTest(string theme){
     var list=(StackPanel)main.FindName("PnlActivity");Need(list.Children.Count>5,"activity rows "+list.Children.Count);
-    Need(StepText("click","Next")=="Clicked \u201CNext\u201D"&&StepText("text","12")=="Typed 12 characters"&&StepText("text","1")=="Typed 1 character"&&StepText("scroll","down")=="Scrolled down"&&StepText("key","")=="Pressed a key","step words");
+    Need(StepText("click","Next")=="Clicked \u201CNext\u201D"&&StepText("double click","Chrome")=="Double-clicked \u201CChrome\u201D"&&StepText("text","12")=="Typed 12 characters"&&StepText("text","1")=="Typed 1 character"&&StepText("scroll","down")=="Scrolled down"&&StepText("key","")=="Pressed a key","step words");
     Line("TASK","Open the pop culture quiz and answer the first question","CMD");
     foreach(var x in new[]{"launch|Google Chrome|executed|900|700","click|Pop Culture Quiz|verified|850|320","text|12|verified|700|90","click|Next|applied_unverified|900|400","scroll|down|failed|600|150"}){
         var p=x.Split('|');StepRow(new Dictionary<string,object>{{"action",p[0]},{"label",p[1]},{"result",p[2]},{"thinking_ms",int.Parse(p[3])},{"acting_ms",int.Parse(p[4])}});
@@ -320,6 +332,11 @@ internal sealed partial class Program {
     var left=Ways();Need(left.Count==2&&left.All(w=>(string)w["task"]!="beta"&&((string)w["how"]).Contains("caf\u00e9")&&Convert.ToInt32(w["used"])==2),"forget one");
     EditSkills();((CheckBox)opened.FindName("ChkLearn")).IsChecked=false;Press(opened,"BtnSkillSave");Need(!Learning&&LearnedFile==""&&!State.Load().Get("learn",true)&&Ways().Count==2,"memory off");
     EditSkills();((CheckBox)opened.FindName("ChkLearn")).IsChecked=true;Press(opened,"BtnForgetAll");Press(opened,"BtnSkillSave");Need(Learning&&Ways().Count==0,"forget all");
+    File.WriteAllText(LearnedPath,"[{\"task\":\"Website course.example\",\"how\":\"Open every section.\\nThen Next.\",\"used\":0,\"at\":5,\"site\":\"course.example\"},{\"task\":\"alpha\",\"how\":\"Press alpha\",\"used\":2,\"at\":6}]");
+    EditSkills();ways=(Panel)opened.FindName("PnlWays");Need(ways.Children.Count==2&&((TextBlock)((Panel)((Border)ways.Children[1]).Child).Children[1]).Text=="\u2022 Open every section.\n\u2022 Then Next.","website notes");
+    ((TextBox)opened.FindName("TxtNames")).Text="Nauvoo,  Drudge Report\nab";
+    ((Button)((DockPanel)((Panel)((Border)ways.Children[0]).Child).Children[0]).Children[0]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Press(opened,"BtnSkillSave");
+    Need(Ways().Count==1&&(string)Ways()[0]["site"]=="course.example"&&relay.Names.Length==2&&State.Load().Get("names","")=="Nauvoo, Drudge Report","names saved, website notes stay");
     File.WriteAllText(LearnedPath,"{");EditSkills();Press(opened,"BtnSkillSave");Need(File.ReadAllText(LearnedPath)=="{","damaged list kept");File.Delete(LearnedPath);
  }
  void StatsTest(string dir){

@@ -20,6 +20,26 @@ internal sealed partial class Program {
  [DllImport("user32")] static extern IntPtr GetMessageExtraInfo();
  [DllImport("user32")] static extern IntPtr GetForegroundWindow();
  [DllImport("user32")] static extern bool SetForegroundWindow(IntPtr h);
+ [DllImport("user32")] static extern bool IsWindow(IntPtr h);
+ [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32")] static extern bool IsIconic(IntPtr h);
+ [DllImport("user32")] static extern IntPtr GetTopWindow(IntPtr h);
+ [DllImport("user32")] static extern IntPtr GetWindow(IntPtr h,uint way);
+ [DllImport("user32")] static extern int GetWindowTextLength(IntPtr h);
+ [DllImport("user32",EntryPoint="GetWindowLongW")] static extern int WindowStyle(IntPtr h,int which);
+ [DllImport("user32",EntryPoint="GetWindowThreadProcessId")] static extern uint OwnerOf(IntPtr h,out uint process);
+ [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr h,int which,out int value,int size);
+ static bool Ours(IntPtr h){uint p;OwnerOf(h,out p);return p==(uint)System.Diagnostics.Process.GetCurrentProcess().Id;}
+ // The first ordinary window of another program, from the front to the back. The desktop is the last one.
+ internal static IntPtr Behind(){
+    for(var h=GetTopWindow(IntPtr.Zero);h!=IntPtr.Zero;h=GetWindow(h,2)){
+        int hidden;if(!IsWindowVisible(h)||IsIconic(h)||GetWindowTextLength(h)==0||Ours(h))continue;
+        // 0x80 and 0x08000000: helper windows and those that never take the keyboard. 14: on another desktop, or asleep.
+        if((WindowStyle(h,-20)&0x08000080)!=0||DwmGetWindowAttribute(h,14,out hidden,4)==0&&hidden!=0)continue;
+        return h;
+    }
+    return IntPtr.Zero;
+ }
  [DllImport("user32")] static extern bool AllowSetForegroundWindow(int process);
  [DllImport("user32",CharSet=CharSet.Unicode)] static extern bool SetProp(IntPtr h,string name,IntPtr value);
  const long Marker=0x44445645;
@@ -112,13 +132,16 @@ internal sealed partial class Program {
     prompt=s.Trim();task.Text=prompt;entry.Clear();
     if(active){editing=false;Send(Engine.Op.Command,prompt);Line("TASK","New instruction: "+prompt,"CMD");Remember(prompt);Progress("New instruction: "+prompt);}
     else{
-        next=null;spoke=false;pillOpen=true;Quiet();voice=listen;cardError="";HideCard();JournalRun(listen);rechecking=false;offline=0;if(toggle!=null)toggle.Renew();muted=false;relay.Muted=false;speechNow=speech;relay.Large=speech=="large";hushed=false;Environment.SetEnvironmentVariable("DESKPILOT_SPEECH",speech);Environment.SetEnvironmentVariable("DESKPILOT_LEARNED",LearnedFile);Environment.SetEnvironmentVariable("DESKPILOT_CLICKCHECK",aim);Environment.SetEnvironmentVariable("DESKPILOT_READER",Check("ChkReadPages")?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_RING",saved.Get("clickRing",true)?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_LIST",saved.Get("clickList",true)?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_QUICK",Check("ChkQuick")?"1":"0");var effort=EffortNow();Environment.SetEnvironmentVariable("DESKPILOT_EFFORT",effort);Environment.SetEnvironmentVariable("DESKPILOT_ROUTE",pace=="turbo"?"throughput":"");Environment.SetEnvironmentVariable("DESKPILOT_STEPS",pace=="fastest"||pace=="turbo"?"1":"");front=listen||target==IntPtr.Zero?"":Lesson.Title(target);reply.Clear();active=true;cancel=false;continuing=false;state="";Line("TASK",listen?"Listening for a spoken task.":again?RoundName+": "+prompt:"Task: "+prompt,"CMD");between=again;if(!again){BeginRun(listen);if(effort.Length>0)Line("TASK","Thinking level: "+(effort=="none"?"off":effort)+" (Speed: "+Array.Find(PaceChoices,x=>x[0]==pace)[1]+").");}
+        next=null;spoke=false;pillOpen=true;Quiet();voice=listen;cardError="";HideCard();JournalRun(listen);rechecking=false;offline=0;if(toggle!=null)toggle.Renew();muted=false;relay.Muted=false;speechNow=speech;relay.Model=speech=="online"?"small":speech;relay.Names=Names.Split(saved.Get("names",""));hushed=false;Environment.SetEnvironmentVariable("DESKPILOT_SPEECH",speech);Environment.SetEnvironmentVariable("DESKPILOT_LEARNED",LearnedFile);Environment.SetEnvironmentVariable("DESKPILOT_CLICKCHECK",aim);Environment.SetEnvironmentVariable("DESKPILOT_READER",Check("ChkReadPages")?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_RING",saved.Get("clickRing",true)?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_LIST",saved.Get("clickList",true)?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_QUICK",Check("ChkQuick")?"1":"0");var effort=EffortNow();Environment.SetEnvironmentVariable("DESKPILOT_EFFORT",effort);Environment.SetEnvironmentVariable("DESKPILOT_STRONGER",StrongerFor(stronger,settings.Provider,settings.Model));Environment.SetEnvironmentVariable("DESKPILOT_ROUTE",pace=="turbo"?"throughput":"");Environment.SetEnvironmentVariable("DESKPILOT_STEPS",pace=="fastest"||pace=="turbo"?"1":"");front=listen||target==IntPtr.Zero?"":Lesson.Title(target);reply.Clear();active=true;cancel=false;continuing=false;state="";Line("TASK",listen?"Listening for a spoken task.":again?RoundName+": "+prompt:"Task: "+prompt,"CMD");between=again;if(!again){BeginRun(listen);if(effort.Length>0)Line("TASK","Thinking level: "+(effort=="none"?"off":effort)+" (Speed: "+Array.Find(PaceChoices,x=>x[0]==pace)[1]+").");}
         ThreadPool.QueueUserWorkItem(delegate{Worker();});
     }
     status=listen?"Starting voice...":"Starting...";Draw();if(again)return;
 #if !FIXTURE
     if(main.IsActive){minimised=true;main.WindowState=WindowState.Minimized;}
     if(target==new WindowInteropHelper(main).Handle)target=IntPtr.Zero;
+    // The pill can have the keyboard without a click on it, for example after a task. Then the AI would get
+    // the buttons of the pill instead of the page.
+    if(target==IntPtr.Zero||!IsWindow(target)){var at=GetForegroundWindow();target=at==IntPtr.Zero||Ours(at)?Behind():IntPtr.Zero;if(target!=IntPtr.Zero)Line("SYS","Gave the keyboard back to the window behind DeskPilot.");}
     if(target!=IntPtr.Zero)SetForegroundWindow(target);
     target=IntPtr.Zero;StartReplay();
 #endif
@@ -140,9 +163,10 @@ internal sealed partial class Program {
         #if !FIXTURE
         if(voice&&speechNow=="online")Post(delegate{Line("VOICE","Using online speech recognition: what you say is sent to OpenRouter.");});
         else if(voice){
-            Post(delegate{Line("VOICE",relay.Large?"Starting local speech recognition (large model).":"Starting local speech recognition.");});
+            Post(delegate{Line("VOICE","Starting speech recognition on this PC: "+SpeechName(speechNow)+".");});
             var ready=relay.BeginStartup(25000);
             while(!ready.Wait(50))if(cancel){final="stopped";return;}
+            var told=relay.Notice;if(told!=null)Post(delegate{Line("VOICE",told,"WARN");});
             if(!ready.Result){
                 Post(delegate{Line("VOICE","Speech recognition unavailable. "+relay.LastError+" Voice task not started. Retry or select Text Only.","WARN");if(run!=null)run.Error="Speech recognition unavailable.";});return;
             }

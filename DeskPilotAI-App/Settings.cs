@@ -125,6 +125,28 @@ internal sealed partial class Program {
         Line("CONFIG","Clicks: "+x[1]+". "+x[2]+(active?" Takes effect at the next task.":""));
     };
  }
+ // Models worth asking when the chosen one gets nowhere. They cost more, but only for a few steps.
+ static readonly string[] StrongerModels={"openai/gpt-6.1-terra","google/gemini-4-neon","anthropic/claude-sonnet-5.6","anthropic/claude-opus-5.6","openai/gpt-6.2-sol","openai/gpt-6.3-astra"};
+ string stronger="";
+ void SetupStronger(){
+    var c=Combo("CmbStronger");stronger=saved.Get("strongerModel","");
+    c.Items.Add(new ComboBoxItem{Content="Keep my model",Tag="",ToolTip="No other model is used."});
+    foreach(var x in Catalog.Models.Where(x=>StrongerModels.Contains(x.Slug)))c.Items.Add(new ComboBoxItem{Content=x.Slug.Substring(x.Slug.IndexOf('/')+1),Tag=x.Slug,ToolTip=x.Note});
+    var at=c.Items.Cast<ComboBoxItem>().ToList().FindIndex(x=>(string)x.Tag==stronger);if(at<0){at=0;stronger="";}c.SelectedIndex=at;
+    c.SelectionChanged+=(s,e)=>{
+        var x=c.SelectedItem as ComboBoxItem;if(x==null)return;stronger=(string)x.Tag;SaveState();
+        if(stronger=="")Line("CONFIG","If stuck: keep my model."+(active?" Takes effect at the next task.":""));
+        else if(StrongerFor(stronger,settings.Provider,settings.Model)=="")Line("CONFIG","If stuck: "+x.Content+". It is not used with your present model, because it needs the same service and must be a different model.","WARN");
+        else Line("CONFIG","If stuck: "+x.Content+" takes over after three steps without any effect, until things work again. It costs more per step."+(active?" Takes effect at the next task.":""));
+    };
+ }
+ // The name of that model at the service in use, or nothing when it cannot take over there.
+ internal static string StrongerFor(string wanted,string provider,string model){
+    if(string.IsNullOrEmpty(wanted)||wanted==model)return "";
+    var id=(provider??"").ToLowerInvariant();if(id=="openrouter")return wanted;
+    string vendor;if(id=="openai"&&Catalog.Vendors.TryGetValue(id,out vendor)&&wanted.StartsWith(vendor+"/")){var name=wanted.Substring(vendor.Length+1);return name==model||wanted==model?"":name;}
+    return "";
+ }
  // Off at first: it needs a key of the person's own and tells Google the names on the screen.
  void SetupQuick(){
     var box=(CheckBox)main.FindName("ChkQuick");box.IsChecked=saved.Get("quickClicks",false);
@@ -157,7 +179,7 @@ internal sealed partial class Program {
     };
  }
  void SetupSettings(){
-    SetupPace();
+    SetupPace();SetupStronger();
     var provider=Combo("CmbProvider");var model=Combo("CmbModel");var timeout=Combo("CmbTimeout");var action=(CheckBox)main.FindName("ChkActionBlock");
     provider.SelectionChanged+=(s,e)=>{if(!quiet)Safely("Provider change",ProviderChanged);};
     On("BtnApplyModel","Apply Model",ApplyModel);

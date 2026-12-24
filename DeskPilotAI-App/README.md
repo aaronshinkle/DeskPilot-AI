@@ -2,7 +2,7 @@
 
 A Windows control center for an AI desktop agent. Describe a task in plain English, typed or spoken, and DeskPilot AI moves the mouse and types to get it done in any app on your PC.
 
-**This is a preview (0.7.0.34).** It works, but it is still being tested. Do not leave it alone with anything important.
+**This is a preview (0.7.0.40).** It works, but it is still being tested. Do not leave it alone with anything important.
 
 ## What is new in 0.7.0
 
@@ -15,11 +15,11 @@ A Windows control center for an AI desktop agent. Describe a task in plain Engli
 - **Short commands:** "scroll down", "page up", "next tab", "new tab", "go back", "refresh", "zoom in", "open https://..." or "press ctrl+t", typed or spoken on their own, are done at once without the AI and cost nothing. The browser ones need a browser in front. "again" repeats your last typed task.
 - **Teach:** click Teach a Skill, do a task once yourself, and the AI writes the steps for you to check and save as a skill. It takes a picture of the screen at each click and shortcut and sends them to the AI service you chose when you click Done. The pictures are never saved to disk. The keys you type are not recorded, but typed text can show in the pictures, so use Pause before anything private.
 - **Repeat:** do a typed task a set number of times or until you stop it. The Repeat button on the pill also works while a task is running, and Stop, Escape or the emergency hotkey ends all of it. Every round is billed like a run.
-- **Memory & Skills:** standing instructions the AI always gets, and named skills you can ask for by typing or speaking. They are stored on your PC and sent to the AI service you chose with every task, so never put passwords in them. A skill can be limited to certain apps; it then goes along only when a typed task starts in that app or mentions it.
+- **Memory & Skills:** standing instructions the AI always gets, and named skills you can ask for by typing or speaking. They are stored on your PC and sent to the AI service you chose with every task, so never put passwords in them. A skill can be limited to certain apps; it then goes along only when a typed task starts in that app or mentions it. Names that speech recognition gets wrong can be listed there too; that list stays on your PC.
 - **One program, one pill.** The window, the pill and the engine used to be separate programs. Now they are one. Voice Mode adds only a small speech helper.
 - **Voice Mode takes over at once.** Turning it on during a task stops the task and starts listening.
 - **It remembers what you asked before.** After Pause, an interruption or a question from the AI, "keep going" continues the same task.
-- **It remembers how tasks were done.** After a task of several steps the AI notes the quickest way to do it again, and gets that note when you ask for the same or a very similar task. The notes stay on your PC. See, delete or turn them off in Memory & Skills.
+- **It remembers how tasks were done.** After a task of several steps the AI notes the quickest way to do it again, and gets that note when you ask for the same or a very similar task. The notes stay on your PC. It also keeps short notes about websites that did not work as expected and uses them on the next visit. See, delete or turn them off in Memory & Skills.
 - **Quick clicks (optional).** The AI plans several clicks at once by name, and Gemini Decision 2, a small fast model from Google, finds each one. A plain "click Next" can skip the main AI completely. Off at first. It needs your own Google Gemini key, and the names of buttons and links on the screen go to Google.
 - **It looks things up without the browser.** The AI can read a public web page as text in about a second. It is never signed in, and every page it reads shows in the console. The box **Look things up without the browser** turns this off.
 - **It notices wrong clicks.** The AI says what it means to click, and DeskPilot compares that with what is really there. The **Clicks** box decides whether a wrong click is only reported or not made at all.
@@ -31,20 +31,24 @@ A Windows control center for an AI desktop agent. Describe a task in plain Engli
 - **Debug Report.** Saves the story of the last run in one file that you can give to any AI. See `DEBUGGING.md`.
 - **Click sound.** A soft tick with every click. The box below the task prompt turns it on or off at any time.
 - **Lightsaber sound.** A soft hum when the AI moves the mouse, with its own box, separate from the click sound. It is silent while the microphone listens.
-- **Three speech choices:** Small (fast, on your PC), Large (more accurate, on your PC) or Online (OpenRouter).
+- **Four speech choices:** Parakeet (fast and good with names), Whisper Small or Whisper Large, all on your PC, or Online (OpenRouter).
 - **Websites are opened directly** instead of typing the address.
 - **High-end model buttons:** Claude Opus 5.6, Claude Fable 5.2, GPT-6.3 Astra and Gemini 4 Carbon.
 - **Faster stopping.**
 
 ## Install
 
-1. Download `DeskPilotAI-0.7.0.34-win-x64.zip` from Releases and extract it to a folder of your own, such as `Documents\DeskPilotAI`. No admin rights are needed.
+1. Download `DeskPilotAI-0.7.0.40-win-x64.zip` from Releases and extract it to a folder of your own, such as `Documents\DeskPilotAI`. No admin rights are needed.
 2. Run `DeskPilotAI.exe`. Windows may warn you because the program is not signed.
 3. Click **API Keys** and add a key. One OpenRouter key covers most models.
 
 Needs 64-bit Windows 11 and .NET Framework 4.8, which Windows 11 includes. Windows 10 is untested.
 
-### Large speech model (optional)
+### Parakeet speech
+
+Included, nothing to download. It is the reason why the download is about 900 MB. It runs on your PC, uses about 900 MB of memory while a voice task runs, and understands English only. If it cannot start on your PC, Whisper Small is used.
+
+### Whisper Large speech model (optional)
 
 It is not in the download because it is 547 MB. Get `ggml-large-v3-turbo-q5_0.bin` from [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp/tree/main), put it in the `whisper` folder beside `DeskPilotAI.exe`, and restart.
 
@@ -56,7 +60,7 @@ Press Shift+Space, or use the Stop button, Escape, or Ctrl+Alt+Shift+Escape. Shi
 
 - Screenshots of your screen are sent to the AI service you choose. Password manager programs are greyed out; everything else you can see, the AI can see.
 - For long texts DeskPilot uses the clipboard and puts your copied text back afterwards.
-- With Small or Large speech, your voice stays on your PC. With Online speech, it is sent to OpenRouter.
+- With Parakeet or Whisper speech, your voice stays on your PC. With Online speech, it is sent to OpenRouter.
 - Replays (small screenshots of each run), your history and the debug log are kept on your PC only. The log has your tasks and the AI's answers, but no keys and no typed text.
 - DeskPilot AI runs with few confirmations by default (`shell_confirm = "never"`). Watch it while it works.
 
@@ -80,4 +84,5 @@ The result is in `DeskPilotAI-App\bin\VoicePreview`. Tests: `DeskPilotAI-App\Run
 ## Credits and licenses
 
 - The engine is a modified version of [DeskDive](https://github.com/lymvista/DeskDive), used under MIT or Apache 2.0. See `LICENSE-MIT`, `LICENSE-APACHE` and `NOTICE`.
+- Speech recognition: NVIDIA Parakeet TDT 0.6B V2 (CC-BY-4.0) with [parakeet.cpp](https://github.com/mudler/parakeet.cpp) (MIT). See the `parakeet` folder.
 - Speech recognition: [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and OpenAI Whisper models, MIT. See `whisper\LICENSE`.

@@ -8177,7 +8177,7 @@ async fn a_click_on_the_wrong_control_is_stopped_or_reported() {
     let half = Rect { width: bounds.width / 2, ..bounds };
     let other = Rect { x: bounds.x + half.width as i32, ..half };
     *io.controls.lock().unwrap() = [("Save", half), ("Cancel", other)]
-        .map(|(name, bounds)| Control { name: name.into(), bounds, text: false })
+        .map(|(name, bounds)| Control { name: name.into(), bounds, text: false, opens: false })
         .into();
     let click = |x: f64, name: &str| {
         let point = NormPoint { x, y: 0.51 };

@@ -27,9 +27,10 @@ pub fn take() -> Option<Value> {
 }
 
 /// `thinking` is everything since the step before, `acting` the step itself.
-pub(crate) fn report(
+pub fn report(
     action: &impl serde::Serialize,
     label: &str,
+    clicks: u8,
     result: &impl serde::Serialize,
     thinking: Duration,
     acting: Duration,
@@ -37,6 +38,7 @@ pub(crate) fn report(
     let step = json!({
         "action": action,
         "label": label,
+        "clicks": clicks,
         "result": result,
         "thinking_ms": thinking.as_millis() as u64,
         "acting_ms": acting.as_millis() as u64,

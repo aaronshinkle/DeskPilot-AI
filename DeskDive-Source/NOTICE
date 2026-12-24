@@ -20,6 +20,13 @@ Copyright (c) 2026 Freefall contributors
 https://github.com/walidboulanouar/freefall
 Streaming actions and separate verification. MIT.
 
+NVIDIA-Labs Open Computer Agent (NOCA)
+Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES
+https://github.com/NVIDIA/NOCA
+Ideas only, no code: a short record of steps and facts in place of old pictures
+(src/ledger.rs) and a final check that goes through the request part by part
+(src/ending.rs).
+
 Hover
 Copyright (c) 2026 Hover contributors
 https://github.com/aceparam/hover

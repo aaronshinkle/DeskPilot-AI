@@ -1031,6 +1031,14 @@ impl Owner {
                     self.finish_step(reply, approval, Ok(failure));
                     return;
                 }
+                let worked = match &result {
+                    Ok(ResultMsg::Executed { .. }) => true,
+                    Ok(ResultMsg::Verified(Evidence { verdict: Verdict::Confirmed { reason }, .. })) => !reason.contains(flip::FLIPPED),
+                    _ => false,
+                };
+                if worked && !reply.idle_click && matches!(progress, Some(gate::ActionProgress::Compared(true))) {
+                    self.repeats.worked();
+                }
                 let [no_progress, _, verify, _] = self.config.limits;
                 let halt = if progress.is_some_and(|progress| {
                     self.progress.record(progress);
@@ -1616,6 +1624,10 @@ impl Owner {
                 ActionFeedback::attach(&mut work, cues.clone());
                 let is_move = matches!(update, Update::Ready(Action::Move { .. }));
                 let waits = matches!(update, Update::Ready(Action::Wait(_)));
+                let clicked = match &update {
+                    Update::Ready(Action::Click { target, .. }) => Some(target.clone()),
+                    _ => None,
+                };
                 let mut before = if acts {
                     Some(work.before().await?)
                 } else {
@@ -1672,6 +1684,7 @@ impl Owner {
                         }
                         work.shown = unproven.map(|field| super::settle::written(&before, after, field));
                         let made_progress = gate::progressed_for(is_move, &before, after);
+                        reply.idle_click = clicked.is_some_and(|target| !gate::click_worked(&target, &before, after));
                         progress = Some(gate::ActionProgress::Compared(made_progress));
                     }
                 }

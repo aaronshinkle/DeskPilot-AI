@@ -47,49 +47,6 @@ const TEXT_CHAR_GAP: std::time::Duration = std::time::Duration::from_millis(15);
 /// A program needs a moment to take in pasted text before Enter follows.
 const PASTE_GAP: std::time::Duration = std::time::Duration::from_millis(150);
 
-/// Chat programs and pages, where Enter sends the message and Shift+Enter starts a new line.
-fn is_chat(program: &str, title: &str) -> bool {
-    let program = program.to_ascii_lowercase();
-    let program = program.strip_suffix(".exe").unwrap_or(&program);
-    let programs = [
-        "slack",
-        "discord",
-        "whatsapp",
-        "whatsapp.root",
-        "ms-teams",
-        "teams",
-        "telegram",
-        "signal",
-        "messenger",
-        "chatgpt",
-        "claude",
-    ];
-    // "(3) general | Slack - Google Chrome". A document about Slack has it elsewhere in its title.
-    let pages = [
-        "slack",
-        "discord",
-        "whatsapp",
-        "messenger",
-        "microsoft teams",
-        "telegram",
-        "telegram web",
-        "google chat",
-        "chatgpt",
-        "claude",
-        "google gemini",
-    ];
-    let title = title.to_lowercase();
-    programs.contains(&program)
-        || title.split(['-', '|', '\u{2013}', '\u{2014}']).any(|part| {
-            let part = part.trim();
-            let part = part
-                .strip_prefix('(')
-                .and_then(|p| p.split_once(')'))
-                .map_or(part, |(_, p)| p.trim());
-            pages.contains(&part)
-        })
-}
-
 #[derive(Clone)]
 pub struct Win32Desktop {
     core: Arc<DesktopCore>,
@@ -366,7 +323,7 @@ impl Driver for Win32Desktop {
                 }
             })?;
             private.extend(shield::areas());
-            shield::cover(&mut image, bounds, &private);
+            super::private::cover(&mut image, bounds, &private);
             Ok(image)
         };
         let Some(hook) = hook else { return read() };
@@ -448,7 +405,7 @@ impl Driver for Win32Desktop {
             start = body.len();
             tokio::time::sleep(PASTE_GAP).await;
         }
-        let chat = is_chat(&program, front.as_ref().map_or("", |window| &window.title));
+        let chat = super::chat::is_chat(&program, front.as_ref().map_or("", |window| &window.title));
         for (index, ch) in text[start..].char_indices() {
             if index > 0 {
                 tokio::time::sleep(TEXT_CHAR_GAP).await;

@@ -192,6 +192,7 @@ async fn a_control_chosen_from_the_list_is_clicked_where_it_is_now() {
         name: "EXPAND".into(),
         bounds: Rect { x: 600, y, width: 80, height: 20 },
         text: false,
+        opens: false,
     };
     listing::set_on(true);
     listing::asked();
@@ -288,6 +289,7 @@ async fn a_click_that_is_held_back_does_not_move_the_mouse_either() {
         name: name.into(),
         bounds: Rect { x: x - 40, y: y - 10, width: 80, height: 20 },
         text: false,
+        opens: false,
     };
     *io.controls.lock().unwrap() = vec![named("Delete", x, y), named("Archive", x, y + 200)];
     let point = NormPoint { x: BUTTON.x + 0.001, y: BUTTON.y };

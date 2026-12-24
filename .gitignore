@@ -3,7 +3,9 @@ bin/
 obj/
 test/
 gui-state.json
+learned.json
 replays/
+logs/
 env
 *.bak
 *.log

@@ -6,14 +6,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use image::RgbaImage;
 
 use super::{settle::moved, work::Work, *};
-use crate::desktop::{aim, listing};
+use crate::desktop::{aim, listing::{self, Place}};
 
 /// Half the size of what must be found again: about a button with its text.
 const PIECE: (i32, i32) = (60, 16);
 /// Half the size of the surroundings, which tell one "EXPAND" from another.
 const AROUND: (i32, i32) = (230, 75);
 /// A hover colour or a caret is smaller than this share of the screen, a page that slides is not.
-const SLID: f32 = 0.12;
+pub(super) const SLID: f32 = 0.12;
 /// Fewer points than this could be anything.
 const FEW: usize = 24;
 const RESTING: f32 = 0.02;
@@ -152,12 +152,12 @@ impl Work {
     }
 
     /// Where the chosen control is at this moment, in desktop pixels.
-    async fn current(&self, id: Option<u64>) -> Result<Option<(i32, i32)>, ControlError> {
+    async fn current(&self, id: Option<u64>, name: Option<&str>, planned: (i32, i32)) -> Result<Place, ControlError> {
         let Some(id) = id else {
-            return Ok(None);
+            return Ok(Place::Unknown);
         };
         self.desktop.look_at_controls();
-        self.wait(async { Ok::<_, ModelError>(listing::place(id).await) }).await
+        self.wait(async { Ok::<_, ModelError>(listing::whereabouts(id, name, planned).await) }).await
     }
 
     /// Puts `target` where the click has to go now. The result is why it must not be made.
@@ -230,14 +230,17 @@ impl Work {
         let track = |seen: &Observation, now: &Observation| {
             Piece { seen: &seen.frame, now: &now.frame, at }.track()
         };
-        let elsewhere = |place: Option<(i32, i32)>| {
-            place.filter(|to| (to.0 - x).abs() > HERE || (to.1 - y).abs() > HERE)
+        let elsewhere = |place: Place| match place {
+            Place::At(to) if (to.0 - x).abs() > HERE || (to.1 - y).abs() > HERE => Some(to),
+            _ => None,
         };
         let id = *id;
+        let name = aim::named(point);
+        let name = name.as_deref();
         let slid = moved(&seen, &now) >= SLID;
         // Browsers tell Windows about a scroll a moment late, so the list can be older than its
         // picture. By now it is right.
-        if !slid && let Some(to) = elsewhere(self.current(id).await?) {
+        if !slid && let Some(to) = elsewhere(self.current(id, name, (x, y)).await?) {
             WITHHELD.store(false, Ordering::Relaxed);
             crate::diary::note("The chosen control is not where the list said. The click goes to its place now.");
             return Ok(Aim::Moved(NormPoint::from_pixel(before.bounds, to.0, to.1)?));
@@ -262,7 +265,7 @@ impl Work {
         }
         let fresh = self.capture(self.capture_request.clone()).await?;
         let mut track = track(&seen, &fresh);
-        let place = self.current(id).await?;
+        let place = self.current(id, name, (x, y)).await?;
         if let Some(to) = elsewhere(place) {
             WITHHELD.store(false, Ordering::Relaxed);
             *before = fresh;
@@ -270,7 +273,12 @@ impl Work {
             return Ok(Aim::Moved(NormPoint::from_pixel(before.bounds, to.0, to.1)?));
         }
         // Windows still names it at this place, whatever the picture looks like there now.
-        if track == Track::Gone && place.is_some() {
+        if place == Place::Taken {
+            *before = fresh;
+            crate::diary::note("The page changed after the AI's picture. What it chose is gone and something else is in its place. Not clicked.");
+            return Ok(Aim::Gone);
+        }
+        if track == Track::Gone && matches!(place, Place::At(_)) {
             track = Track::Same;
         }
         if track == Track::Gone && WITHHELD.swap(true, Ordering::Relaxed) {

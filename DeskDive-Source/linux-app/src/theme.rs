@@ -26,9 +26,7 @@ pub struct Palette {
     pub accent: Color32,
     pub accent_bg: Color32,
     pub ok: Color32,
-    pub ok_bg: Color32,
     pub warn: Color32,
-    pub warn_bg: Color32,
     pub danger: Color32,
     pub danger_bg: Color32,
     pub pill_bg: Color32,
@@ -48,9 +46,7 @@ impl Palette {
             accent: hex("#8B7CFF", light),
             accent_bg: hex("#25213F", light),
             ok: hex("#10B981", light),
-            ok_bg: hex("#062A1E", light),
             warn: hex("#F59E0B", light),
-            warn_bg: hex("#2A2212", light),
             danger: hex("#EF4444", light),
             danger_bg: hex("#450A0A", light),
             pill_bg: hex("#16161B", light),
@@ -74,7 +70,8 @@ pub fn apply(ctx: &egui::Context, light: bool) {
     visuals.widgets.noninteractive.bg_fill = p.card;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border_subtle);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text_body);
-    visuals.widgets.inactive.bg_fill = p.pill_bg;
+    // Tick boxes and slider rails. They must stand out from the card also when they are empty.
+    visuals.widgets.inactive.bg_fill = p.text_muted.gamma_multiply(0.45);
     visuals.widgets.inactive.weak_bg_fill = p.pill_bg;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
@@ -92,4 +89,5 @@ pub fn apply(ctx: &egui::Context, light: bool) {
     visuals.selection.bg_fill = p.accent_bg;
     visuals.selection.stroke = Stroke::new(1.0_f32, p.accent);
     ctx.set_visuals(visuals);
+    ctx.all_styles_mut(|s| s.spacing.button_padding = egui::vec2(8.0, 3.0));
 }

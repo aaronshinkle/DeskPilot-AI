@@ -16,6 +16,7 @@ use crate::{
 };
 
 use super::owner::session::Location;
+use crate::desktop::icons;
 use super::*;
 
 pub(super) struct Work {
@@ -680,10 +681,16 @@ impl Work {
         let mut effect = String::new();
         // Where a click went, in desktop pixels.
         let mut clicked = None;
+        let mut aimed = None;
+        let mut scrolled = false;
+        let mut listed = false;
         // What a click that does nothing was on.
         let mut nearby = None;
+        // One click on an icon: it is highlighted and nothing more.
+        let mut selected = false;
         // What a scroll that moves nothing means.
         let mut ended: Option<String> = None;
+        let mut down: Option<bool> = None;
         let (receipt, target_roi) = match update {
             Update::SemanticAction {
                 intent,
@@ -834,6 +841,7 @@ impl Work {
                 }
             }
             Update::Ready(Action::Key { chord }) => {
+                icons::done();
                 (self.apply(&before, Primitive::Key { chord }).await?, None)
             }
             Update::Ready(Action::Text(text)) => {
@@ -854,11 +862,13 @@ impl Work {
                     && pin.is_none()
                 {
                     id = crate::desktop::listing::chosen(point);
+                    listed = id.is_some();
                     if let Some(gone) = self.follow_target(&mut before, target, &mut id).await? {
                         return Ok(gone);
                     }
                 }
                 if let Action::Scroll { delta, .. } = &action {
+                    down = Some(*delta < 0);
                     let (way, back) = if *delta < 0 { ("down", "up") } else { ("up", "down") };
                     ended = Some(format!(
                         "Nothing scrolled: the page most likely ends here. Do not scroll {way} again. Use what is visible now, or scroll {back}."
@@ -886,6 +896,14 @@ impl Work {
                     && let Target::Point(point) = *target
                     && pin.is_none()
                 {
+                    if let Ok(at) = point.to_pixel(before.bounds)
+                        && icons::under(at, &self.desktop.controls()).is_none()
+                        && let Some(done) = super::flip::done_already(aim::named(point).as_deref(), at, listed)
+                    {
+                        crate::diary::note("The click before it on the same thing had worked. Not clicked again.");
+                        crate::desktop::mark::forget();
+                        return Ok(ResultMsg::Failed(done.into()));
+                    }
                     // Before the mouse sets out: it must not rest on a wrong control and open its menu.
                     if let Some(text) = self.wrong_aim(point, before.bounds) {
                         // The ring would show where an earlier click landed, not this one.
@@ -910,6 +928,31 @@ impl Work {
                     self.field = aim::text_field(at, &self.desktop.controls())
                         .filter(|_| !self.misses(*point, before.bounds));
                 }
+                let mut icon = None;
+                if let Action::Click { target: Target::Point(point), button: MouseButton::Left, count } = &mut action
+                    && pin.is_none()
+                    && let Ok(at) = point.to_pixel(before.bounds)
+                    && let Some(found) = icons::under(at, &self.desktop.controls())
+                {
+                    if *count == 1 && icons::again(found) {
+                        crate::diary::note("The same icon was clicked once again, so it is double-clicked now.");
+                        *count = 2;
+                    }
+                    icon = Some(*count);
+                }
+                if icon != Some(1) && matches!(action, Action::Click { .. } | Action::Drag { .. }) {
+                    icons::done();
+                }
+                if icon.is_some_and(|count| count > 1) {
+                    // The highlight comes at once, the program only after a while.
+                    self.settle = self.settle.map(|_| super::settle::Patience::OPENS);
+                }
+                nearby = match icon {
+                    Some(1) => Some(icons::SELECTED.into()),
+                    Some(_) => Some(icons::OPENED.into()),
+                    None => nearby,
+                };
+                selected = icon == Some(1);
                 effect = match &action {
                     Action::Click { .. } => "The requested target was clicked.",
                     Action::Drag { .. } => "The item moved to its destination.",
@@ -917,7 +960,9 @@ impl Work {
                     _ => "",
                 }
                 .into();
+                scrolled = matches!(action, Action::Scroll { .. });
                 if let Action::Click { target: Target::Point(point), .. } = &action {
+                    aimed = aim::named(*point);
                     clicked = point.to_pixel(before.bounds).ok();
                 }
                 grounded = true;
@@ -936,6 +981,11 @@ impl Work {
                 grounded.then(|| receipt.started_at.saturating_duration_since(started_at));
             return Ok(executed(receipt, grounding));
         }
+        let words = match (clicked.is_some(), scrolled) {
+            (true, _) => crate::desktop::listing::words().await,
+            (_, true) => crate::desktop::listing::lines().await,
+            _ => Vec::new(),
+        };
         let after = match self.after(receipt, clicked).await {
             Ok(frame) => frame,
             Err(failure) => return Ok(failure),
@@ -943,6 +993,29 @@ impl Work {
         let observation_id = after.observation_id;
         if clicked.is_some() {
             self.looks.insert(0, before.clone());
+            crate::desktop::listing::turned();
+            if let Some(name) = &aimed {
+                let now = self.wait(async { Ok::<_, ModelError>(crate::desktop::listing::words().await) }).await?;
+                crate::desktop::seen::clicked(name, &words, &now);
+            }
+        }
+        let flipped = match clicked {
+            Some(at) => super::flip::flipped(aimed.as_deref(), at, listed, &before, &after),
+            None => {
+                if !scrolled {
+                    super::circle::forget();
+                }
+                super::flip::forget();
+                None
+            }
+        };
+        // The place under the pointer can look the same after a scroll, as in an even table.
+        let swung = super::swing::step(down);
+        let circle = clicked.and_then(|_| super::circle::step(aimed.as_deref(), &after));
+        let slid = scrolled && super::settle::moved(&before, &after) >= super::follow::SLID;
+        if slid {
+            let now = self.wait(async { Ok::<_, ModelError>(crate::desktop::listing::lines().await) }).await?;
+            crate::desktop::seen::scrolled(&words, &now);
         }
         let line = clicked.map(|at| (before.clone(), after.clone(), at));
         let check = Check {
@@ -987,7 +1060,14 @@ impl Work {
             {
                 Verdict::Confirmed { reason: "Something changed right after the click".into() }
             }
+            (Verdict::Uncertain { .. }, None) if slid => Verdict::Confirmed { reason: "The page scrolled".into() },
             (verdict, _) => verdict,
+        };
+        let verdict = match verdict {
+            Verdict::Confirmed { reason } if selected => Verdict::Confirmed {
+                reason: format!("{reason}. {}", icons::SELECTED),
+            },
+            verdict => verdict,
         };
         if let Verdict::Uncertain { reason } = &verdict
             && reason.starts_with("No visible change")
@@ -1007,6 +1087,22 @@ impl Work {
                 }
             }
             (verdict, _) => verdict,
+        };
+        let verdict = match verdict {
+            Verdict::Confirmed { reason } if let Some(circle) = &circle => {
+                crate::diary::note("The last four clicks went in a circle. Told the AI so.");
+                crate::desktop::site::keep(&super::circle::lesson(circle));
+                Verdict::Confirmed { reason: format!("{reason}. {}", super::circle::warning(circle)) }
+            }
+            Verdict::Confirmed { reason } if let Some(swung) = &swung => {
+                crate::diary::note("The AI scrolls back and forth. Told it so.");
+                Verdict::Confirmed { reason: format!("{reason}. {swung}") }
+            }
+            Verdict::Confirmed { reason } if let Some(flipped) = &flipped => {
+                crate::diary::note("This click took back what the one before it had done.");
+                Verdict::Confirmed { reason: format!("{reason}. {flipped}") }
+            }
+            verdict => verdict,
         };
         Ok(ResultMsg::Verified(Evidence {
             observation_id,

@@ -54,6 +54,10 @@ pub(in crate::models) fn declarations_for_mode(
     if crate::reader::allowed() {
         declarations.push(tools::read_page());
     }
+    // In a window that runs whole tasks. One action needs no notes.
+    if !crate::ending::one_action_may_end_it() {
+        tools::may_note(&mut declarations);
+    }
     declarations.retain(|tool| {
         tool["name"]
             .as_str()
@@ -563,6 +567,13 @@ impl HttpEpoch {
         self.number += 1;
     }
 
+    /// A new request does not need every step before it, a summary will do. Our own "is everything
+    /// done?" does: it is about those steps.
+    fn may_fold(&self, item: &BrainInput) -> bool {
+        self.folded.events >= SessionMemory::FOLD_EVENTS
+            && matches!(item, BrainInput::Text(text) if !crate::ending::goes_on(text))
+    }
+
     /// Returns true when the caller must discard the retired transcript.
     pub async fn prepare(
         &mut self,
@@ -631,9 +642,7 @@ impl HttpEpoch {
             return Ok(false);
         } else if mode_changed
             || memory_changed
-            || (idle
-                && self.folded.events >= SessionMemory::FOLD_EVENTS
-                && matches!(item, BrainInput::Text(_)))
+            || (idle && self.may_fold(item))
         {
             if !idle {
                 return Err(ModelError::Cancelled);
@@ -745,5 +754,24 @@ impl HttpEpoch {
             });
         }
         tools::batch(motor, calls, chat)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_check_at_the_end_still_knows_every_step() {
+        let mut epoch = HttpEpoch::default();
+        epoch.folded.events = SessionMemory::FOLD_EVENTS;
+        for more in [crate::ending::More::Check, crate::ending::More::GoOn] {
+            // The standing notes follow behind it.
+            let text = format!("{}\nSome notes", more.text());
+            assert!(!epoch.may_fold(&BrainInput::Text(text.into())));
+        }
+        assert!(epoch.may_fold(&BrainInput::Text("Open the calendar".into())));
+        epoch.folded.events = 1;
+        assert!(!epoch.may_fold(&BrainInput::Text("Open the calendar".into())));
     }
 }

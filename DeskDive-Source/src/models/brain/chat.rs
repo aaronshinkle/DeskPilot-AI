@@ -31,6 +31,7 @@ pub(in crate::models) enum Protocol {
         effort: Effort,
         disable_thinking: bool,
         extras: Extras,
+        stronger: Stronger,
     },
     Anthropic {
         thinking_budget: Option<u32>,
@@ -55,6 +56,92 @@ struct Harder {
     /// Actions in a row after which the screen did not change as expected.
     fruitless: AtomicU8,
     refused: AtomicBool,
+}
+
+/// Another model of the same service that takes over while the chosen one gets nowhere.
+#[derive(Clone, Default)]
+pub(in crate::models) struct Stronger(Option<Arc<Helper>>);
+
+#[derive(Default)]
+struct Helper {
+    model: String,
+    /// Steps in a row without any effect, and then with one.
+    fruitless: AtomicU8,
+    fruitful: AtomicU8,
+    /// How often it took over. The second time it stays.
+    turns: AtomicU8,
+    on: AtomicBool,
+    refused: AtomicBool,
+}
+
+impl Stronger {
+    const AFTER: u8 = 3;
+    const LONG_ENOUGH: u8 = 6;
+
+    pub fn new(profile: &ProfileConfig) -> Self {
+        Self::with(crate::pace::stronger_model(), profile.model.as_deref())
+    }
+
+    fn with(model: Option<String>, chosen: Option<&str>) -> Self {
+        let other = model.filter(|model| Some(model.as_str()) != chosen);
+        Self(other.map(|model| {
+            Arc::new(Helper {
+                model,
+                ..Helper::default()
+            })
+        }))
+    }
+
+    fn note(&self, result: &ResultMsg) {
+        use crate::control::BlockOutcome;
+        let Some(helper) = self.0.as_ref().filter(|h| !h.refused.load(Ordering::Relaxed)) else {
+            return;
+        };
+        let worked = match result {
+            ResultMsg::Verified(Evidence {
+                verdict: Verdict::Confirmed { .. },
+                ..
+            })
+            | ResultMsg::Executed { .. }
+            | ResultMsg::Block(BlockOutcome::Completed { .. }) => true,
+            // A part of the group worked, so it did not stand still.
+            ResultMsg::Block(BlockOutcome::Aborted { completed_steps, .. }) if *completed_steps > 0 => return,
+            ResultMsg::Verified(_)
+            | ResultMsg::AppliedUnverified { .. }
+            | ResultMsg::Failed(_)
+            | ResultMsg::Nack { .. }
+            | ResultMsg::Block(BlockOutcome::Aborted { .. }) => false,
+            _ => return,
+        };
+        let (up, down) = if worked { (&helper.fruitful, &helper.fruitless) } else { (&helper.fruitless, &helper.fruitful) };
+        down.store(0, Ordering::Relaxed);
+        let count = up.load(Ordering::Relaxed).saturating_add(1);
+        up.store(count, Ordering::Relaxed);
+        let on = helper.on.load(Ordering::Relaxed);
+        if !on && !worked && count >= Self::AFTER {
+            helper.on.store(true, Ordering::Relaxed);
+            helper.turns.fetch_add(1, Ordering::Relaxed);
+            crate::diary::note(format!("{count} steps without any effect. The stronger model {} takes over.", helper.model));
+        } else if on && worked && count >= Self::LONG_ENOUGH && helper.turns.load(Ordering::Relaxed) < 2 {
+            helper.on.store(false, Ordering::Relaxed);
+            crate::diary::note("It goes on again. Back to the chosen model.");
+        }
+    }
+
+    fn now(&self) -> Option<&str> {
+        let helper = self.0.as_ref()?;
+        (helper.on.load(Ordering::Relaxed) && !helper.refused.load(Ordering::Relaxed)).then_some(&helper.model)
+    }
+
+    /// The service does not have it, or it cannot take this conversation. The chosen model goes on.
+    fn refuse(&self) -> bool {
+        let Some(helper) = self.0.as_ref().filter(|_| self.now().is_some()) else {
+            return false;
+        };
+        helper.refused.store(true, Ordering::Relaxed);
+        crate::diary::note(format!("The stronger model {} did not accept the request. The chosen model goes on.", helper.model));
+        true
+    }
 }
 
 impl Effort {
@@ -165,12 +252,7 @@ impl Extras {
                 // The paid fast lane where a service has one, otherwise the normal one.
                 fields.push(("service_tier", json!("priority")));
             }
-            let model = profile.model.as_deref().unwrap_or_default();
-            marks = model.trim_start_matches('~').starts_with("anthropic/")
-                || (model.starts_with("qwen/")
-                    && ["-max", "-plus", "-flash"]
-                        .iter()
-                        .any(|size| model.contains(size)));
+            marks = wants_marks(profile.model.as_deref().unwrap_or_default());
         }
         if host == Some("api.openai.com") && matches!(route, Some("latency" | "throughput")) {
             fields.push(("service_tier", json!("priority")));
@@ -189,6 +271,12 @@ impl Extras {
     fn refuse(&self) -> bool {
         (self.marks || !self.fields.is_empty()) && !self.off.swap(true, Ordering::Relaxed)
     }
+}
+
+/// Models that keep the beginning of a conversation only up to a mark.
+fn wants_marks(model: &str) -> bool {
+    model.trim_start_matches('~').starts_with("anthropic/")
+        || (model.starts_with("qwen/") && ["-max", "-plus", "-flash"].iter().any(|size| model.contains(size)))
 }
 
 /// Marks the end of what the next request repeats word for word. The newest picture is not part of
@@ -266,6 +354,7 @@ impl Chat {
                 effort: Effort::new(profile),
                 disable_thinking: disable_thinking(profile),
                 extras: Extras::new(profile),
+                stronger: Stronger::new(profile),
             },
             "anthropic" => Protocol::Anthropic {
                 thinking_budget: anthropic::thinking_budget(profile)?,
@@ -303,11 +392,18 @@ impl Codec for Protocol {
         !matches!(self, Self::Anthropic { .. } | Self::Ollama { .. })
     }
     fn note(&self, result: &ResultMsg) {
-        if let Self::OpenAI { effort, .. } = self {
+        if let Self::OpenAI { effort, stronger, .. } = self {
             effort.note(result);
+            stronger.note(result);
         }
     }
     fn adapt(&self, error: &ModelError) -> bool {
+        if let (Self::OpenAI { stronger, .. }, ModelError::Transport(reason)) = (self, error)
+            && ["HTTP 400", "HTTP 402", "HTTP 403", "HTTP 404", "HTTP 422"].iter().any(|code| reason.starts_with(code))
+            && stronger.refuse()
+        {
+            return true;
+        }
         matches!((self, error), (Self::OpenAI { effort, extras, .. }, ModelError::Transport(reason))
             if (reason.starts_with("HTTP 400") || reason.starts_with("HTTP 422"))
                 && (effort.refuse() || extras.refuse())
@@ -479,18 +575,24 @@ impl Codec for Protocol {
                 disable_thinking,
                 effort,
                 extras,
+                stronger,
             } => {
+                let helper = stronger.now();
+                if let Some(model) = helper {
+                    payload["model"] = json!(model);
+                }
                 if *disable_thinking {
                     payload["chat_template_kwargs"] = json!({"enable_thinking":false});
                 }
-                if let Some(effort) = effort.now() {
+                // A stronger model may think a little. Many do not know "none".
+                if let Some(effort) = helper.map(|_| "low").or(effort.now()) {
                     payload["reasoning_effort"] = json!(effort);
                 }
                 if !extras.off.load(Ordering::Relaxed) {
                     for (name, value) in &extras.fields {
                         payload[*name] = value.clone();
                     }
-                    if extras.marks {
+                    if helper.map_or(extras.marks, wants_marks) {
                         mark_repeated(payload["messages"].as_array_mut().unwrap());
                     }
                 }
@@ -652,6 +754,40 @@ mod tests {
         mark_repeated(&mut plain);
         assert_eq!(plain[0]["content"], marked("task"));
         mark_repeated(&mut []);
+    }
+
+    #[test]
+    fn a_stronger_model_takes_over_while_nothing_works() {
+        let result = |ok: bool| if ok {
+            ResultMsg::Block(crate::control::BlockOutcome::Completed { completed_steps: 1 })
+        } else {
+            ResultMsg::Failed("nothing".into())
+        };
+        let strong = Stronger::with(Some("big".into()), Some("small"));
+        let go = |ok: bool, times: usize| {
+            (0..times).for_each(|_| strong.note(&result(ok)));
+            strong.now().map(str::to_owned)
+        };
+        let big = Some("big".to_owned());
+        assert_eq!(go(false, 2), None);
+        assert_eq!(go(true, 1), None);
+        assert_eq!(go(false, 2), None);
+        assert_eq!(go(false, 1), big);
+        assert_eq!(go(true, 5), big);
+        assert_eq!(go(true, 1), None);
+        // Stuck once more: it stays.
+        assert_eq!(go(false, 3), big);
+        assert_eq!(go(true, 20), big);
+        assert!(strong.refuse());
+        assert!(strong.now().is_none() && !strong.refuse());
+        (0..5).for_each(|_| strong.note(&result(false)));
+        assert!(strong.now().is_none());
+
+        for (other, chosen) in [(None, "small"), (Some("small".to_owned()), "small")] {
+            let none = Stronger::with(other, Some(chosen));
+            (0..9).for_each(|_| none.note(&result(false)));
+            assert!(none.now().is_none());
+        }
     }
 
     #[test]

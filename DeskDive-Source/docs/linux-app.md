@@ -1,5 +1,9 @@
 # DeskPilot AI for Linux: plan
 
+State on 2026-12-22 (0.8.0.10): stages 1 to 5 are written and have the features of the Windows version 0.7.0.35, apart from screen recording and the Whisper download. They compile and their tests pass, most of them on Windows. **What needs a real X11 screen has never been confirmed**: `linux/README.txt` has the list to try. Finding out why a run went wrong: `linux/DEBUGGING.md`.
+
+Where things are: `linux-app/src/session.rs` leads a run, `ui/flow.rs` shows what happens in it, `ui/panels.rs` has the lists and choices, `ui/tour.rs` the tutorial, `pill.rs` the pill with its card, `confirm.rs` the question before a risky step, `watchdog.rs` the keys, `journal.rs` the log, `sound.rs` the sounds, `replay.rs` the pictures of a run. The engine's Linux side is `src/desktop/x11.rs` with `x11/names.rs` (names of buttons), `x11/windows.rs` (windows, password managers, clicks through the pill), `roles.rs` and `programs.rs`.
+
 One Rust program with the same window, pill, voice and settings as DeskPilot AI for Windows. The same code replaces the C# window on Windows once it does everything 0.7.0 does. Until then the Windows app stays as it is.
 
 Main target: Linux Mint 21 or newer (glibc 2.35), Cinnamon, X11, 64-bit Intel or AMD. The engine already has X11 screen capture, clicking and typing, a pill, confirmation cards, sound and screen recording. None of it has been tried with our changes on a real Linux computer yet. On native Wayland the engine can see the screen but not click, so Wayland is not a first target.

@@ -997,7 +997,7 @@ async fn live_scroll_requires_whole_nonzero_wheel_ticks_in_range() {
     let scroll = tools.iter().find(|t| t["name"] == "scroll").unwrap();
     assert_eq!(
         scroll["parameters"]["properties"]["delta"],
-        json!({"type":"integer","minimum":-20,"maximum":20})
+        json!({"type":"integer","minimum":1,"maximum":20})
     );
     let args = |delta: Value| json!({"target":"Page","delta":delta});
     // Successful calls reset the consecutive malformed-call limit.

@@ -149,6 +149,8 @@ Do the same task with two models, then open the **Scoreboard**. It shows how man
 |Balanced|Thinks a little. Try it if a model makes careless mistakes.|
 |Careful|The model decides. The slowest.|
 With the two fastest settings, the AI may also send up to three steps at once, such as click a box, type, press Enter. DeskPilot still checks each step before it does the next one.
+# When it gets stuck
+Under **If stuck** you can choose a stronger model. It takes over after three steps without any effect and hands back when things work again. It uses the same service and key, and costs more for those steps.
 # What else helps
 * Choose a fast model. This matters more than anything else.
 * Give the web address, so it does not have to search.
@@ -173,7 +175,8 @@ GPT-6.1 Terra with **Fastest + fast lane**. It costs about $2/$10 that way."},
 This works by itself. When a task of several steps is done, the AI notes the quickest way to do it again. Ask for the same or a very similar task later, and it gets that note.
 * The console says **Remembered how this was done**, and later **Done before. Using what worked then.**
 * The notes stay on this PC. A note goes to the AI only when it fits your task.
-* If a note is wrong, click **Forget** next to it. To turn all of this off, untick **Remember how tasks were done**.
+* If a note is wrong, click **Forget** next to it. To turn all of this off, untick **Remember how tasks were done and how websites work**.
+* It also keeps short notes about websites that did not work as expected, for example that Next needs every section opened first. They are listed there as **Website** and its name.
 # Standing instructions
 Things that are true for every task. For example:
 * Always use Chrome, not Edge.
@@ -243,7 +246,7 @@ It compares your models: finished tasks, clicks that landed, seconds per step an
 # What stays here
 * Run history, replays and settings.
 * Your keys, except when they are sent to the company they belong to.
-* Your voice, with Small or Large speech.
+* Your voice, with Parakeet or Whisper speech.
 # Before you start a task
 * Close or minimize windows the AI does not need, such as banking or medical pages.
 * Password managers like 1Password, Bitwarden and KeePass are covered with a grey area. This works for the **programs**, not for a password manager inside your browser.
@@ -266,7 +269,7 @@ AI models make mistakes. Stay nearby, and check the result."},
 |It stops too early|After longer tasks DeskPilot asks the AI once whether everything is done. If it still stops, say more clearly when the task is finished, for example: until the results page.|
 |It goes round in circles|Stop it. Say which button or box to use, or set Speed to Balanced.|
 |It does not hear you|Check that the microphone is not muted and that Windows uses the right one. Watch the moving bars.|
-|It hears the wrong words|Choose Large speech, or type names and web addresses.|
+|It hears the wrong words|Choose Parakeet or Whisper Large in the Speech list, or add the name under Memory & Skills, Names you say.|
 |A task seems stuck|Press Ctrl+Alt+Shift+Escape. If it still hangs, use **Kill Stuck DeskPilot AI**.|
 # Asking someone for help
 **Debug Report** saves the story of the last run in one file, with a guide for the AI that reads it. Give that file to any AI and ask what went wrong. Read it first: it contains your tasks and the AI's answers, but no keys."},

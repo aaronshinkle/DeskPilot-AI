@@ -1,4 +1,4 @@
-DeskPilot AI for Linux 0.8.0.9
+DeskPilot AI for Linux 0.8.0.10
 
 One program with the window, the floating pill and the engine built in.
 
@@ -6,7 +6,7 @@ Needs: Linux Mint 21 or newer with Cinnamon (X11 login, not Wayland), 64-bit Int
 No admin or root password required.
 
 How to run it
-1. Copy DeskPilotAI-0.8.0.9-linux-x64.tar.gz to your Linux computer (for example Downloads).
+1. Copy DeskPilotAI-0.8.0.10-linux-x64.tar.gz to your Linux computer (for example Downloads).
 2. Right-click it and choose "Extract Here".
 3. Open the extracted folder and run:
 
@@ -15,14 +15,34 @@ How to run it
 4. Click "API Keys" at the top right to enter your OpenRouter key.
    Keys are stored only in ~/.config/deskdive/env and are never shown or logged.
    If you copied that file from another computer, run once:  chmod 600 ~/.config/deskdive/env
+5. Close your web browser once after the first task and open it again. Only then does it tell
+   DeskPilot the names of its buttons, and clicks hit much better.
 
-New in 0.8.0.9: speed
-   The Speed box next to the model decides how much the AI thinks before each step.
-   "Fastest" is the default. The fast-lane choice can cost about twice as much per request.
-   The AI now gets its picture after the page has reacted, and can do up to three steps
-   in one answer. "scroll down", "next tab" or "press ctrl+t" run without the AI.
-   The window steps aside when a task starts, so that these reach the right program.
-   A follow-up such as "keep going" or "the other one" now knows what you asked before.
+Coming from an older version: your settings, history and keys stay. Just run the new one.
+
+New in 0.8.0.10: everything the Windows version learned up to 0.7.0.35
+   Clicks    The AI sees a list of the buttons with their names and picks from it. A click is
+             checked against the name, corrected when the page has moved, and marked in the next
+             picture. Desktop icons and files are double-clicked.
+   Endings   When the AI says it is done after a longer task, it is asked once whether anything
+             was missed. If the connection drops, DeskPilot keeps trying for up to 5 minutes.
+   Pill      Buttons for Pause, Resume and changing the task while it runs. Answers and problems
+             show in a card under it. Clicks of the AI go through the pill.
+   Keys      Shift+Space stops a task, or starts what you typed. Ctrl+Alt+Space listens.
+   Questions Before steps such as Delete or Send, the card asks. You have 60 seconds.
+   Window    Activity list, history with every run in full, Scoreboard, tutorial, earlier tasks.
+   Replays   A small picture every second while a task runs. Play them in the history. They stay
+             on this computer, and the newest 20 runs are kept. A box turns them off.
+   Sounds    A click, a soft lightsaber hum, and answers read aloud. Each has its own box.
+   Private   Windows of password managers are covered in the pictures.
+   Debugging Every run is written to a log. "Debug Report" makes one file for any AI to read.
+   Quick clicks (Gemini Decision 2) is there too. It needs your own Google Gemini key.
+
+What it changes on your computer
+   To read the names of buttons, DeskPilot switches on the accessibility service of the desktop
+   (the setting "toolkit-accessibility"). It stays on. To switch it off again:
+      gsettings set org.gnome.desktop.interface toolkit-accessibility false
+   and choose "Don't check clicks" in the Clicks box.
 
 Remembered tasks
    When a task of several steps is done, the AI notes the quickest way to do it again. It gets
@@ -30,27 +50,37 @@ Remembered tasks
    ~/.local/share/deskpilot-ai/learned.json. See, delete or turn off: Memory & Skills.
 
 Stopping a task
-   Press Escape, or Ctrl+Alt+Shift+Escape, or click Stop. Moving the mouse never stops it.
+   Shift+Space, Escape, Ctrl+Alt+Shift+Escape, or the Stop button. Moving the mouse never stops it.
 
 Voice Mode
    Needs a microphone and the package alsa-utils (Mint has it already).
    Choose "Online" for speech, which uses your OpenRouter key and costs a little.
    The two local choices need a Whisper server that you start yourself at
    http://127.0.0.1:18767/v1, or at the address in DESKPILOT_WHISPER_URL.
+   Reading answers aloud needs spd-say or espeak-ng.
 
-Please try these. They need a real screen and could not be tested where this was built
- 1. Teach: click through a task that opens a menu, pick something in the menu, press Pause,
-    Resume and Done. The draft should have the menu click, and no "dragged" step at the end.
- 2. Teach: type something while teaching. The draft must say only "Typed something".
- 3. Start a task and press Escape. It should stop at once, and Run History should show it once.
- 4. Start a task and click Voice Mode. The task stops, then listening starts.
-    Do it again and press Escape during the switch: the microphone must stay off.
- 5. In Voice Mode, talk: the level next to the microphone should follow your voice.
- 6. Click Text Only, then Voice Mode again: it should hear you, not start muted.
- 7. Close the window during a task: no key or mouse button may stay pressed.
- 8. Run the same website task with Speed on Fastest and on Balanced and compare the times.
- 9. Open a browser, then type "scroll down" as the task: the page must scroll, not DeskPilot.
-10. In Voice Mode ask for something, then say "keep going": it must know what you meant.
+Please try these. They need a real Linux screen and could not be tested where this was built
+ 1. Run "Take a screenshot and describe what is currently on my screen."
+ 2. Close and open the browser once. Then: "Go to wikipedia.org and open today's featured
+    article." The console should have few or no CLICK lines.
+ 3. "Open the folder Documents on the desktop." It should double-click.
+ 4. Press Shift+Space during a task. It must stop. Press it again: the box on the pill opens.
+ 5. Press Pause and Resume on the pill. Then the pencil, change the task and press Enter.
+ 6. Put a file you don't need on the desktop and ask to delete it with the Delete key.
+    The card must ask, and only your own click on Confirm may do it.
+ 7. Drag the pill to the lower edge of the screen and run a task: its card must stay visible.
+ 8. Put the pill over a button and ask the AI to click that button. It must get through.
+ 9. Listen for the click, the hum and the spoken answer. Untick what you don't like.
+10. Open a password manager next to the browser and ask what is on the screen. It must be grey.
+11. Teach: click through a task that opens a menu. The draft should have the menu click.
+12. Voice Mode: say a task, then "keep going". Text Only must switch the microphone off.
+13. Open the run in History and press Play. The pill must not be in the pictures.
+14. Close the window during a task: no key or mouse button may stay pressed.
+
+If something goes wrong, click "Debug Report" and give that one file to any AI.
+
+Not in the Linux version yet: screen recording, and downloading the Whisper speech programs from
+inside DeskPilot.
 
 In a terminal (the same program)
    ./deskpilot --version
@@ -58,5 +88,5 @@ In a terminal (the same program)
    ./deskpilot self-check
    ./try-deskpilot.sh        makes a report-*.txt without keys in it
 
-To remove it: delete the extracted folder. Settings are in ~/.config/deskdive and
-~/.local/share/deskpilot-ai/gui-state.json.
+To remove it: delete the extracted folder. Settings, history and logs are in ~/.config/deskdive
+and ~/.local/share/deskpilot-ai.

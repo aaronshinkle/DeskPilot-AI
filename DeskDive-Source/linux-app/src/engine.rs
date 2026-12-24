@@ -1,7 +1,9 @@
 //! In-process Rust engine bridge: config, credentials, async health check, and task runs.
 use crate::{
+    confirm::Cards,
     front,
     model::{HealthLevel, HealthStatus},
+    session::{self, Job, Listener},
     voice::{LiveVoiceOp, ONLINE_SPEECH_NAME, ONLINE_SPEECH_TOML, SpeechChoice, whisper_url},
     watchdog::StopTrigger,
 };
@@ -12,11 +14,11 @@ use deskdive::{
         AppConfig, CredentialsStore, EnvFileStore, ModelEdit, ProviderConfig, RoleRoute,
         SecretValue, default_config_dir, persist::save_model_edit,
     },
-    control::{ControlConfig, ControlHandle, DesktopClaim, SessionEvent, SessionState},
-    desktop::{self, DesktopBackend},
+    control::{ControlConfig, ControlHandle, DesktopClaim},
+    desktop::{self, DesktopBackend, aim, mark},
     embedded::{bind_runtime, describe as embedded_describe},
-    models::DescribePart,
-    overlay::{self, Overlay, meter},
+    models::{DescribePart, brain, motor},
+    overlay::{Overlay, meter},
     pace,
     telemetry::JsonlLedger,
 };
@@ -25,6 +27,7 @@ use deskpilot_app_core::{
     speed::{self, ModelList},
     teach::{AskPart, LessonStep, ask_parts, picture_budget, read_draft},
 };
+use serde_json::Value;
 use std::{
     collections::HashMap,
     fs,
@@ -32,15 +35,33 @@ use std::{
     sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering}, mpsc},
     time::{Duration, Instant},
 };
-use tokio::sync::{broadcast::error::RecvError, watch};
+use tokio::sync::watch;
 
 pub const DEFAULT_CONFIG_TOML: &str = include_str!("../../linux/default-config.toml");
 
 #[derive(Debug)]
 pub enum EngineEvent {
     Health(HealthStatus),
-    Status(String),
-    Log(String),
+    /// The engine's state by name, and why it paused.
+    State { state: String, pause: Option<String> },
+    /// One request is over: completed, needs_input or failed.
+    Turn(String),
+    /// The answer is there. Only the question whether everything is done is still open.
+    Checking,
+    Step(Value),
+    /// Trouble with the connection to the AI, or its end.
+    Network { waiting: bool, text: String },
+    /// Something for the console, and its tag.
+    Note(&'static str, String),
+    /// Only for the log file.
+    Diary(String),
+    /// What was understood of spoken words.
+    Heard(String),
+    Click,
+    Swing,
+    Rejected(&'static str),
+    /// A step waits for the person. None: the card is gone.
+    Confirm(Option<String>),
     Answer(String),
     Error(String),
     Finished { result: String, summary: String },
@@ -67,6 +88,15 @@ fn config_dir() -> Option<PathBuf> {
     default_config_dir()
 }
 
+pub fn config_folder() -> Option<PathBuf> {
+    config_dir()
+}
+
+/// For the harmless settings in the debug report. See `journal::safe_settings`.
+pub fn config_text() -> String {
+    config_path().ok().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default()
+}
+
 pub fn config_path() -> Result<PathBuf, String> {
     Ok(config_dir()
         .ok_or_else(|| "Home directory unavailable".to_owned())?
@@ -79,7 +109,7 @@ pub fn env_store_path() -> Result<PathBuf, String> {
         .join("env"))
 }
 
-/// Ensures ~/.config/deskdive/deskdive.toml exists with Aaron's standing settings intact.
+/// Ensures ~/.config/deskdive/deskdive.toml exists with the standing settings intact.
 pub fn ensure_config() -> Result<(PathBuf, AppConfig), String> {
     let path = config_path()?;
     if !path.exists() {
@@ -310,6 +340,61 @@ pub struct RunPace {
     pub step_groups: bool,
     /// Where to remember how tasks were done. None while that is off.
     pub learned: Option<PathBuf>,
+    /// The folder for pictures of this run. None while that is off.
+    pub replay: Option<PathBuf>,
+    pub extras: Extras,
+}
+
+/// The other choices in the window that go along with a run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Extras {
+    /// "report", "stop" or "off".
+    pub click_check: String,
+    /// Clicks by name, found by Google's small model.
+    pub quick: bool,
+    /// A ring in the AI's next picture, where its last click landed.
+    pub ring: bool,
+    /// A numbered list of what can be clicked, beside the picture.
+    pub list: bool,
+    pub read_pages: bool,
+}
+
+impl Default for Extras {
+    fn default() -> Self {
+        Self { click_check: "report".into(), quick: false, ring: true, list: true, read_pages: true }
+    }
+}
+
+impl Extras {
+    fn apply(&self, app: &mut AppConfig) {
+        motor::quick::set_on(self.quick);
+        if self.quick {
+            app.control.action_block_enabled = true;
+        }
+        aim::set_mode(match &*self.click_check {
+            "report" => aim::Mode::Report,
+            "stop" => aim::Mode::Stop,
+            _ => aim::Mode::Off,
+        });
+        aim::forget_names();
+        mark::set_on(self.ring);
+        desktop::icons::forget();
+        // "Don't check clicks" means that no names are read at all.
+        desktop::listing::set_on(self.list && self.click_check != "off");
+        deskdive::reader::allow(self.read_pages);
+        brain::loose::set_model(match &app.routing.brain {
+            RoleRoute::WithModel { model, .. } => model,
+            RoleRoute::Named(name) => {
+                let service = app.providers.get(name);
+                service.and_then(|s| s.model.as_deref()).unwrap_or_default()
+            }
+        });
+    }
+}
+
+/// Where the engine writes what each run did and cost. `deskpilot usage` reads the same folder.
+pub fn telemetry_dir(config: &Path) -> PathBuf {
+    config.join("telemetry")
 }
 
 impl RunPace {
@@ -322,6 +407,8 @@ impl RunPace {
             route: speed::route(speed),
             step_groups: speed::step_groups(speed),
             learned: None,
+            replay: None,
+            extras: Extras::default(),
         }
     }
 
@@ -332,6 +419,7 @@ impl RunPace {
         }
         pace::choose(&self.effort, self.route);
         pace::apply(app, &self.effort);
+        self.extras.apply(app);
     }
 }
 
@@ -428,6 +516,7 @@ pub struct ActiveRun {
     end: RunEnd,
     /// Our main window, if it stepped aside for this run. 0 if not.
     back_to: Arc<AtomicU32>,
+    cards: Option<Arc<Cards>>,
 }
 
 #[cfg(test)]
@@ -471,10 +560,12 @@ impl ActiveRun {
             desktop: Arc::default(),
             end: end.clone(),
             back_to: back_to.clone(),
+            cards: None,
         };
         (run, FakeRun { cancel: cancel_rx, ops, end, back_to })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         prompt: String,
         notes: String,
@@ -485,8 +576,8 @@ impl ActiveRun {
         tx: mpsc::Sender<EngineEvent>,
         ctx: egui::Context,
     ) -> Result<Self, String> {
-        let (cancel_tx, mut cancel_rx) = watch::channel(false);
-        let (op_tx, mut op_rx) = tokio::sync::mpsc::unbounded_channel::<LiveVoiceOp>();
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (op_tx, op_rx) = tokio::sync::mpsc::unbounded_channel::<LiveVoiceOp>();
         let desktop_slot: Arc<Mutex<Option<Arc<dyn DesktopBackend>>>> =
             Arc::new(Mutex::new(None));
         let desktop_worker = desktop_slot.clone();
@@ -494,17 +585,21 @@ impl ActiveRun {
         let end_worker = end.clone();
         let back_to = Arc::new(AtomicU32::new(0));
         let back_to_worker = back_to.clone();
+        let heard_from = end.clone();
+        let tell: Arc<dyn Fn(EngineEvent) + Send + Sync> = Arc::new(move |ev| {
+            if !heard_from.is_abandoned() {
+                let _ = tx.send(ev);
+                ctx.request_repaint();
+            }
+        });
+        let cards = Arc::new(Cards::new(tell.clone()));
+        let cards_worker = cards.clone();
 
         std::thread::Builder::new()
             .name("deskpilot-engine-run".into())
             .spawn(move || {
-                let emit = |ev: EngineEvent| {
-                    if !end_worker.is_abandoned() {
-                        let _ = tx.send(ev);
-                        ctx.request_repaint();
-                    }
-                };
-
+                deskdive::diary::keep_warnings();
+                let emit = |ev: EngineEvent| tell(ev);
                 let rt = match tokio::runtime::Builder::new_multi_thread()
                     .enable_all()
                     .build()
@@ -522,8 +617,7 @@ impl ActiveRun {
                     }
                 };
 
-                let desktop_inner = desktop_worker.clone();
-                let outcome: Result<(String, String), String> = rt.block_on(async move {
+                let outcome: Result<(String, String), String> = rt.block_on(async {
                     let (cfg_path, _) = ensure_config()?;
                     let raw_toml = fs::read_to_string(&cfg_path)
                         .map_err(|e| format!("read config: {e}"))?;
@@ -566,11 +660,19 @@ impl ActiveRun {
                     let _mode = meter::ModeLease::acquire(voice)
                         .ok_or("The previous run is still closing. Try again in a moment.")?;
                     let ledger = Arc::new(
-                        JsonlLedger::new(cfg_dir.join("ledger"))
+                        JsonlLedger::new(telemetry_dir(cfg_dir))
                             .map_err(|e| format!("ledger init: {e}"))?,
                     );
-                    let (models, runtime, _decide) = bind_runtime(&app, &store, ledger)
+                    let costs = deskdive::telemetry::usage::auxiliary_usage_sink(ledger.clone());
+                    let (mut models, runtime, _decide) = bind_runtime(&app, &store, ledger)
                         .map_err(|e| format!("model setup: {e}"))?;
+                    if voice {
+                        let tell = tell.clone();
+                        models.speech = Arc::new(Listener {
+                            inner: models.speech,
+                            heard: Arc::new(move |text| tell(EngineEvent::Heard(text))),
+                        });
+                    }
 
                     if *cancel_rx.borrow() {
                         return Ok(("stopped".to_owned(), "Stopped before start.".to_owned()));
@@ -578,7 +680,27 @@ impl ActiveRun {
 
                     let desk: Arc<dyn DesktopBackend> = desktop::platform_desktop()
                         .map_err(|e| format!("desktop unavailable: {e}"))?;
-                    *desktop_inner.lock().unwrap() = Some(desk.clone());
+                    *desktop_worker.lock().unwrap() = Some(desk.clone());
+
+                    // The key goes from the key store to the one place that sends it, like the
+                    // keys of the models.
+                    if run_pace.extras.quick {
+                        let saved = store.lookup("gemini").ok().flatten();
+                        let key = saved
+                            .or_else(|| std::env::var("GEMINI_API_KEY").ok().map(SecretValue::new));
+                        if let Some(key) = key {
+                            models.motor = Arc::new(
+                                motor::quick::Picker::new(models.motor, desk.clone(), key, Some(costs))
+                                    .map_err(|e| e.to_string())?,
+                            );
+                        } else {
+                            motor::quick::set_on(false);
+                            emit(EngineEvent::Note(
+                                "QUICK",
+                                "No Google Gemini key is saved, so quick clicks are off for this task.".into(),
+                            ));
+                        }
+                    }
 
                     let mic: Option<Arc<dyn AudioBackend>> = if !voice {
                         None
@@ -588,9 +710,9 @@ impl ActiveRun {
                         })?)
                     };
 
-                    // Keep the engine's built-in overlay pill hidden so there is strictly ONE pill
-                    // (our floating X11 pill in linux-app, excluded via ExternalPillRegistration).
-                    let view: Arc<dyn Overlay> = Arc::new(overlay::NoopOverlay::new());
+                    // The engine's own pill stays hidden, so there is strictly ONE pill: ours. It
+                    // also shows the card that asks before a step such as Delete.
+                    let view: Arc<dyn Overlay> = cards_worker.clone();
                     let settings = ControlConfig {
                         review_timeout: Duration::from_secs(60),
                         settle: true,
@@ -609,201 +731,44 @@ impl ActiveRun {
                     .await
                     .map_err(|e| format!("engine startup: {e}"))?;
 
-                    if voice && initially_muted {
-                        let _ = ctl.set_muted(true).await;
-                    }
-
-                    let mut events = ctl
-                        .events()
-                        .await
-                        .map_err(|e| format!("event stream: {e}"))?;
-
                     let front = front::step_aside();
                     back_to_worker.store(front.back_to.unwrap_or(0), Ordering::Release);
-                    let mut quick = false;
-                    if !prompt.trim().is_empty() {
-                        let continuous = app.control.continuous_mode != Some(false);
-                        let (text, short) = short_command(prompt, front.other);
-                        quick = short;
-                        ctl.command(pace::task(&text, continuous))
-                            .await
-                            .map_err(|e| format!("submit task: {e}"))?;
-                    }
-
-                    let mut answer = String::new();
-                    let mut running = false;
-                    let mut text_only = false;
-                    let mut outcome = "stopped";
-                    let mut continuations = 0u8;
-                    let mut muted = initially_muted;
-                    let mut lost = false;
-                    let mut meter_tick = tokio::time::interval(Duration::from_millis(100));
-                    meter_tick
-                        .set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
-                    loop {
-                        tokio::select! {
-                            biased;
-                            _ = cancel_rx.changed() => {
-                                outcome = "stopped";
-                                break;
-                            }
-                            Some(op) = op_rx.recv() => {
-                                if voice {
-                                    match op {
-                                        LiveVoiceOp::SetMuted(m) => {
-                                            muted = m;
-                                            let _ = ctl.set_muted(m).await;
-                                            if m {
-                                                emit(EngineEvent::MicLevel(0.0));
-                                            }
-                                        }
-                                        LiveVoiceOp::TextOnly => {
-                                            text_only = true;
-                                            muted = true;
-                                            let _ = ctl.set_muted(true).await;
-                                            emit(EngineEvent::MicLevel(0.0));
-                                            if !running
-                                                && ctl.status().await.is_ok_and(|s| {
-                                                    matches!(
-                                                        s.state,
-                                                        SessionState::Ready | SessionState::Listening
-                                                    )
-                                                })
-                                            {
-                                                outcome = "ended";
-                                                break;
-                                            }
-                                        }
-                                        LiveVoiceOp::VoiceAgain => {
-                                            text_only = false;
-                                            muted = false;
-                                            let _ = ctl.set_muted(false).await;
-                                        }
-                                    }
-                                }
-                            }
-                            _ = meter_tick.tick(), if voice => {
-                                // The newest of seven bars, 0 to 15.
-                                let level = if muted { 0.0 } else { meter::bars()[6] as f32 / 15.0 };
-                                emit(EngineEvent::MicLevel(level));
-                            }
-                            ev = events.recv() => {
-                                let ev = match ev {
-                                    // Too many messages at once: some were dropped. Catch up from the
-                                    // current state instead of ending the run.
-                                    Err(RecvError::Lagged(_)) => match ctl.status().await {
-                                        Ok(status) => Ok(SessionEvent::State(status.state)),
-                                        Err(_) => Err(RecvError::Closed),
-                                    },
-                                    other => other,
-                                };
-                                match ev {
-                                    Ok(SessionEvent::State(state)) => {
-                                        emit(EngineEvent::Status(format!("State: {state:?}")));
-                                        match state {
-                                            SessionState::Listening => {
-                                                if running {
-                                                    running = false;
-                                                    if !voice || text_only {
-                                                        outcome = if outcome == "failed" {
-                                                            "failed"
-                                                        } else if answer.contains("NEEDS_INPUT") {
-                                                            "needs_input"
-                                                        } else {
-                                                            "completed"
-                                                        };
-                                                        break;
-                                                    }
-                                                } else if text_only {
-                                                    outcome = "ended";
-                                                    break;
-                                                }
-                                            }
-                                            SessionState::Running => {
-                                                running = true;
-                                                outcome = "stopped";
-                                            }
-                                            SessionState::Terminated => break,
-                                            SessionState::Ready if running => {
-                                                if app.control.continuous_mode != Some(false)
-                                                    && continuations < 3
-                                                    && answer.trim_end().lines().last() == Some("CONTINUE_TASK")
-                                                    && !answer.contains("NEEDS_INPUT")
-                                                    && !answer.contains("TASK_COMPLETE")
-                                                {
-                                                    continuations += 1;
-                                                    answer.clear();
-                                                    let _ = ctl
-                                                        .command("Continue the same unfinished task from the current screen. Stop if complete or blocked.".into())
-                                                        .await;
-                                                } else {
-                                                    running = false;
-                                                    if !voice || text_only {
-                                                        outcome = if outcome == "failed" {
-                                                            "failed"
-                                                        } else if answer.contains("NEEDS_INPUT") {
-                                                            "needs_input"
-                                                        } else {
-                                                            "completed"
-                                                        };
-                                                        break;
-                                                    }
-                                                }
-                                            }
-                                            SessionState::Ready if text_only => {
-                                                outcome = "ended";
-                                                break;
-                                            }
-                                            _ => {}
-                                        }
-                                    }
-                                    Ok(SessionEvent::Text(delta)) => {
-                                        answer.push_str(&delta);
-                                        emit(EngineEvent::Answer(delta));
-                                    }
-                                    Ok(SessionEvent::Learned { fresh }) => {
-                                        emit(EngineEvent::Log(
-                                            if fresh {
-                                                "Remembered how this was done, for the next time."
-                                            } else {
-                                                "Done before. Using what worked then."
-                                            }
-                                            .into(),
-                                        ));
-                                    }
-                                    Ok(SessionEvent::Error(err)) => {
-                                        outcome = "failed";
-                                        emit(EngineEvent::Error(err));
-                                    }
-                                    Err(_) => {
-                                        lost = true;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if quick && outcome == "completed" && answer.is_empty() {
-                        answer.push_str("Done.");
-                        emit(EngineEvent::Answer("Done.".into()));
+                    let (text, quick) = if prompt.trim().is_empty() {
+                        (String::new(), false)
+                    } else {
+                        short_command(prompt, front.other)
+                    };
+                    let job = Job {
+                        text,
+                        quick,
+                        voice,
+                        muted: initially_muted,
+                        continuous: app.control.continuous_mode,
+                    };
+                    let camera = run_pace
+                        .replay
+                        .clone()
+                        .map(|folder| tokio::spawn(crate::replay::record(desk.clone(), folder)));
+                    let result = session::drive(&ctl, job, cancel_rx, op_rx, &emit).await;
+                    if let Some(camera) = camera {
+                        camera.abort();
                     }
                     let _ = ctl.stop().await;
                     let _ = desk.release_all_inputs().await;
-                    *desktop_inner.lock().unwrap() = None;
-                    if lost {
-                        return Err("The engine ended unexpectedly.".to_owned());
-                    }
-                    Ok((outcome.to_owned(), answer))
+                    *desktop_worker.lock().unwrap() = None;
+                    result
                 });
 
+                for text in deskdive::diary::rest() {
+                    emit(EngineEvent::Diary(text));
+                }
                 if !end_worker.finish() {
                     return;
                 }
                 match outcome {
                     Ok((result, summary)) => emit(EngineEvent::Finished { result, summary }),
                     Err(e) => {
+                        release_inputs(&desktop_worker);
                         *desktop_worker.lock().unwrap() = None;
                         emit(EngineEvent::Error(e.clone()));
                         emit(EngineEvent::Finished {
@@ -821,7 +786,46 @@ impl ActiveRun {
             desktop: desktop_slot,
             end,
             back_to,
+            cards: Some(cards),
         })
+    }
+
+    /// The person clicked on the pill or our window during a run. The program the AI works in gets
+    /// the keyboard back, before anything is typed.
+    fn give_way(&self) -> impl FnOnce() + Send + 'static {
+        let back_to = self.back_to.clone();
+        move || {
+            if let Some(window) = front::step_aside().back_to {
+                back_to.store(window, Ordering::Release);
+            }
+        }
+    }
+
+    /// Sends an instruction once the other program is in front again.
+    pub fn send_behind(&self, op: LiveVoiceOp) {
+        let (give_way, op_tx) = (self.give_way(), self.op_tx.clone());
+        std::thread::spawn(move || {
+            give_way();
+            let _ = op_tx.send(op);
+        });
+    }
+
+    /// Confirm or Cancel on the card. The step itself happens in the other program.
+    pub fn decide(&self, yes: bool, tx: mpsc::Sender<EngineEvent>, ctx: egui::Context) {
+        let Some(cards) = self.cards.clone() else {
+            return;
+        };
+        let give_way = self.give_way();
+        std::thread::spawn(move || {
+            give_way();
+            if !cards.decide(yes) && yes {
+                let _ = tx.send(EngineEvent::Note(
+                    "CONFIRM",
+                    "That click could not be recognized as your own mouse button, so nothing was confirmed.".into(),
+                ));
+                ctx.request_repaint();
+            }
+        });
     }
 
     /// Our main window, if it stepped aside when this run started.
@@ -932,7 +936,7 @@ pub fn spawn_describe_lesson(
                     .ok_or_else(|| "Missing config directory".to_owned())?;
                 let store = EnvFileStore::new(cfg_dir.join("env"));
                 let ledger = Arc::new(
-                    JsonlLedger::new(cfg_dir.join("ledger"))
+                    JsonlLedger::new(telemetry_dir(cfg_dir))
                         .map_err(|e| format!("ledger init: {e}"))?,
                 );
                 let budget = picture_budget(&model_slug);

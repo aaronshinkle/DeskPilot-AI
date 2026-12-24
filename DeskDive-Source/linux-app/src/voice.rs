@@ -169,11 +169,32 @@ fn availability(
 }
 
 /// Commands sent live to a running in-process engine session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LiveVoiceOp {
+    /// Something else to do, instead of the running task.
+    Command(String),
+    Pause,
+    Resume,
+    /// Holds the task while the person changes its text.
+    Edit,
+    CancelEdit,
     SetMuted(bool),
     TextOnly,
     VoiceAgain,
+}
+
+impl LiveVoiceOp {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Command(_) => "a new instruction",
+            Self::Pause => "Pause",
+            Self::Resume => "Resume",
+            Self::Edit | Self::CancelEdit => "Edit",
+            Self::SetMuted(_) => "the microphone",
+            Self::TextOnly => "Text Only",
+            Self::VoiceAgain => "Voice Mode",
+        }
+    }
 }
 
 /// Pure transition result when the user clicks Voice Mode or Text Only.

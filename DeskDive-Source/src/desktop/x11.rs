@@ -4,6 +4,9 @@
 mod capture;
 mod events;
 pub(crate) mod keyboard;
+#[cfg(any(feature = "tray", feature = "wayland"))]
+mod names;
+mod windows;
 
 use std::{ffi::OsString, sync::Mutex};
 
@@ -356,6 +359,8 @@ pub struct X11Desktop {
     root: Window,
     screen: usize,
     capture: Arc<Mutex<capture::Capture>>,
+    /// Windows of the pill that let the mouse through while the model holds a button.
+    let_through: Arc<Mutex<Vec<Window>>>,
     capabilities: Capabilities,
 }
 
@@ -386,6 +391,7 @@ impl X11Desktop {
             root,
             screen,
             capture: Arc::new(Mutex::new(capture)),
+            let_through: Arc::default(),
             capabilities,
         })
     }
@@ -677,11 +683,18 @@ impl X11Desktop {
         } else {
             xproto::BUTTON_RELEASE_EVENT
         };
-        self.conn
+        if pressed {
+            self.reach_behind_pill().map_err(backend)?;
+        }
+        let sent = self
+            .conn
             .xtest_fake_input(event, detail, 0, self.root, 0, 0, 0)
-            .map_err(backend)?
-            .check()
             .map_err(backend)
+            .and_then(|request| request.check().map_err(backend));
+        if !pressed || sent.is_err() {
+            self.pill_back();
+        }
+        sent
     }
 }
 
@@ -725,15 +738,23 @@ impl Driver for X11Desktop {
         self.displays().map_err(backend)
     }
     fn capture(&self, bounds: Rect) -> Result<RgbaImage, DesktopError> {
-        self.capture
-            .lock()
-            .unwrap()
-            .grab(&self.conn, bounds)
-            .map_err(|err| {
-                err.downcast::<DesktopError>()
-                    .map(|e| *e)
-                    .unwrap_or_else(backend)
-            })
+        // Looked up before and after, in case such a window opens, moves or closes.
+        let mut private = self.private_areas().map_err(backend)?;
+        let mut image = self.capture.lock().unwrap().grab(&self.conn, bounds).map_err(|err| {
+            err.downcast::<DesktopError>()
+                .map(|e| *e)
+                .unwrap_or_else(backend)
+        })?;
+        private.extend(self.private_areas().map_err(backend)?);
+        if !private.is_empty() {
+            if image.dimensions() != (bounds.width, bounds.height) {
+                return Err(DesktopError::Unavailable(
+                    "A password manager is open and could not be covered in the picture".into(),
+                ));
+            }
+            super::private::cover(&mut image, bounds, &private);
+        }
+        Ok(image)
     }
     fn active_window(&self) -> Result<Option<WindowInfo>, DesktopError> {
         // A focused client can disappear between GetInputFocus and GetProperty.
@@ -793,9 +814,40 @@ impl Driver for X11Desktop {
         keyboard::key(&self.conn, key, pressed)
     }
     async fn type_text(&self, text: &str) -> Result<(), DesktopError> {
-        keyboard::type_text(&self.conn, self.root, text)
-            .await
-            .map_err(backend)
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        // Line breaks at the end are Enter, meant to send or confirm.
+        let body = text.trim_end_matches('\n');
+        let front = self.front().filter(|_| body.contains('\n'));
+        if !front.is_some_and(|front| super::chat::is_chat(&front.class, &front.title)) {
+            return keyboard::type_text(&self.conn, self.root, &text).await.map_err(backend);
+        }
+        for (index, line) in body.split('\n').enumerate() {
+            if index > 0 {
+                // No pause in here: a stop must not leave Shift down.
+                keyboard::key(&self.conn, "Shift", true)?;
+                let pressed = keyboard::key(&self.conn, "Enter", true)
+                    .and_then(|()| keyboard::key(&self.conn, "Enter", false));
+                keyboard::key(&self.conn, "Shift", false)?;
+                pressed?;
+            }
+            keyboard::type_text(&self.conn, self.root, line).await.map_err(backend)?;
+        }
+        keyboard::type_text(&self.conn, self.root, &text[body.len()..]).await.map_err(backend)
+    }
+    #[cfg(any(feature = "tray", feature = "wayland"))]
+    fn look_at_controls(&self) {
+        names::look(self);
+    }
+    #[cfg(any(feature = "tray", feature = "wayland"))]
+    fn controls(&self) -> Vec<super::aim::Control> {
+        names::latest(self)
+    }
+    #[cfg(any(feature = "tray", feature = "wayland"))]
+    fn controls_known(&self) -> bool {
+        names::ready()
+    }
+    fn in_front_at(&self, point: (i32, i32)) -> bool {
+        self.is_front_at(point).unwrap_or(false)
     }
     fn input_events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>> {
         events::subscribe()

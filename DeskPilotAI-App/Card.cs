@@ -60,8 +60,8 @@ internal sealed partial class Program {
  internal static string Friendly(string error){
     if(Regex.IsMatch(error,@"HTTP request failed|HTTP stream interrupted|Cannot reach|DNS lookup"))return "The connection to the AI failed for 5 minutes. Check the internet connection, then press Resume or run the task again.";
     if(Regex.IsMatch(error,@"HTTP (401|403)\b"))return "The AI service did not accept the API key. Check it with the API Keys button.";
-    if(Regex.IsMatch(error,@"HTTP 402\b"))return "The AI service says there is no credit left on your account.";
-    if(Regex.IsMatch(error,@"HTTP 429\b"))return "The AI service is busy or your limit is reached. Wait a minute, then try again.";
+    if(Regex.IsMatch(error,@"HTTP 402\b"))return "The AI service says your account does not have enough credit for this model. Add credit there, or choose a cheaper model.";
+    if(Regex.IsMatch(error,@"HTTP 429\b"))return "The AI service kept saying \"too many requests\". It is busy, or your limit is reached. Wait a few minutes, then press Resume.";
     if(Regex.IsMatch(error,@"HTTP 5\d\d\b"))return "The AI service has a problem right now. Try again in a minute, or choose another model.";
     return error;
  }
@@ -72,6 +72,7 @@ internal sealed partial class Program {
     var named=label.Length>0?" \u201C"+label+"\u201D":"";
     switch(action){
     case "click":return "Clicked"+named;
+    case "double click":return "Double-clicked"+named;
     case "move":return "Moved the mouse"+(named.Length>0?" to"+named:"");
     case "drag":return "Dragged"+(named.Length>0?" to"+named:"");
     case "scroll":return "Scrolled "+label;
@@ -92,6 +93,8 @@ internal sealed partial class Program {
  void StepRow(Dictionary<string,object> step){
     string action=""+step["action"],label=""+step["label"],result=""+step["result"],tone;
     double think=Convert.ToDouble(step["thinking_ms"]),act=Convert.ToDouble(step["acting_ms"]);
+    // How often it was clicked decides whether an icon on the desktop opens.
+    if(action=="click"&&step.ContainsKey("clicks")&&Convert.ToInt32(step["clicks"])>1)action="double click";
     var word=StepResult(result,out tone);
     Journal.Write("STEP",action+(label.Length==0?"":action=="text"?" ("+label+" characters)":" \""+label+"\"")+" -> "+result+", waited for the AI "+(long)think+" ms, action "+(long)act+" ms");
     ActivityRow(tone,StepText(action,Hide(label)),"#E4E4E7",word,Seconds(think+act),"Waiting for the AI: "+Seconds(think)+"\nThe action itself: "+Seconds(act));
@@ -119,7 +122,7 @@ internal sealed partial class Program {
     else if(kind=="WARN")ActivityRow("#FBBF24",s,"#FBBF24");
     else if(kind=="CMD")ActivityRow("#8B7CFF",s,"#C4B5FD",strong:true);
     else if(kind=="OUT"){
-        s=Regex.Replace(s,@"\b(TASK_COMPLETE|CONTINUE_TASK|NEEDS_INPUT|NOTHING_LEFT)\b[.!]?","").Trim();
+        s=Regex.Replace(s,@"\*{0,2}\b(TASK_COMPLETE|CONTINUE_TASK|NEEDS_INPUT|NOTHING_LEFT)\b[.!]?\*{0,2}","").Trim();
         if(s.Length>0)ActivityRow("#52525B",s,"#D4D4D8");
     }else if(tag=="VOICE"&&s.StartsWith("Heard: ")){
         // Speech arrives in growing pieces. They stay on one line.

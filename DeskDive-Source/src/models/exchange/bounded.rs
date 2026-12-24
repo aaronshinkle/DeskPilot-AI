@@ -26,7 +26,7 @@ use crate::{
             media, ollama,
             tools::{self, FinishOnSuccess, Scene},
             trace,
-            transport::{
+            transport::{ SILENT,
                 AttemptError, Events, Records, Recovery, Transport, again_after, invalid_response,
                 output, patience,
             },
@@ -59,6 +59,8 @@ pub(in crate::models) struct BoundedWire<'a> {
     reports: Reports<'a>,
     report: Value,
     anthropic: bool,
+    /// When the last piece of the answer came.
+    heard: Instant,
 }
 
 impl<'a> BoundedWire<'a> {
@@ -89,16 +91,26 @@ impl<'a> BoundedWire<'a> {
             reports,
             report: Value::Null,
             anthropic: false,
+            heard: Instant::now(),
         })
     }
 
     pub(in crate::models) async fn next(&mut self) -> Result<Option<Value>, AttemptError> {
         let Some(mut event) = timeout_at(self.deadline, self.records.next_attempt())
             .await
-            .map_err(|_| ModelError::DeadlineExceeded)??
+            .map_err(|_| {
+                // It stopped in the middle, so the connection is to blame. A model that is only
+                // slow keeps sending.
+                if self.heard.elapsed() >= SILENT {
+                    AttemptError::silent()
+                } else {
+                    ModelError::DeadlineExceeded.into()
+                }
+            })??
         else {
             return Ok(None);
         };
+        self.heard = Instant::now();
         if let Reports::Gateway(meter) = self.reports {
             self.billing.gateway_usage(meter, &event);
         } else if event.get("usageMetadata").is_some() {
@@ -451,20 +463,13 @@ impl<C: Codec> Client<C> {
             };
             let reply = match answer {
                 Ok(reply) => reply,
-                Err(e) if e.limited => {
-                    recovery.retry(e.error)?;
-                    tokio::time::sleep(std::time::Duration::from_millis(
-                        100 * recovery.attempts() as u64,
-                    ))
-                    .await;
-                    continue;
-                }
                 Err(e) if self.codec.adapt(&e.error) => {
                     adapted = true;
                     continue;
                 }
                 // Nothing was done with the lost answer, so asking again is safe.
-                Err(e) if e.dropped => {
+                // "Too many requests" ends by itself too, but not within a second.
+                Err(e) if e.dropped || e.limited => {
                     let since = *trouble.get_or_insert(began);
                     let wait = again_after(dropped);
                     if since.elapsed() + wait >= patience(limit) {
@@ -477,7 +482,8 @@ impl<C: Codec> Client<C> {
                     }
                     dropped += 1;
                     crate::diary::network(format!(
-                        "The AI service did not answer properly. Trying again, number {dropped}, for up to {} s in all. ({})",
+                        "The AI service {}. Trying again, number {dropped}, for up to {} s in all. ({})",
+                        if e.limited { "has too many requests" } else { "did not answer properly" },
                         patience(limit).as_secs(),
                         e.error
                     ));
@@ -515,6 +521,11 @@ impl<C: Codec> Client<C> {
                     {
                         return Err(batch.error);
                     }
+                    crate::diary::note(format!(
+                        "The AI's answer could not be used, so it is asked again. {}: {}",
+                        tools::declared(&reply.calls),
+                        batch.error
+                    ));
                     recovery.retry(batch.error)?;
                     let answers = reply
                         .calls
@@ -687,6 +698,9 @@ impl<C: Codec> Brain for Client<C> {
                     client
                         .codec
                         .attach_image(&mut turn, image, &vision.image_detail)?;
+                    if let Some(words) = crate::desktop::seen::take() {
+                        client.codec.attach_list(&mut turn, words);
+                    }
                     if let Some(list) = crate::desktop::listing::text(o.bounds).await {
                         client.codec.attach_list(&mut turn, list);
                     }

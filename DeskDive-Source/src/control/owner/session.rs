@@ -664,10 +664,19 @@ impl Owner {
         if let Some(step) = self.active_step.take() {
             let now = Instant::now();
             let turn = self.turn.as_mut().expect("step belongs to an active turn");
+            let clicks = if crate::desktop::icons::doubled() { 2 } else { step.clicks };
+            let disposition = step_disposition(result);
+            crate::ledger::step(
+                serde_json::json!(step.action).as_str().unwrap_or("step"),
+                &step.label,
+                clicks,
+                matches!(result, Ok(ResultMsg::Executed { .. } | ResultMsg::Verified(Evidence { verdict: Verdict::Confirmed { .. }, .. }))),
+            );
             crate::steps::report(
                 &step.action,
                 &step.label,
-                &step_disposition(result),
+                clicks,
+                &disposition,
                 step.started.saturating_duration_since(turn.idle_since),
                 now.saturating_duration_since(step.started),
             );
@@ -688,6 +697,8 @@ pub(super) struct Step {
     pub location: Option<Location>,
     confirmed: bool,
     label: String,
+    /// How often the button was pressed, for a click.
+    clicks: u8,
     started: Instant,
 }
 
@@ -718,6 +729,10 @@ impl Step {
             location: None,
             confirmed,
             label: crate::steps::label(update),
+            clicks: match update {
+                Update::Ready(Action::Click { count, .. }) => *count,
+                _ => 0,
+            },
             started: Instant::now(),
         })
     }

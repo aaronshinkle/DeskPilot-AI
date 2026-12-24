@@ -160,6 +160,10 @@ pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlErro
                 other => ControlError::from(other),
             });
     }
+    #[cfg(target_os = "linux")]
+    let found = installed(intent, target).await?;
+    #[cfg(target_os = "linux")]
+    let target = found.as_str();
     let mut command = launcher(intent, target)?;
     let status = command
         .stdin(Stdio::null())
@@ -173,6 +177,27 @@ pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlErro
         return Err(DesktopError::Backend(format!("{intent} failed: {status}")).into());
     }
     Ok(())
+}
+
+/// `gtk-launch` wants the name of a program's file. People and models say "Firefox".
+#[cfg(target_os = "linux")]
+async fn installed(intent: &str, target: &str) -> Result<String, ControlError> {
+    let target = target.to_owned();
+    // Refused later on, with the reason.
+    if intent != "launch_app" || target.trim().is_empty() || target.contains(['/', '\\']) {
+        return Ok(target);
+    }
+    tokio::task::spawn_blocking(move || {
+        use crate::desktop::programs;
+        let all = programs::installed();
+        // Without a list the name goes on as it is.
+        if all.is_empty() {
+            return Ok(target);
+        }
+        programs::find(&target, &all).map(|found| found.id.clone()).map_err(ControlError::InvalidRequest)
+    })
+    .await
+    .map_err(|err| DesktopError::Backend(err.to_string()))?
 }
 
 fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {

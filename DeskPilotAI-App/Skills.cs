@@ -102,7 +102,7 @@ internal sealed partial class Program {
             System.Windows.Automation.AutomationProperties.SetName(drop,"Forget "+Preview(name,60));DockPanel.SetDock(drop,Dock.Right);head.Children.Add(drop);
             var title=Words(Preview(name,160),"#F4F4F5",13,"SemiBold");title.TextWrapping=TextWrapping.Wrap;head.Children.Add(title);
             var how=Words(RunStats.Str(w,"how"),"#A1A1AA",12.5,null,"0,4,0,0");how.TextWrapping=TextWrapping.Wrap;
-            var body=new StackPanel();body.Children.Add(head);body.Children.Add(how);if(used>0)body.Children.Add(Words("Used "+used+(used==1?" time":" times"),"#71717A",11,null,"0,4,0,0"));
+            var body=new StackPanel();body.Children.Add(head);body.Children.Add(how);if(RunStats.Str(w,"site").Length>0)how.Text="\u2022 "+how.Text.Replace("\n","\n\u2022 ");if(used>0)body.Children.Add(Words("Used "+used+(used==1?" time":" times"),"#71717A",11,null,"0,4,0,0"));
             var card=new Border{Background=Paint("#1A1A1F"),BorderBrush=Paint("#2C2C34"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(10),Padding=new Thickness(12,8,12,10),Margin=new Thickness(0,0,6,8),Child=body};
             drop.Click+=(x,y)=>{gone.Add(name);list.Children.Remove(card);empty();note.Text="Forgotten here. Click Save to keep that change.";};
             list.Children.Add(card);
@@ -112,7 +112,7 @@ internal sealed partial class Program {
     empty();return gone;
  }
  void EditSkills(){
-    var d=Dialog("Skills");var list=(Panel)d.FindName("PnlSkills");var note=(TextBlock)d.FindName("LblSkillStatus");var rules=(TextBox)d.FindName("TxtRules");rules.Text=saved.Rules;
+    var d=Dialog("Skills");var list=(Panel)d.FindName("PnlSkills");var note=(TextBlock)d.FindName("LblSkillStatus");var rules=(TextBox)d.FindName("TxtRules");rules.Text=saved.Rules;var names=(TextBox)d.FindName("TxtNames");names.Text=string.Join(", ",Names.Split(saved.Get("names","")));
     var cards=new List<TextBox[]>();
     Action empty=()=>Show(d,"LblNoSkills",cards.Count==0);
     Func<string,string,string,TextBox[]> add=(name,steps,apps)=>{
@@ -142,6 +142,7 @@ internal sealed partial class Program {
         if(bad!=null){note.Text=bad;return;}
         try{Forget(forgotten);}catch(Exception ex){note.Text="The remembered tasks could not be changed: "+Preview(ex.Message,120);return;}
         saved.Data["learn"]=((CheckBox)d.FindName("ChkLearn")).IsChecked==true;
+        saved.Data["names"]=string.Join(", ",Names.Split(names.Text));relay.Names=Names.Split(names.Text);
         saved.Rules=rules.Text.Trim();saved.Skills.Clear();saved.Skills.AddRange(all);if(!SaveState()){note.Text="Could not save. Nothing was lost; try again.";return;}
         draft=null;DrawSkills();Line("MEMORY","Saved "+(saved.Rules.Length>0?"standing instructions and ":"")+all.Count+" skill"+(all.Count==1?"":"s")+". They go to the AI with every new task.","OK");d.Close();
     };

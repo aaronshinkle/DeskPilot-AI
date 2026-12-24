@@ -7,6 +7,7 @@ use crate::{
         RepeatNextAction, RunMode, VOICE_SESSION,
     },
     pill::{self, PILL_WINDOW_TITLE, PillActions, PillExclusion},
+    sound::Player,
     teach::{TeachRecorder, TeachState},
     theme::{self, Palette},
     voice::{
@@ -32,6 +33,12 @@ use egui::{
 };
 use std::sync::mpsc;
 
+mod flow;
+mod panels;
+#[cfg(test)]
+mod picture;
+mod tour;
+
 pub struct DeskPilotApp {
     model: AppModel,
     tx: mpsc::Sender<EngineEvent>,
@@ -46,6 +53,18 @@ pub struct DeskPilotApp {
     startup_health_sent: bool,
     /// Our main window, to be shown again when the task is over.
     return_to: Option<u32>,
+    sounds: Player,
+    /// Shift+Space wants to start this once Shift is up, or at the latest then.
+    start_when_shift_is_up: Option<(String, Instant)>,
+    card_hovered: bool,
+    /// The picture of a run that is shown: which one, and the picture itself.
+    replay_shown: Option<(std::path::PathBuf, Option<egui::TextureHandle>)>,
+    replay_at: usize,
+    /// It plays, and shows the next picture at this time.
+    replay_plays: Option<Instant>,
+    /// Where the pill was before it made room for its card at the lower edge of the screen.
+    pill_lifted: Option<f32>,
+    pill_height: f32,
     /// What tests started instead of a real engine: the task, spoken or not, and its other end.
     #[cfg(test)]
     launched: Vec<(String, bool, engine::FakeRun)>,
@@ -87,6 +106,16 @@ impl DeskPilotApp {
         }
         model.refresh_voice_availability();
         let (tx, rx) = mpsc::channel();
+        let facts = model.facts(&engine::config_text());
+        model.journal.write("PROGRAM", "==== DeskPilot started ====");
+        for fact in facts {
+            model.journal.write("PROGRAM", &fact);
+        }
+        let folder = model.state_path.parent().map(Into::into).unwrap_or_default();
+        let say = std::sync::Mutex::new(tx.clone());
+        let sounds = Player::start(folder, Arc::new(move |text| {
+            let _ = say.lock().map(|tx| tx.send(EngineEvent::Note("SOUND", text)));
+        }));
         Self {
             model,
             tx,
@@ -100,6 +129,14 @@ impl DeskPilotApp {
             theme_applied: None,
             startup_health_sent: false,
             return_to: None,
+            sounds,
+            start_when_shift_is_up: None,
+            card_hovered: false,
+            replay_shown: None,
+            replay_at: 1,
+            replay_plays: None,
+            pill_lifted: None,
+            pill_height: 48.0,
             #[cfg(test)]
             launched: Vec::new(),
         }
@@ -167,7 +204,14 @@ impl DeskPilotApp {
         if !self.choose_model() {
             return;
         }
-        let raw_prompt = self.model.prompt.trim().to_owned();
+        let mut raw_prompt = self.model.prompt.trim().to_owned();
+        if crate::activity::same_again(&raw_prompt)
+            && let Some(last) = self.model.state.prompts.first().cloned()
+        {
+            self.model.push_log(LogKind::System, "Doing the last task again.");
+            self.model.prompt.clone_from(&last);
+            raw_prompt = last;
+        }
         let round_prompt = match self.model.plan_run(&raw_prompt) {
             Ok(p) => p,
             Err(e) => {
@@ -419,11 +463,20 @@ impl DeskPilotApp {
     }
 
     fn launch_engine_session(&mut self, prompt: String, ctx: &egui::Context) {
+        self.hush();
+        for fact in self.model.facts(&engine::config_text()).into_iter().skip(2) {
+            self.model.journal.write("RUN", &fact);
+        }
         let notes = self.model.current_notes();
         let voice = self.model.run_mode == RunMode::VoiceMode;
         let list = self.model.model_list_path();
         let mut run_pace =
             RunPace::new(self.model.speed, &self.model.provider_id, &self.model.model_slug, &list);
+        run_pace.extras = self.model.extras.clone();
+        self.model.replay = engine::config_folder()
+            .filter(|_| self.model.record_replays)
+            .map(|dir| crate::replay::new_folder(&dir.join("replays")));
+        run_pace.replay = self.model.replay.clone();
         run_pace.learned = self.model.remembers().then(|| self.model.learned().file().to_owned());
         // For the next run. This one uses the list that is there.
         engine::spawn_model_list(list);
@@ -475,8 +528,9 @@ impl DeskPilotApp {
         self.model.pending_voice_after_stop = false;
         self.model.push_log(
             LogKind::System,
-            format!("■ Emergency stop ({source}) — releasing inputs (250 ms fallback armed)..."),
+            format!("■ Stop ({source}). Letting go of the mouse and the keyboard..."),
         );
+        self.hush();
         if let Some(run) = &self.active_run {
             run.stop_with_fallback(source.to_owned(), self.tx.clone(), ctx.clone());
         }
@@ -496,18 +550,7 @@ impl DeskPilotApp {
                     );
                     self.model.health = h;
                 }
-                EngineEvent::Status(s) => {
-                    self.model.live_progress = s.clone();
-                    self.model.push_log(LogKind::Info, s);
-                }
-                EngineEvent::Log(l) => self.model.push_log(LogKind::Info, l),
-                EngineEvent::Answer(a) => self.model.push_log(LogKind::Answer, a),
-                EngineEvent::Error(e) => self.model.push_log(LogKind::Error, e),
-                EngineEvent::WatchdogStop(trigger) => {
-                    if self.model.is_running_or_waiting() || self.active_run.is_some() {
-                        self.stop_task_with_source(ctx, trigger.label());
-                    }
-                }
+                EngineEvent::WatchdogStop(key) => self.key(key, ctx),
                 EngineEvent::ForceStopped(source) => {
                     self.model.push_log(
                         LogKind::System,
@@ -547,6 +590,7 @@ impl DeskPilotApp {
                 EngineEvent::Finished { result, summary } => {
                     self.end_run(ctx, &result, &summary, false)
                 }
+                other => self.engine_event(other, ctx),
             }
         }
     }
@@ -564,9 +608,21 @@ impl DeskPilotApp {
                 .as_ref()
                 .is_some_and(|w| w.trigger() != StopTrigger::None);
         let armed = self.watchdog_armed();
+        self.model.flush();
+        self.count_run();
+        // The answer was there. Only our own check whether everything is done was cut short.
+        let result = if result == "stopped" && self.model.rechecking && !forced && self.model.repeat_rounds == 0 {
+            "completed"
+        } else {
+            result
+        };
+        self.quiet_end(result);
         let next = self
             .model
             .finish_run_with_repeat(result, summary, stopped, armed);
+        if let Some(dir) = engine::config_folder() {
+            self.model.clean_replays(&dir.join("replays"));
+        }
         // Only now: the history entry above says whether this was a spoken session.
         if std::mem::take(&mut self.model.pending_text_only) {
             self.model.run_mode = RunMode::TextOnly;
@@ -978,67 +1034,6 @@ impl DeskPilotApp {
         }
     }
 
-    fn render_floating_pill(&mut self, ctx: &egui::Context, p: &Palette) -> PillActions {
-        let should_show = self.model.show_hud;
-        if !should_show {
-            self.pill_exclusion.sync(false);
-            return PillActions::default();
-        }
-
-        let status_label = self.model.pill_status_label();
-        let dot_color = if self.model.is_teaching() {
-            p.warn
-        } else if self.model.repeat_waiting_until.is_some() {
-            p.warn
-        } else if self.model.running {
-            p.accent
-        } else if self.model.status_text == "FAILED" || self.model.status_text == "STOPPED" {
-            p.danger
-        } else {
-            p.ok
-        };
-        let repeat_active = self.model.is_repeating();
-        let muted = self.model.mic_off();
-        let mic_level = self.model.mic_level;
-        let running_or_waiting = self.model.is_running_or_waiting();
-        let teach_state = self.model.teach_state;
-        let mut actions = PillActions::default();
-
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("deskpilot-floating-pill"),
-            egui::ViewportBuilder::default()
-                .with_title(PILL_WINDOW_TITLE)
-                .with_inner_size([450.0, 48.0])
-                .with_position([540.0, 24.0])
-                .with_decorations(false)
-                .with_always_on_top()
-                .with_resizable(false)
-                .with_taskbar(false)
-                .with_transparent(false),
-            |ctx, _class| {
-                egui::CentralPanel::default()
-                    .frame(Frame::new().fill(p.bg).inner_margin(Margin::same(2)))
-                    .show(ctx, |ui| {
-                        actions = pill::render_pill_ui(
-                            ui,
-                            p,
-                            &status_label,
-                            dot_color,
-                            repeat_active,
-                            muted,
-                            mic_level,
-                            running_or_waiting,
-                            teach_state,
-                        );
-                    });
-            },
-        );
-
-        // Register the pill window with DeskDive's X11 HUD capture-exclusion registry.
-        self.pill_exclusion.sync(true);
-        actions
-    }
-
 }
 
 impl eframe::App for DeskPilotApp {
@@ -1064,6 +1059,7 @@ impl DeskPilotApp {
             engine::spawn_model_list(self.model.model_list_path());
         }
         self.drain_events(ctx);
+        self.start_waiting_task(ctx);
 
         // Between-rounds Repeat countdown with stop-key watchdog acting as bridge.
         if let Some(until) = self.model.repeat_waiting_until {
@@ -1147,6 +1143,9 @@ impl DeskPilotApp {
                             };
                             if ui.button(theme_label).clicked() {
                                 self.model.toggle_theme();
+                            }
+                            if ui.button("Tour").on_hover_text("The tutorial").clicked() {
+                                self.model.tour_open = true;
                             }
                             if ui.button("API Keys").clicked() {
                                 self.model.key_saved = engine::refresh_key_status();
@@ -1284,6 +1283,9 @@ impl DeskPilotApp {
                         });
 
                         ui.add_space(6.0);
+                        self.click_options(ui, &p);
+
+                        ui.add_space(6.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("Quick:").size(11.5).color(p.text_muted));
                             for (label, slug) in QUICK_MODELS {
@@ -1320,21 +1322,34 @@ impl DeskPilotApp {
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(
-                                    RichText::new("Ctrl+Enter to Run")
+                                    RichText::new("Enter runs  •  Shift+Enter: new line")
                                         .size(11.0)
                                         .color(p.text_muted),
                                 );
+                                ui.menu_button("Earlier tasks", |ui| {
+                                    if self.model.state.prompts.is_empty() {
+                                        ui.label("No tasks yet.");
+                                    }
+                                    for task in self.model.state.prompts.clone() {
+                                        let short = deskpilot_app_core::text::preview(&task, 70);
+                                        if ui.button(short).on_hover_text(&task).clicked() {
+                                            self.model.prompt = task;
+                                            ui.close_menu();
+                                        }
+                                    }
+                                });
                             });
                         });
                         ui.add_space(6.0);
                         let resp = ui.add(
                             TextEdit::multiline(&mut self.model.prompt)
                                 .desired_rows(3)
+                                .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
                                 .desired_width(f32::INFINITY)
                                 .hint_text("Describe what you want DeskPilot AI to do..."),
                         );
                         if resp.has_focus()
-                            && ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter))
+                            && ui.input(|i| !i.modifiers.shift && i.key_pressed(egui::Key::Enter))
                             && !self.model.running
                         {
                             run_now = true;
@@ -1384,6 +1399,20 @@ impl DeskPilotApp {
                                         );
                                     }
                                 });
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| match &*self.model.phase {
+                                "paused" => {
+                                    if ui.button("Resume").clicked() {
+                                        self.resume();
+                                    }
+                                }
+                                "running" => {
+                                    if ui.button("Pause").clicked() {
+                                        self.pause();
+                                    }
+                                }
+                                _ => {}
+                            });
                             ctx.request_repaint_after(std::time::Duration::from_millis(250));
                         }
 
@@ -1392,10 +1421,30 @@ impl DeskPilotApp {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("PRESETS").size(10.5).strong().color(p.text_muted));
                             let presets = self.model.state.presets.clone();
-                            for (label, text) in presets {
-                                if ui.button(&label).on_hover_text(&text).clicked() {
+                            let mut change = None;
+                            for (n, (label, text)) in presets.into_iter().enumerate() {
+                                let button = ui.button(&label).on_hover_text(&text);
+                                button.context_menu(|ui| {
+                                    if n > 0 && ui.button("Move left").clicked() {
+                                        change = Some((n, true));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Remove").clicked() {
+                                        change = Some((n, false));
+                                        ui.close_menu();
+                                    }
+                                });
+                                if button.clicked() {
                                     self.model.prompt = text;
                                 }
+                            }
+                            if let Some((n, left)) = change {
+                                if left {
+                                    self.model.state.presets.swap(n - 1, n);
+                                } else {
+                                    self.model.state.presets.remove(n);
+                                }
+                                self.model.save_state();
                             }
                             if ui.button("+ Save Prompt").clicked() {
                                 if self.model.save_current_prompt_as_preset() {
@@ -1543,6 +1592,9 @@ impl DeskPilotApp {
                                 .color(avail_col),
                         );
 
+                        ui.add_space(6.0);
+                        self.comfort_options(ui, &p);
+
                         ui.add_space(8.0);
                         // Mode + Teach + Action Buttons Row
                         ui.horizontal_wrapped(|ui| {
@@ -1578,16 +1630,6 @@ impl DeskPilotApp {
                                 .clicked()
                             {
                                 self.handle_voice_mode_click(ctx);
-                            }
-
-                            if ui
-                                .checkbox(&mut self.model.show_hud, "Show HUD Pill")
-                                .on_hover_text(
-                                    "Show single floating X11 pill (excluded from screenshots via DeskDive X11 HUD registry)",
-                                )
-                                .changed()
-                            {
-                                self.model.save_state();
                             }
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1667,7 +1709,7 @@ impl DeskPilotApp {
                                                 self.toggle_teach_pause();
                                             }
                                             let done_btn = egui::Button::new(
-                                                RichText::new("✓ Done")
+                                                RichText::new("✔ Done")
                                                     .strong()
                                                     .color(Color32::WHITE),
                                             )
@@ -1689,159 +1731,8 @@ impl DeskPilotApp {
 
                     ui.add_space(12.0);
 
-                    // === BOTTOM CARD: LIVE OUTPUT CONSOLE & RUN HISTORY ===
-                    Self::card_frame(&p).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let console_sel = self.model.active_tab == BottomTab::Console;
-                            if ui
-                                .selectable_label(
-                                    console_sel,
-                                    RichText::new("LIVE OUTPUT CONSOLE")
-                                        .size(11.0)
-                                        .strong()
-                                        .color(if console_sel {
-                                            p.text_primary
-                                        } else {
-                                            p.text_muted
-                                        }),
-                                )
-                                .clicked()
-                            {
-                                self.model.active_tab = BottomTab::Console;
-                            }
-                            let history_sel = self.model.active_tab == BottomTab::History;
-                            if ui
-                                .selectable_label(
-                                    history_sel,
-                                    RichText::new(format!(
-                                        "RUN HISTORY ({})",
-                                        self.model.state.runs.len()
-                                    ))
-                                    .size(11.0)
-                                    .strong()
-                                    .color(if history_sel {
-                                        p.text_primary
-                                    } else {
-                                        p.text_muted
-                                    }),
-                                )
-                                .clicked()
-                            {
-                                self.model.active_tab = BottomTab::History;
-                            }
-
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.button("Clear Log").clicked() {
-                                    self.model.logs.clear();
-                                }
-                                if ui.button("Doctor Check").clicked() {
-                                    recheck_health = true;
-                                }
-                                if ui
-                                    .checkbox(&mut self.model.auto_scroll, "Auto-scroll")
-                                    .changed()
-                                {
-                                    self.model.save_state();
-                                }
-                            });
-                        });
-
-                        ui.add_space(8.0);
-                        match self.model.active_tab {
-                            BottomTab::Console => {
-                                Frame::new()
-                                    .fill(p.input)
-                                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
-                                    .corner_radius(CornerRadius::same(10))
-                                    .inner_margin(Margin::same(10))
-                                    .show(ui, |ui| {
-                                        ScrollArea::vertical()
-                                            .min_scrolled_height(125.0)
-                                            .max_height(165.0)
-                                            .stick_to_bottom(self.model.auto_scroll)
-                                            .show(ui, |ui| {
-                                                ui.set_min_width(ui.available_width());
-                                                for line in &self.model.logs {
-                                                    let col = match line.kind {
-                                                        LogKind::Error => p.danger,
-                                                        LogKind::System => p.accent,
-                                                        LogKind::Answer => p.text_primary,
-                                                        LogKind::Info => p.text_body,
-                                                    };
-                                                    ui.label(
-                                                        RichText::new(&line.text)
-                                                            .monospace()
-                                                            .size(12.0)
-                                                            .color(col),
-                                                    );
-                                                }
-                                            });
-                                    });
-                            }
-                            BottomTab::History => {
-                                ScrollArea::vertical()
-                                    .min_scrolled_height(125.0)
-                                    .max_height(165.0)
-                                    .show(ui, |ui| {
-                                        ui.set_min_width(ui.available_width());
-                                        if self.model.state.runs.is_empty() {
-                                            ui.label(
-                                                RichText::new("No runs recorded yet.")
-                                                    .color(p.text_muted),
-                                            );
-                                        } else {
-                                            let runs = self.model.state.runs.clone();
-                                            for r in runs {
-                                                Frame::new()
-                                                    .fill(p.input)
-                                                    .stroke(Stroke::new(1.0_f32, p.border_subtle))
-                                                    .corner_radius(CornerRadius::same(8))
-                                                    .inner_margin(Margin::same(8))
-                                                    .show(ui, |ui| {
-                                                        ui.horizontal(|ui| {
-                                                            let col = match r.result.as_str() {
-                                                                "completed" => p.ok,
-                                                                "stopped" => p.warn,
-                                                                _ => p.danger,
-                                                            };
-                                                            ui.label(
-                                                                RichText::new(r.result.to_uppercase())
-                                                                    .size(10.5)
-                                                                    .strong()
-                                                                    .color(col),
-                                                            );
-                                                            ui.label(
-                                                                RichText::new(&r.prompt)
-                                                                    .size(12.5)
-                                                                    .color(p.text_primary),
-                                                            );
-                                                            ui.with_layout(
-                                                                Layout::right_to_left(Align::Center),
-                                                                |ui| {
-                                                                    if ui.small_button("Use").clicked()
-                                                                    {
-                                                                        self.model.prompt =
-                                                                            r.prompt.clone();
-                                                                    }
-                                                                    ui.label(
-                                                                        RichText::new(format!(
-                                                                            "{} • {}",
-                                                                            r.duration, r.model
-                                                                        ))
-                                                                        .size(11.0)
-                                                                        .color(p.text_muted),
-                                                                    );
-                                                                },
-                                                            );
-                                                        });
-                                                    });
-                                                ui.add_space(4.0);
-                                            }
-                                        }
-                                    });
-                            }
-                        }
-                    });
+                    // === WHAT HAPPENS: activity, history and console ===
+                    self.bottom_card(ui, &p, &mut recheck_health);
 
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -1858,6 +1749,9 @@ impl DeskPilotApp {
 
         self.render_api_keys_modal(ctx, &p);
         self.render_skills_modal(ctx, &p);
+        self.render_scores(ctx, &p);
+        self.render_tour(ctx, &p);
+        run_now |= self.render_run(ctx, &p);
 
         // Poll live Teach recorder click count and auto-finish if 15 min / 400 events reached.
         let mut teach_auto_finish = false;
@@ -1880,9 +1774,7 @@ impl DeskPilotApp {
         if pill_actions.stop {
             self.stop_task_with_source(ctx, "Pill Stop button");
         }
-        if pill_actions.toggle_mute {
-            self.handle_toggle_mute();
-        }
+        self.pill_actions(pill_actions, ctx);
         if pill_actions.toggle_repeat {
             if self.model.pill_repeat_clicked().is_some() {
                 run_now = true;
@@ -1933,6 +1825,7 @@ impl DeskPilotApp {
         }
         self.pill_exclusion.sync(false);
         self.model.save_state();
+        self.model.journal.write("PROGRAM", "==== DeskPilot closed normally ====");
     }
 }
 
@@ -1988,6 +1881,31 @@ mod tests {
             }
             self.app.drain_events(&self.ctx);
         }
+        fn send(&mut self, event: EngineEvent) {
+            let _ = self.app.tx.send(event);
+            self.app.drain_events(&self.ctx);
+        }
+        fn state(&mut self, state: &str) {
+            self.send(EngineEvent::State { state: state.into(), pause: None });
+        }
+        /// The engine paused for this reason.
+        fn pause(&mut self, cause: &str) {
+            let pause = (!cause.is_empty()).then(|| cause.into());
+            self.send(EngineEvent::State { state: "paused".into(), pause });
+        }
+        fn log(&self) -> String {
+            self.app.model.journal.lines().join("\n")
+        }
+        /// Commands reach the engine by way of a short thread.
+        fn next_op(&mut self) -> Option<LiveVoiceOp> {
+            for _ in 0..200 {
+                if let Some(op) = self.ops().into_iter().next() {
+                    return Some(op);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            None
+        }
         fn wait_for_force(&mut self) {
             std::thread::sleep(Duration::from_millis(450));
             self.app.drain_events(&self.ctx);
@@ -2020,6 +1938,137 @@ mod tests {
             let ctx = self.ctx.clone();
             let out = ctx.run(input, |ctx| self.app.draw(ctx));
             assert!(!out.shapes.is_empty());
+        }
+    }
+
+    /// Not a check by itself: somebody has to look at the pictures.
+    #[test]
+    #[ignore = "writes pictures of the window into the folder DESKPILOT_PICTURES"]
+    fn pictures() {
+        let folder = std::path::PathBuf::from(std::env::var("DESKPILOT_PICTURES").unwrap());
+        let mut t = Test::new();
+        let step = |label: &str, result: &str| {
+            EngineEvent::Step(serde_json::json!({"action":"click","label":label,"clicks":1,"result":result,"thinking_ms":1400,"acting_ms":300}))
+        };
+        t.app.model.speech_choice = crate::voice::SpeechChoice::Online;
+        t.run("Open the report and tell me the total");
+        t.state("running");
+        t.send(step("Reports", "verified"));
+        t.send(EngineEvent::Note("CLICK", "The AI wanted \"Next\", but there is \"Back\" at that place.".into()));
+        t.send(step("Back", "unverified"));
+        t.send(step("Quarter 4", "failed"));
+        t.send(EngineEvent::Answer("The total is 4,210 dollars.\nTASK_COMPLETE".into()));
+        t.finish("completed");
+        t.app.model.state.runs[0].clicks = Some(3);
+        let replay = t.dir.path().join("replay");
+        std::fs::create_dir(&replay).unwrap();
+        for n in 1..=12 {
+            let shade: Vec<u8> = (0..1280 * 720).flat_map(|i| [(i / 5120) as u8, 90, (n * 20) as u8]).collect();
+            let jpeg = crate::teach::encode_frame_jpeg(&shade, 1280, 720, Some((400, 300))).unwrap();
+            std::fs::write(crate::replay::picture(&replay, n), jpeg).unwrap();
+        }
+        t.app.model.state.runs[0].replay = replay.display().to_string();
+        t.app.model.state.runs[0].frames = 12;
+        t.app.model.state.runs[0].steps = vec!["click \"Reports\" -> verified".into(); 9];
+        t.app.model.state.runs[0].landed = Some(2);
+        t.app.model.state.runs[0].cost = Some(0.013);
+        t.app.model.show_hud = false;
+        let mut size = [1000, 1180];
+        let ctx = t.ctx.clone();
+        let mut painter = picture::Painter::default();
+        let mut shoot = |t: &mut Test, name: &str, size: [usize; 2]| {
+            for (n, last) in [false, false, false, true].into_iter().enumerate() {
+                let screen = Vec2::new(size[0] as f32, size[1] as f32);
+                let input = egui::RawInput {
+                    time: Some(n as f64),
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+                    ..Default::default()
+                };
+                let out = ctx.run(input, |ctx| t.app.draw(ctx));
+                painter.learn(&out.textures_delta);
+                if last {
+                    painter.save(&ctx, out, size, &folder.join(format!("{name}.jpg")));
+                }
+            }
+        };
+        for light in [false, true] {
+            t.app.model.light_mode = light;
+            let look = if light { "light" } else { "dark" };
+            for tab in [BottomTab::Activity, BottomTab::Console, BottomTab::History] {
+                t.app.model.tour_open = false;
+                t.app.model.active_tab = tab;
+                shoot(&mut t, &format!("{look}-{tab:?}"), size);
+            }
+            for wide in [720, 800, 960] {
+                shoot(&mut t, &format!("{look}-wide-{wide}"), [wide, 900]);
+            }
+            size = [960, 720];
+            for (name, page) in [("tour", 3), ("tour-voice", 6)] {
+                t.app.model.tour_open = true;
+                t.app.model.tour_page = page;
+                shoot(&mut t, &format!("{look}-{name}"), size);
+            }
+            t.app.model.tour_open = false;
+            t.app.model.show_scores = true;
+            shoot(&mut t, &format!("{look}-scores"), size);
+            t.app.model.show_scores = false;
+            t.app.model.history_open = Some(0);
+            shoot(&mut t, &format!("{look}-run"), size);
+            t.app.model.history_open = None;
+            size = [1000, 1180];
+        }
+        // The pill in its different states, one under the other.
+        let card = crate::model::Card {
+            title: "REPLY",
+            text: "The total is 4,210 dollars. It is in the last line of the report for quarter 4.".into(),
+            tone: crate::activity::Tone::Ok,
+            resume: false,
+            until: None,
+        };
+        for light in [false, true] {
+            let ctx = egui::Context::default();
+            let mut painter = picture::Painter::default();
+            theme::apply(&ctx, light);
+            let p = Palette::for_mode(light);
+            for round in 0..2 {
+                let size = [480, 1000];
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(480.0, 1000.0))),
+                    ..Default::default()
+                };
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().frame(Frame::new().fill(p.bg)).show(ctx, |ui| {
+                        let mut y = 4.0;
+                        for (n, status) in ["Ready", "Typed", "Working", "Paused", "Listening", "Muted", "Confirm?", "Watching"].iter().enumerate() {
+                            let view = pill::PillView {
+                                status,
+                                dot: p.ok,
+                                repeating: n == 2,
+                                muted: n == 5,
+                                mic_level: 0.6,
+                                busy: (2..7).contains(&n),
+                                paused: n == 3,
+                                voice: n == 4 || n == 5,
+                                can_edit: n == 2 || n == 3,
+                                teach: if n == 7 { TeachState::Watching } else { TeachState::Off },
+                                entry_open: n == 1,
+                                card: (n == 3).then_some(&card),
+                                confirm: (n == 6).then_some("Click \"Delete\" in Files"),
+                            };
+                            let at = egui::Rect::from_min_size(egui::pos2(4.0, y), Vec2::new(pill::PILL_WIDTH, view.height()));
+                            y += view.height() + 10.0;
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(at).id_salt(n), |ui| {
+                                pill::render_pill_ui(ui, &p, &view, &mut "Open the report".to_owned(), false);
+                            });
+                        }
+                    });
+                });
+                painter.learn(&out.textures_delta);
+                if round == 1 {
+                    let file = folder.join(if light { "pill-light.jpg" } else { "pill-dark.jpg" });
+                    painter.save(&ctx, out, size, &file);
+                }
+            }
         }
     }
 
@@ -2123,6 +2172,8 @@ mod tests {
         t.app.handle_text_only_click();
         assert_eq!(t.ops(), [LiveVoiceOp::TextOnly]);
         assert!(t.app.model.mic_off() && !t.app.model.muted);
+        // Somebody spoke, so this counts as a run.
+        t.state("running");
         // Whatever the microphone still reports is not shown.
         let _ = t.app.tx.send(EngineEvent::MicLevel(0.9));
         t.finish("ended");
@@ -2338,7 +2389,23 @@ mod tests {
             t.draw();
             t.app.model.active_tab = BottomTab::History;
             t.draw();
-            t.app.model.active_tab = BottomTab::Console;
+            for tab in [BottomTab::Activity, BottomTab::Console] {
+                t.app.model.active_tab = tab;
+                t.draw();
+            }
+            t.app.model.show_scores = true;
+            t.app.model.history_open = Some(0);
+            t.draw();
+            assert!(t.app.model.show_scores && t.app.model.history_open == Some(0));
+            t.app.model.show_scores = false;
+            t.app.model.history_open = None;
+            t.app.model.tour_open = true;
+            for page in 0..tour::COUNT {
+                t.app.model.tour_page = page;
+                t.draw();
+                assert_eq!(t.app.model.tour_page, page);
+            }
+            t.app.model.tour_open = false;
             t.voice();
             let _ = t.app.tx.send(EngineEvent::MicLevel(0.7));
             t.draw();
@@ -2350,6 +2417,188 @@ mod tests {
             t.draw();
             t.app.model.show_hud = true;
         }
+    }
+
+    /// The whole way of an answer: pieces, the question whether all is done, the card, the history.
+    #[test]
+    fn an_answer_shows_on_the_card_in_the_activity_and_in_the_log() {
+        let mut t = Test::new();
+        t.run("look it up");
+        t.state("running");
+        t.send(EngineEvent::Step(serde_json::json!({"action":"click","label":"Next","clicks":1,"result":"verified","thinking_ms":900,"acting_ms":300})));
+        for piece in ["It is ", "42.\n", "TASK_COMPLETE"] {
+            t.send(EngineEvent::Answer(piece.into()));
+        }
+        t.send(EngineEvent::Checking);
+        assert_eq!(t.app.model.pill_status_label(), "Double-checking");
+        assert_eq!(t.app.model.card.as_ref().unwrap().text, "It is 42.");
+        t.draw();
+        // Stopping now only ends our own check.
+        t.stop();
+        t.finish("stopped");
+        assert_eq!(t.results(), ["completed"]);
+        let rows: Vec<_> = t.app.model.activity.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(rows, ["Starting task: look it up", "Clicked \u{201C}Next\u{201D}", "It is 42."]);
+        let log = t.log();
+        for line in [
+            "RUN      ---- run 1 starts, typed ----",
+            "PHASE    start -> running",
+            "STEP     click \"Next\" -> verified, waited for the AI 900 ms, action 300 ms",
+            "AI       It is 42. / TASK_COMPLETE",
+            "RUN      ---- run ends: completed (Escape key) ----",
+        ] {
+            assert!(log.contains(line), "{line} is not in\n{log}");
+        }
+        let answers = t.app.model.logs.iter().filter(|l| l.kind == LogKind::Answer);
+        assert_eq!(answers.count(), 1, "the pieces stay together");
+    }
+
+    #[test]
+    fn a_pause_says_why_and_resume_goes_on_with_the_same_task() {
+        let mut t = Test::new();
+        t.run("a long task");
+        t.state("running");
+        t.app.pause();
+        assert_eq!(t.next_op(), Some(LiveVoiceOp::Pause));
+        t.pause("Operator");
+        assert!(t.app.model.card.is_none(), "the person knows why");
+        assert_eq!(t.app.model.pill_status_label(), "Paused");
+        t.state("running");
+        t.pause("NoProgress");
+        let card = t.app.model.card.clone().unwrap();
+        assert!(card.resume && card.text.contains("NoProgress"));
+        t.draw();
+        t.app.resume();
+        assert_eq!(t.next_op(), Some(LiveVoiceOp::Resume));
+        t.state("ready");
+        let Some(LiveVoiceOp::Command(text)) = t.next_op() else { panic!("it did not go on") };
+        assert!(text.starts_with("Continue the same task"));
+        // The screen moved on under a confirmed step: look again without asking.
+        t.state("reviewing");
+        t.pause("Review(TargetChanged)");
+        assert_eq!(t.next_op(), Some(LiveVoiceOp::Resume));
+        assert!(t.app.model.running && t.results().is_empty());
+    }
+
+    #[test]
+    fn a_running_task_can_be_changed_on_the_pill() {
+        let mut t = Test::new();
+        t.run("sort the pictures");
+        t.state("running");
+        t.app.pill_actions(PillActions { edit: true, ..Default::default() }, &t.ctx.clone());
+        assert_eq!(t.next_op(), Some(LiveVoiceOp::Edit));
+        t.state("editing");
+        assert!(t.app.model.entry_open && t.app.model.entry == "sort the pictures");
+        t.draw();
+        t.app.model.entry = "sort the music".into();
+        t.app.run_entry(&t.ctx.clone());
+        assert_eq!(t.next_op(), Some(LiveVoiceOp::Command("sort the music".into())));
+        t.state("running");
+        assert!(!t.app.model.entry_open);
+        t.finish("completed");
+        assert_eq!(t.app.model.state.runs[0].prompt, "sort the music");
+        assert_eq!(t.started().len(), 1, "it stays one run");
+    }
+
+    #[test]
+    fn a_step_that_needs_the_person_asks_on_the_pill_even_when_the_pill_is_off() {
+        let mut t = Test::new();
+        t.app.model.show_hud = false;
+        t.run("clean up");
+        t.state("reviewing");
+        t.send(EngineEvent::Confirm(Some("Delete the folder".into())));
+        assert_eq!(t.app.model.pill_status_label(), "Confirm?");
+        t.draw();
+        assert!(t.log().contains("CONFIRM  WARNING: Waiting for your click: Delete the folder"));
+        t.send(EngineEvent::Confirm(None));
+        t.pause("Review(Expired)");
+        assert!(t.app.model.confirm.is_none() && t.log().contains("Nobody confirmed in time"));
+        t.stop();
+        t.finish("stopped");
+    }
+
+    #[test]
+    fn shift_and_space_starts_only_what_the_person_sees_and_stops_everything() {
+        let mut t = Test::new();
+        let ctx = t.ctx.clone();
+        t.app.model.prompt = "an old task in the big window".into();
+        t.app.key(StopTrigger::Toggle, &ctx);
+        // Our window is not in front here, so the box on the pill opens instead.
+        assert!(t.app.model.entry_open && t.started().is_empty());
+        t.app.model.entry = "new task".into();
+        t.app.key(StopTrigger::Toggle, &ctx);
+        t.draw();
+        assert_eq!(t.app.launched[0].0, "new task");
+        t.app.key(StopTrigger::Toggle, &ctx);
+        assert!(*t.app.launched[0].2.cancel.borrow());
+        t.finish("stopped");
+        assert!(t.log().contains("run ends: stopped (Shift+Space)"));
+        t.app.model.shift_space = false;
+        t.app.model.entry = "another".into();
+        t.app.key(StopTrigger::Toggle, &ctx);
+        t.draw();
+        assert_eq!(t.started().len(), 1, "switched off");
+        t.app.key(StopTrigger::Speak, &ctx);
+        assert_eq!(t.started(), [false, true], "Ctrl+Alt+Space listens");
+    }
+
+    #[test]
+    fn trouble_with_the_connection_is_shown_the_second_time_and_goes_away() {
+        let mut t = Test::new();
+        t.run("task");
+        t.state("running");
+        let mut trouble = |waiting| {
+            t.send(EngineEvent::Network { waiting, text: "The AI service was silent".into() });
+            (t.app.model.card.is_some(), t.app.model.pill_status_label())
+        };
+        assert_eq!(trouble(true), (false, "Reconnecting".into()));
+        assert_eq!(trouble(true), (true, "Reconnecting".into()));
+        assert_eq!(trouble(false), (false, "Running...".into()));
+        t.send(EngineEvent::Error("Model returned HTTP 401 Unauthorized".into()));
+        t.finish("failed");
+        assert!(t.app.model.card.as_ref().unwrap().text.contains("API key"));
+        assert_eq!(t.results(), ["failed"]);
+    }
+
+    #[test]
+    fn what_a_run_did_and_cost_is_in_the_history_and_on_the_scoreboard() {
+        let mut t = Test::new();
+        t.run("task");
+        let folder = engine::telemetry_dir(&engine::config_folder().unwrap());
+        std::fs::create_dir_all(&folder).unwrap();
+        let at = t.app.model.run_began_ms + 1;
+        let steps = r#"[{"action":"click","disposition":"verified"},{"action":"click","disposition":"failed"}]"#;
+        let files = ["history-test.jsonl", "usage-test.jsonl"].map(|f| folder.join(f));
+        std::fs::write(&files[0], format!(r#"{{"timestamp_ms":{at},"session_id":"a","steps":{steps}}}"#)).unwrap();
+        std::fs::write(&files[1], format!(r#"{{"timestamp_ms":{at},"session_id":"a","micro_usd":12000}}"#)).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        t.finish("completed");
+        for file in files {
+            std::fs::remove_file(file).unwrap();
+        }
+        let run = &t.app.model.state.runs[0];
+        assert_eq!((run.clicks, run.landed, run.cost), (Some(2), Some(1), Some(0.012)));
+        assert_eq!(run.summary, "2 steps, 1/2 clicks landed");
+        let scores = panels::scores(&t.app.model.state.runs);
+        assert_eq!((scores[0].1.runs, scores[0].1.steps, scores[0].1.landed), (1, 2, 1));
+        assert_eq!(flow::price(br#"[{"id":"a/b","p":0.1,"c":0.2}]"#, "a/b:free"), Some((0.1, 0.2)));
+    }
+
+    #[test]
+    fn the_choices_are_saved_and_come_back() {
+        let mut t = Test::new();
+        let m = &mut t.app.model;
+        assert!(m.reply_card && m.click_sound && m.saber_sound && m.shift_space && m.speak_replies);
+        assert_eq!(m.extras, engine::Extras::default());
+        (m.saber_sound, m.shift_space, m.extras.quick) = (false, false, true);
+        m.extras.click_check = "stop".into();
+        m.active_tab = BottomTab::Console;
+        m.save_state();
+        let again = AppModel::load(m.state_path.clone());
+        assert!(!again.saber_sound && !again.shift_space && again.click_sound && again.extras.quick);
+        assert_eq!((&*again.extras.click_check, again.active_tab), ("stop", BottomTab::Console));
+        t.app.save_debug_report();
+        assert!(t.app.model.logs.last().unwrap().text.contains("Debug report saved"));
     }
 
     #[test]

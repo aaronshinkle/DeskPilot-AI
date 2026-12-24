@@ -53,7 +53,7 @@ internal sealed partial class Program {
     var list=new List<string>{"DeskPilot AI v"+typeof(Program).Assembly.GetName().Version,"Windows "+WindowsVersion()+", "+Environment.ProcessorCount+" processors"};
     var at=PresentationSource.FromVisual(main);
     list.Add("Main display "+SystemParameters.PrimaryScreenWidth+" x "+SystemParameters.PrimaryScreenHeight+" units, scale "+(at==null?"unknown":(at.CompositionTarget.TransformToDevice.M11*100).ToString("0")+"%")+", all displays "+SystemParameters.VirtualScreenWidth+" x "+SystemParameters.VirtualScreenHeight);
-    list.Add("AI "+settings.Provider+" / "+settings.Model+", speed "+pace+", click check "+aim+", speech "+speech);
+    list.Add("AI "+settings.Provider+" / "+settings.Model+", speed "+pace+", if stuck "+(stronger==""?"keep the model":stronger)+", click check "+aim+", speech "+speech);
     list.Add("Boxes: read pages "+Check("ChkReadPages")+", quick clicks "+Check("ChkQuick")+", record replays "+Check("ChkRecordReplay")+", click sound "+Check("ChkClickSound")+", saber sound "+SaberOn+", speak replies "+Check("ChkSpeakReplies")+", pill "+Check("ChkShowHud")+", memory "+Learning);
     try{if(File.Exists(config))list.AddRange(SafeSettings(File.ReadAllText(config)).Select(x=>"Setting "+x));}catch(IOException){}catch(UnauthorizedAccessException){}
     return list.ToArray();

@@ -44,13 +44,80 @@ fn by_number_too(mut target: Value) -> Value {
     target
 }
 
+/// Actions that can leave something behind that is needed later.
+const NOTING: [&str; 3] = ["click", "scroll", "action_block"];
+
+/// Lets the model keep what it sees now and needs later. The words stay in the conversation with the
+/// call, long after the picture is gone.
+pub(super) fn may_note(tools: &mut [Value]) {
+    for tool in tools {
+        if NOTING.iter().any(|name| tool["name"] == *name) {
+            tool["parameters"]["properties"]["note"] = json!({
+                "type":"string",
+                "description":"Leave this out in most steps. Only when the newest picture shows something that a later step or the answer needs and that will be out of sight by then, such as a code, a price or a name: the exact value and what it belongs to. Older pictures are taken away from you, notes stay."
+            });
+        }
+    }
+}
+
+/// A word for the way of a scroll instead of a sign, which weak models mix up. Without the word,
+/// the sign still counts: more than zero is up.
+fn directed(name: &str, mut args: Value) -> Value {
+    fn turn(args: &mut Value) {
+        let Some(fields) = args.as_object_mut() else {
+            return;
+        };
+        let Some(way) = fields.remove("direction") else {
+            return;
+        };
+        let sign = match way.as_str().map(|way| way.trim().to_lowercase()).as_deref() {
+            Some("down") => -1,
+            Some("up") => 1,
+            _ => return,
+        };
+        let far = match fields.get("delta") {
+            None | Some(Value::Null) => Some(8),
+            // A number that makes no sense is refused later, with a reason.
+            Some(delta) => delta.as_i64().or_else(|| delta.as_f64().filter(|d| d.fract() == 0.0).map(|d| d as i64)),
+        };
+        if let Some(far) = far {
+            fields.insert("delta".into(), json!(far.saturating_abs().saturating_mul(sign)));
+        }
+    }
+    if name == "scroll" {
+        turn(&mut args);
+    } else if name == "action_block"
+        && let Some(steps) = args.get_mut("steps").and_then(Value::as_array_mut)
+    {
+        steps.iter_mut().filter_map(|step| step.get_mut("scroll")).for_each(turn);
+    }
+    args
+}
+
+fn noted(mut args: Value) -> Value {
+    if let Some(note) = args.as_object_mut().and_then(|fields| fields.remove("note"))
+        && let Some(note) = note.as_str()
+    {
+        crate::ledger::note(note);
+    }
+    args
+}
+
 /// A number of the list becomes the middle of that control, with its name. Also when it stands
 /// beside the action instead of in its target. The number counts more than a point beside it.
-fn numbered(name: &str, args: &Value) -> Option<Result<Value, ModelError>> {
+fn numbered(name: &str, args: &Value, last: bool) -> Option<Result<Value, ModelError>> {
     fn place(value: &Value) -> Option<Result<Value, ModelError>> {
         let item = value.get("item")?;
         let number = item.as_u64().or_else(|| item.as_str()?.trim().parse().ok());
-        Some(match number.and_then(listing::item) {
+        let said = value.get("name").and_then(Value::as_str).unwrap_or_default();
+        if let Some(number) = number
+            && let Err(is) = listing::fits(number, said)
+        {
+            return Some(Err(invalid(format!(
+                "Number {number} of the newest list is \"{is}\", not \"{said}\". The numbers change with every picture. Look for the number again in the newest list"
+            ))));
+        }
+        Some(match number.and_then(|number| listing::meant(number, said)) {
             Some((name, at)) => Ok(json!({"name":name,"point":{"x":at.x,"y":at.y}})),
             None if value.get("point").is_some() => {
                 let mut rest = value.clone();
@@ -64,6 +131,22 @@ fn numbered(name: &str, args: &Value) -> Option<Result<Value, ModelError>> {
         return None;
     }
     let mut args = args.clone();
+    // A model that says nothing about the count wants the icon to open. Unless more steps follow in
+    // the same group: then it is selected for them, to be renamed or moved.
+    let count = |args: &mut Value| {
+        let read = |value: &Value| value.as_f64();
+        let at = &args["target"]["point"];
+        if name == "click"
+            && last
+            && !crate::desktop::icons::handled()
+            && args.get("count").is_none_or(Value::is_null)
+            && args.get("button").is_none_or(|button| button.is_null() || button == "left")
+            && let (Some(x), Some(y)) = (read(&at["x"]), read(&at["y"]))
+            && listing::opens(crate::desktop::NormPoint { x, y })
+        {
+            args["count"] = json!(2);
+        }
+    };
     match name {
         "click" | "move" | "scroll" | "inspect" => {
             if args.get("item").is_some() && args.get("target").is_none() {
@@ -74,20 +157,24 @@ fn numbered(name: &str, args: &Value) -> Option<Result<Value, ModelError>> {
                 }
                 return Some(target.map(|target| {
                     args["target"] = target;
+                    count(&mut args);
                     args
                 }));
             }
             let target = place(&args["target"])?;
             Some(target.map(|target| {
                 args["target"] = target;
+                count(&mut args);
                 args
             }))
         }
         "action_block" => {
             let mut any = false;
-            for step in args.get_mut("steps")?.as_array_mut()? {
+            let steps = args.get_mut("steps")?.as_array_mut()?;
+            let end = steps.iter().rposition(|step| step.get("wait").is_none());
+            for (at, step) in steps.iter_mut().enumerate() {
                 for name in ["click", "move", "scroll"] {
-                    let Some(read) = step.get(name).and_then(|args| numbered(name, args)) else {
+                    let Some(read) = step.get(name).and_then(|args| numbered(name, args, end == Some(at))) else {
                         continue;
                     };
                     match read {
@@ -183,7 +270,7 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
     let block_click = clicked.clone();
     let block_note = if quick {
         format!(
-            "Do 1 to {} steps in a row without waiting for you. This is the normal way to act whenever you know more than the next step. Use exactly one action per item. Example: make three choices in a form you can see, then press Next. A Submit button may be the last step of such a group. Never put a step that sends a message, pays, orders or deletes into a group. Plan ahead whenever you already know the next clicks: for a control that only appears after an earlier step, give only its visible label, {{\"name\":\"Next\"}}, without a point. Stop the group before anything you must read or decide first. If a label is not found clearly, the group ends there and you get a new picture.",
+            "Do 1 to {} steps in a row without waiting for you. This is the normal way to act whenever you know more than the next step. Use exactly one action per item. Example: make three choices in a form you can see, then press Next. A Submit button may be the last step of such a group. Never put a step that sends a message, pays, orders or deletes into a group. Plan ahead whenever you already know the next clicks: for a control that only appears after an earlier step, give only its visible label, {{\"name\":\"Next\"}}, without a point. Stop the group before anything you must read or decide first: only the picture after its last step reaches you, so what an earlier step opened is never seen. Do not guess a choice you cannot see yet. If a label is not found clearly, the group ends there and you get a new picture.",
             ActionBlock::most()
         )
     } else {
@@ -227,7 +314,7 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         ),
         function(
             "click",
-            &format!("Move the pointer to a target and click it (defaults to one left click; no separate move call needed). After clicking, inspect the updated screenshot: if the requested change is now visible (even if verification reports uncertain), finish by replying briefly with no tool calls instead of clicking again.{ring}"),
+            &format!("Move the pointer to a target and click it (defaults to one left click; no separate move call needed). Icons on the desktop and files or folders in File Explorer open with a double click: give count 2. One click only selects them. In the list they are marked (double-click to open); there, leaving out count double-clicks, unless the task is to move or change files, and count 1 only selects. To rename, move, copy or delete one, only select it: count 1. To rename it, press F2, then Ctrl+A, then type the whole new name with its ending: F2 alone leaves the old ending in place. Everything else takes one click: links, buttons, menus, the taskbar and the Start menu. After clicking, inspect the updated screenshot: if the requested change is now visible (even if verification reports uncertain), finish by replying briefly with no tool calls instead of clicking again.{ring}"),
             json!({"target":clicked,
             "button":{"type":"string","enum":["left","middle","right"]},"count":{"type":"integer","minimum":1,"maximum":u8::MAX}}),
             &["target"],
@@ -240,9 +327,9 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         ),
         function(
             "scroll",
-            "Scroll in whole mouse-wheel ticks. Positive scrolls up, negative scrolls down. Use 3 ticks for a small scroll or 8 for approximately one page. Use 1 to 20 ticks in either direction. Never use pixel distances. Inspect the updated screenshot before repeating.",
-            json!({"target":target,"delta":{"type":"integer","minimum":-20,"maximum":20}}),
-            &["target", "delta"],
+            "Scroll in whole mouse-wheel ticks. direction \"down\" shows what is further down the page, \"up\" goes back toward its top. delta is how far: 3 ticks for a small scroll or 8 for approximately one page, 1 to 20. Never use pixel distances. Inspect the updated screenshot before repeating.",
+            json!({"target":target,"direction":{"type":"string","enum":["down","up"]},"delta":{"type":"integer","minimum":1,"maximum":20}}),
+            &["target", "direction", "delta"],
         ),
         function(
             "key",
@@ -326,7 +413,7 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
                         "required":["target"]},
                     "type_text":{"type":"object","properties":{"text":string},"required":["text"]},
                     "press_key":{"type":"object","properties":{"chord":{"type":"array","items":string,"minItems":1}},"required":["chord"]},
-                    "scroll":{"type":"object","properties":{"target":target,"delta":{"type":"integer","minimum":-20,"maximum":20}},"required":["target","delta"]},
+                    "scroll":{"type":"object","properties":{"target":target,"direction":{"type":"string","enum":["down","up"]},"delta":{"type":"integer","minimum":1,"maximum":20}},"required":["target","direction","delta"]},
                     "wait":{"type":"object","properties":{"ms":{"type":"integer","minimum":0}},"required":["ms"]}
                 }}
             }}),
@@ -440,6 +527,7 @@ pub(in crate::models) fn batch<'a>(
         .map(|call| {
             let args = call.args()?;
             super::trace::tool(call, &args, chat);
+            let args = noted(args);
             checked(motor, &call.name, args, chat)
         })
         .collect();
@@ -655,6 +743,8 @@ pub(in crate::models) fn checked(
     args: Value,
     chat: bool,
 ) -> Result<(Update, FinishOnSuccess), ToolError> {
+    let (name, args) = native(name, args);
+    let args = directed(name, args);
     let validate = |args: &Value| -> Result<_, ToolError> {
         if name == "save_screenshot" {
             if !args.as_object().is_some_and(|obj| obj.is_empty()) {
@@ -672,7 +762,7 @@ pub(in crate::models) fn checked(
         check_fields(name, args, chat)?;
         Ok((update, finish))
     };
-    let args = match numbered(name, &args).filter(|_| motor != super::MotorMode::Grounded) {
+    let args = match numbered(name, &args, true).filter(|_| motor != super::MotorMode::Grounded) {
         Some(read) => read.inspect_err(|error| warn_rejected(name, &args, error))?,
         None => args,
     };
@@ -685,10 +775,13 @@ pub(in crate::models) fn checked(
         && let Some(tidy) = super::loose::tidy(name, &args)
         && let Ok(read) = validate(&tidy)
     {
-        crate::diary::note(format!(
-            "The AI wrote the place of a {name} in another form. Read it as {}.",
-            sanitized(&tidy["target"], &json!({"properties":{"point":{"properties":{"x":{"type":"number"},"y":{"type":"number"}}}}}))
-        ));
+        crate::diary::note(match tidy["steps"].as_array() {
+            Some(steps) => format!("The AI wrote a group of {} steps in another form. It could be read.", steps.len()),
+            None => format!(
+                "The AI wrote the place of a {name} in another form. Read it as {}.",
+                sanitized(&tidy["target"], &json!({"properties":{"point":{"properties":{"x":{"type":"number"},"y":{"type":"number"}}}}}))
+            ),
+        });
         result = Ok(read);
     }
     result.inspect_err(|failure| warn_rejected(name, &args, &failure.error))
@@ -732,6 +825,33 @@ fn sanitized(args: &Value, schema: &Value) -> Value {
         Value::Array(items) => json!({"items":items.len()}),
         Value::Bool(_) | Value::Null => args.clone(),
     }
+}
+
+/// Our own hints speak of open_url, so some models call a tool of that name. It is an intent of
+/// semantic_action, and there is only one way to read the call.
+const NATIVE: [&str; 4] = ["open_url", "launch_app", "focus_window", "clipboard_paste"];
+
+fn native(name: &str, args: Value) -> (&str, Value) {
+    if !NATIVE.contains(&name) {
+        return (name, args);
+    }
+    let target = ["target", "url", "app", "name", "title", "window", "text"].iter().find_map(|key| args[*key].as_str());
+    let Some(target) = target else {
+        return (name, args);
+    };
+    let effect = args["expected_effect"].as_str().unwrap_or("It is open");
+    let mut read = json!({"intent":name,"target":target,"expected_effect":effect});
+    if let Some(finish) = args.get("finish_on_success") {
+        read["finish_on_success"] = finish.clone();
+    }
+    crate::diary::note(format!("The AI called {name} as a tool of its own. Read it as semantic_action."));
+    ("semantic_action", read)
+}
+
+/// The tools of an answer for the log. A name that is not ours could be anything.
+pub(in crate::models) fn declared(calls: &[super::chat::Call]) -> String {
+    let name = |call: &super::chat::Call| if schema(&call.name).is_some() || NATIVE.contains(&call.name.as_str()) { call.name.clone() } else { "unknown tool".into() };
+    calls.iter().map(name).collect::<Vec<_>>().join(", ")
 }
 
 pub(in crate::models) fn warn_rejected(name: &str, args: &Value, error: &ModelError) {
@@ -1127,6 +1247,15 @@ impl Scene {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_native_action_called_by_its_own_name_is_understood() {
+        let read = |name: &str, args: Value| update(name, args);
+        for args in [json!({"url":"https://example.org"}), json!({"target":"https://example.org","expected_effect":"The page"})] {
+            assert!(matches!(read("open_url", args), Ok(Update::SemanticAction { intent, target, .. }) if intent == "open_url" && target == "https://example.org"));
+        }
+        assert!(read("open_url", json!({})).is_err() && read("format_disk", json!({"target":"c"})).is_err());
+    }
+
     /// One test, because the switch is global.
     #[tokio::test]
     async fn a_number_of_the_list_hits_the_middle_of_its_control() {
@@ -1136,6 +1265,7 @@ mod tests {
             name: name.into(),
             bounds: Rect { x, y: 190, width: 40, height: 20 },
             text: false,
+            opens: false,
         };
         let click = |args: Value| {
             checked(super::super::MotorMode::Unspecified, "click", args, false).map(|(update, _)| update)
@@ -1169,9 +1299,89 @@ mod tests {
         assert!(click(json!({"target":{"item":9,"point":{"x":0.1,"y":0.9}}})).is_ok());
         let declared = declarations(super::super::MotorMode::Unspecified);
         assert!(declared[2]["parameters"]["properties"]["target"]["properties"]["item"].is_object());
+        // Numbers from an older picture show by the name beside them.
+        listing::asked();
+        listing::read(&[control("Star News", 80), control("Archive News", 280), control("Star Key", 480), control("Save", 680)], &[1, 2, 3, 4]);
+        listing::text(screen).await.unwrap();
+        for (number, name, wanted) in [
+            (1, "Archive News", Some("Archive News")),
+            (4, "star key", Some("Star Key")),
+            (2, "archive", Some("Archive News")),
+            (4, "The disk symbol", Some("Save")),
+            (4, "", Some("Save")),
+            (4, "Star", None),
+        ] {
+            let read = click(json!({"target":{"item":number,"name":name}}));
+            assert_eq!(read.ok().and_then(|update| at(update).2).as_deref(), wanted, "{number} {name}");
+        }
+        // An icon on the desktop opens with two clicks. A model that says how many gets what it says.
+        let icon = Control {
+            name: "Google Chrome".into(),
+            bounds: Rect { x: 10, y: 10, width: 80, height: 90 },
+            text: false,
+            opens: true,
+        };
+        listing::asked();
+        listing::read(&[icon], &[3]);
+        let list = listing::text(screen).await.unwrap();
+        assert!(list.contains("1 Google Chrome (double-click to open) ("), "{list}");
+        for (extra, wanted) in [(json!({}), 2), (json!({"count":null}), 2), (json!({"count":1}), 1), (json!({"count":2}), 2), (json!({"button":"right"}), 1)] {
+            for mut args in [json!({"target":{"item":1}}), json!({"item":1})] {
+                args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+                let read = checked(super::super::MotorMode::Unspecified, "click", args.clone(), false).unwrap_or_else(|_| panic!("{args}"));
+                assert!(format!("{read:?}").contains(&format!("count: {wanted}")), "{args} -> {read:?}");
+            }
+        }
+        // In a group it is selected for the steps that follow.
+        for (steps, wanted) in [
+            (json!([{"click":{"target":{"item":1}}},{"press_key":{"chord":["F2"]}}]), 1),
+            (json!([{"press_key":{"chord":["Escape"]}},{"click":{"target":{"item":1}}},{"wait":{"ms":500}}]), 2),
+        ] {
+            let args = json!({"steps":steps});
+            let read = checked(super::super::MotorMode::Unspecified, "action_block", args.clone(), false).unwrap_or_else(|_| panic!("{args}"));
+            assert!(format!("{read:?}").contains(&format!("count: {wanted}")), "{args} -> {read:?}");
+        }
         listing::set_on(false);
     }
 
+    #[test]
+    fn a_scroll_goes_the_way_the_word_says() {
+        let way = |name: &str, args: Value| match checked(super::super::MotorMode::Unspecified, name, args, false) {
+            Ok((update, _)) => format!("{update:?}"),
+            Err(_) => panic!("refused"),
+        };
+        let at = json!({"point":{"x":0.5,"y":0.5}});
+        for (extra, wanted) in [
+            (json!({"direction":"down","delta":8}), -8),
+            (json!({"direction":"down","delta":-8}), -8),
+            (json!({"direction":"up","delta":3}), 3),
+            (json!({"direction":"Down"}), -8),
+            (json!({"delta":-5}), -5),
+            (json!({"delta":5}), 5),
+        ] {
+            let mut args = json!({"target":at});
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            assert!(way("scroll", args.clone()).contains(&format!("delta: {wanted} ")), "{args}");
+            let group = json!({"steps":[{"scroll":args},{"wait":{"ms":10}}]});
+            assert!(way("action_block", group).contains(&format!("delta: {wanted} ")), "{args}");
+        }
+        let sideways = json!({"target":at,"direction":"left"});
+        assert!(checked(super::super::MotorMode::Unspecified, "scroll", sideways, false).is_err());
+    }
+
+    #[test]
+    fn a_note_is_kept_and_does_not_disturb_the_action() {
+        let _alone = crate::ledger::ALONE.lock().unwrap_or_else(|p| p.into_inner());
+        let mut declared = declarations(super::super::MotorMode::Unspecified);
+        may_note(&mut declared);
+        let with: Vec<_> = declared.iter().filter(|tool| tool["parameters"]["properties"]["note"].is_object()).map(|tool| tool["name"].as_str().unwrap()).collect();
+        assert_eq!(with, ["click", "scroll", "action_block"]);
+        crate::ledger::start();
+        let args = noted(json!({"target":{"point":{"x":0.5,"y":0.5}},"note":"Kitchen: 7291"}));
+        assert!(args.get("note").is_none() && parse("click", &args).is_ok());
+        assert!(crate::ledger::text().contains("Kitchen: 7291"));
+        crate::ledger::start();
+    }
 
     #[test]
     fn a_click_may_name_what_it_means() {

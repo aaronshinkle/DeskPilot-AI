@@ -443,6 +443,7 @@ impl Selected {
                 effort: brain::chat::Effort::new(profile),
                 disable_thinking: brain::transport::disable_thinking(profile),
                 extras: brain::chat::Extras::new(profile),
+                stronger: brain::chat::Stronger::new(profile),
             },
             _ => return Err(ModelError::Config("Unknown brain adapter".into())),
         };

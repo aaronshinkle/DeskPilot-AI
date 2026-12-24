@@ -28,14 +28,30 @@ pub(crate) fn route() -> Option<String> {
     chosen().map(|c| c.1).or_else(|| std::env::var("DESKPILOT_ROUTE").ok())
 }
 
+static STRONGER: Mutex<Option<String>> = Mutex::new(None);
+
+/// The model of the same service that takes over while the chosen one gets nowhere. Empty: none.
+/// From another language: DESKPILOT_STRONGER.
+pub fn stronger(model: &str) {
+    *STRONGER.lock().unwrap_or_else(|e| e.into_inner()) = Some(model.into());
+}
+
+pub(crate) fn stronger_model() -> Option<String> {
+    let chosen = STRONGER.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    chosen
+        .or_else(|| std::env::var("DESKPILOT_STRONGER").ok())
+        .map(|model| model.trim().to_owned())
+        .filter(|model| !model.is_empty())
+}
+
 /// Said with every request, typed or spoken: a website in one step instead of three, and no
 /// switch that is already right gets flipped to the wrong side.
-const HINTS: &str = "To go to a website, use open_url with its full https address instead of typing it. Before using a switch or tick box, look whether it is already as wanted; if so, leave it. Before reporting success, check in the newest picture that the result is really there. When the user wants to know something, give the answer itself, not only that you searched for it. In a quiz or form, begin at the first question and see after scrolling that no number was passed over.";
+const HINTS: &str = "To go to a website, use open_url with its full https address instead of typing it. Before using a switch or tick box, look whether it is already as wanted; if so, leave it. Before reporting success, check in the newest picture that the result is really there. When the user wants to know something, give the answer itself, not only that you searched for it. When it depends on a whole list, table or page, scroll to the end before you answer. In a quiz or form, begin at the first question and see after scrolling that no number was passed over. Enter a number, a sum or a word in one go with text, also in a calculator, and not with one key or button for each character. Clear a calculator with Escape.";
 /// Only the Windows screen capture covers them.
 const COVERED: &str = " A plain grey area hides a password manager: ask the user to act there.";
-const STEPS: &str = "When you already know the next steps, send up to three together with action_block, for example click a field, type the text and press Enter. Do not include a click on something that only appears after an earlier step.";
+const STEPS: &str = "When you already know the next steps, send up to three together with action_block, for example click a field, type the text and press Enter. Do not include a click on something that only appears after an earlier step. Only the picture after the last step reaches you, so a click that opens something you must read is the last of its group.";
 /// While clicks can be found by name. Must not contradict the description of action_block.
-const LONG_STEPS: &str = "Every answer of yours takes the user about two seconds, so put steps that belong together into one action_block: filling in several fields or choices you can see, going on with Next, closing one thing and opening the next. The screen is given time to settle after every step by itself, so do not send a wait after a click unless something plays or loads for longer, and then put that wait into the same group as the click. Send a single step only when you must see its result before you can decide the next one, and when a step sends a message, pays, orders or deletes: look at the result of the earlier steps first, then do it alone. Submit may end the group that filled in its form or answer.";
+const LONG_STEPS: &str = "Every answer of yours takes the user about two seconds, so put steps that belong together into one action_block: filling in several fields or choices you can see, going on with Next, closing one thing and opening the next. The screen is given time to settle after every step by itself, so do not send a wait after a click unless something plays or loads for longer, and then put that wait into the same group as the click. Only the picture after the last step of a group reaches you. So a click that opens something you must read, such as a room, a message or a tab, is always the last of its group. Send a single step only when you must see its result before you can decide the next one, and when a step sends a message, pays, orders or deletes: look at the result of the earlier steps first, then do it alone. Submit may end the group that filled in its form or answer.";
 
 fn grouping(step_groups: bool, by_name: bool) -> &'static str {
     match (step_groups, by_name) {

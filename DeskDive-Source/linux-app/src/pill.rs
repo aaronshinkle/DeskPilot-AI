@@ -1,10 +1,16 @@
 //! Single floating X11 pill window and screenshot capture-exclusion registration.
 //!
-//! - Strictly ONE pill (the engine uses NoopOverlay so its built-in pill never opens).
+//! - Strictly ONE pill (the engine draws none of its own; its question before a step such as
+//!   Delete is a card of this pill).
 //! - Excluded from X11 screenshots via DeskDive's `ExternalPillRegistration` (XComposite +
 //!   synchronized unmap/remap fallback).
 //! - Mic icon is always drawn as a microphone, with a slashed circle ONLY when muted.
-use crate::theme::Palette;
+use crate::{
+    activity::Tone,
+    model::Card,
+    teach::TeachState,
+    theme::Palette,
+};
 use egui::{Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Stroke, Vec2};
 
 pub const PILL_WINDOW_TITLE: &str = "DeskPilot AI Pill";
@@ -15,9 +21,20 @@ pub fn main_window_title() -> String {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PillActions {
+    pub drag: bool,
+    pub edit: bool,
+    pub entry_run: bool,
     pub toggle_repeat: bool,
-    pub toggle_mute: bool,
+    pub mic: bool,
+    pub text_only: bool,
+    pub pause: bool,
+    pub resume: bool,
     pub stop: bool,
+    /// Confirm or Cancel on the card that asks before a step.
+    pub confirm: Option<bool>,
+    pub open_main: bool,
+    pub close_card: bool,
+    pub card_hovered: bool,
     pub teach_start: bool,
     pub teach_done: bool,
     pub teach_pause: bool,
@@ -84,16 +101,6 @@ impl PillExclusion {
         }
     }
 
-    pub fn is_registered(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        {
-            self.reg.is_some()
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            false
-        }
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -197,187 +204,282 @@ pub fn draw_mic_icon(painter: &egui::Painter, rect: Rect, muted: bool, color: Co
     }
 }
 
-/// Renders the compact floating pill contents inside the pill viewport.
-#[allow(clippy::too_many_arguments)]
-pub fn render_pill_ui(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    status_label: &str,
-    dot_color: Color32,
-    repeat_active: bool,
-    muted: bool,
-    mic_level: f32,
-    running_or_waiting: bool,
-    teach_state: crate::teach::TeachState,
-) -> PillActions {
-    let mut actions = PillActions::default();
+/// What the pill shows.
+pub struct PillView<'a> {
+    pub status: &'a str,
+    pub dot: Color32,
+    pub repeating: bool,
+    pub muted: bool,
+    pub mic_level: f32,
+    /// A task runs, or the next round of one waits.
+    pub busy: bool,
+    pub paused: bool,
+    pub voice: bool,
+    pub can_edit: bool,
+    pub teach: TeachState,
+    pub entry_open: bool,
+    pub card: Option<&'a Card>,
+    pub confirm: Option<&'a str>,
+}
 
+pub const PILL_WIDTH: f32 = 470.0;
+const BAR: f32 = 48.0;
+const ENTRY: f32 = 42.0;
+const CARD: f32 = 168.0;
+
+impl PillView<'_> {
+    pub fn height(&self) -> f32 {
+        let entry = if self.entry_open { ENTRY } else { 0.0 };
+        let card = if self.card.is_some() || self.confirm.is_some() { CARD } else { 0.0 };
+        BAR + entry + card
+    }
+}
+
+fn button(ui: &mut egui::Ui, p: &Palette, text: &str, fill: Color32, tip: &str) -> bool {
+    let color = if fill == p.input { p.text_primary } else { Color32::WHITE };
+    let button = egui::Button::new(RichText::new(text).size(11.5).color(color))
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .corner_radius(CornerRadius::same(14));
+    ui.add(button).on_hover_text(tip).clicked()
+}
+
+pub fn tone_color(p: &Palette, tone: Tone) -> Color32 {
+    match tone {
+        Tone::Ok => p.ok,
+        Tone::Warn => p.warn,
+        Tone::Bad => p.danger,
+        Tone::Accent => p.accent,
+        Tone::Quiet => p.text_muted,
+    }
+}
+
+/// Draws the pill, its box and its card. Buttons are there only when they make sense.
+pub fn render_pill_ui(ui: &mut egui::Ui, p: &Palette, v: &PillView, entry: &mut String, focus: bool) -> PillActions {
+    let mut act = PillActions::default();
+    ui.spacing_mut().item_spacing.y = 4.0;
+    let bar = Rect::from_min_size(ui.max_rect().min, Vec2::new(ui.available_width(), BAR - 4.0));
+    // Everything that is not a button moves the pill.
+    if ui.interact(bar, ui.id().with("grip"), egui::Sense::drag()).drag_started() {
+        act.drag = true;
+    }
     Frame::new()
         .fill(p.pill_bg)
         .stroke(Stroke::new(1.2_f32, p.border))
-        .corner_radius(CornerRadius::same(22))
-        .inner_margin(Margin::symmetric(12, 6))
+        .corner_radius(CornerRadius::same(20))
+        .inner_margin(Margin::symmetric(12, 5))
         .show(ui, |ui| {
+            ui.set_height(BAR - 16.0);
             ui.horizontal_centered(|ui| {
-                // Status dot
-                let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
-                ui.painter()
-                    .circle_filled(dot_rect.center(), 4.5, dot_color);
-
-                ui.label(
-                    RichText::new(status_label)
-                        .strong()
-                        .size(12.5)
-                        .color(p.text_primary),
-                );
-
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot.center(), 4.5, v.dot);
+                let status = RichText::new(v.status).strong().size(12.5).color(p.text_primary);
+                ui.add(egui::Label::new(status).selectable(false));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    match teach_state {
-                        crate::teach::TeachState::Watching | crate::teach::TeachState::Paused => {
-                            let cancel_btn = egui::Button::new(
-                                RichText::new("Cancel").size(11.5).color(p.text_primary),
-                            )
-                            .fill(p.input)
-                            .stroke(Stroke::new(1.0_f32, p.border))
-                            .corner_radius(CornerRadius::same(14));
-                            if ui.add(cancel_btn).clicked() {
-                                actions.teach_cancel = true;
-                            }
-
-                            let pause_txt = if teach_state == crate::teach::TeachState::Paused {
-                                "Resume"
-                            } else {
-                                "Pause"
-                            };
-                            let pause_btn = egui::Button::new(
-                                RichText::new(pause_txt).size(11.5).color(p.text_primary),
-                            )
-                            .fill(p.input)
-                            .stroke(Stroke::new(1.0_f32, p.border))
-                            .corner_radius(CornerRadius::same(14));
-                            if ui.add(pause_btn).clicked() {
-                                actions.teach_pause = true;
-                            }
-
-                            let done_btn = egui::Button::new(
-                                RichText::new("✓ Done")
-                                    .strong()
-                                    .size(12.0)
-                                    .color(Color32::WHITE),
-                            )
-                            .fill(p.accent)
-                            .corner_radius(CornerRadius::same(14));
-                            if ui.add(done_btn).clicked() {
-                                actions.teach_done = true;
-                            }
-                        }
-                        crate::teach::TeachState::Writing => {
-                            let cancel_btn = egui::Button::new(
-                                RichText::new("Cancel").size(11.5).color(Color32::WHITE),
-                            )
-                            .fill(p.danger)
-                            .corner_radius(CornerRadius::same(14));
-                            if ui.add(cancel_btn).clicked() {
-                                actions.teach_cancel = true;
-                            }
-                        }
-                        crate::teach::TeachState::Off => {
-                            // Stop button
-                            let stop_btn = egui::Button::new(
-                                RichText::new("■ Stop")
-                                    .strong()
-                                    .size(12.0)
-                                    .color(Color32::WHITE),
-                            )
-                            .fill(if running_or_waiting {
-                                p.danger
-                            } else {
-                                Color32::from_rgb(120, 45, 50)
-                            })
-                            .corner_radius(CornerRadius::same(14));
-                            if ui
-                                .add(stop_btn)
-                                .on_hover_text("Stop task & repeat series (or press Escape / Ctrl+Alt+Shift+Escape)")
-                                .clicked()
-                            {
-                                actions.stop = true;
-                            }
-
-                            // Compact mic level bar + Mic/Mute button (always mic icon; slashed circle ONLY when muted)
-                            crate::voice::draw_mic_level_meter(ui, mic_level, muted, 26.0, 6.0);
-                            let (mic_rect, mic_resp) =
-                                ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
-                            let mic_bg = if mic_resp.hovered() {
-                                p.input
-                            } else {
-                                Color32::TRANSPARENT
-                            };
-                            ui.painter()
-                                .rect_filled(mic_rect, CornerRadius::same(13), mic_bg);
-                            draw_mic_icon(
-                                ui.painter(),
-                                mic_rect.shrink(3.0),
-                                muted,
-                                if muted { p.text_muted } else { p.text_primary },
-                            );
-                            if mic_resp
-                                .on_hover_text(if muted {
-                                    "Microphone muted — click to unmute"
-                                } else {
-                                    "Microphone active — click to mute"
-                                })
-                                .clicked()
-                            {
-                                actions.toggle_mute = true;
-                            }
-
-                            // Teach button: visible whenever idle (including Voice Mode)
-                            if !running_or_waiting {
-                                let teach_btn = egui::Button::new(
-                                    RichText::new("Teach").size(11.5).color(p.text_primary),
-                                )
-                                .fill(p.input)
-                                .stroke(Stroke::new(1.0_f32, p.border))
-                                .corner_radius(CornerRadius::same(14));
-                                if ui
-                                    .add(teach_btn)
-                                    .on_hover_text("Record a task once so the AI drafts a reusable skill")
-                                    .clicked()
-                                {
-                                    actions.teach_start = true;
-                                }
-                            }
-
-                            // Repeat toggle button
-                            let rep_color = if repeat_active {
-                                p.accent
-                            } else {
-                                p.text_muted
-                            };
-                            let rep_btn = egui::Button::new(
-                                RichText::new("↻ Repeat")
-                                    .size(11.5)
-                                    .color(if repeat_active { Color32::WHITE } else { rep_color }),
-                            )
-                            .fill(if repeat_active { p.accent } else { p.input })
-                            .stroke(Stroke::new(1.0_f32, p.border))
-                            .corner_radius(CornerRadius::same(14));
-                            if ui
-                                .add(rep_btn)
-                                .on_hover_text(if repeat_active {
-                                    "Repeat active — click to stop repeating after this round"
-                                } else {
-                                    "Repeat typed task until stopped"
-                                })
-                                .clicked()
-                            {
-                                actions.toggle_repeat = true;
-                            }
-                        }
-                    }
+                    buttons(ui, p, v, &mut act);
                 });
             });
         });
+    if v.entry_open {
+        ui.horizontal(|ui| {
+            let hint = if v.busy { "Change the task" } else { "Type a task" };
+            let edit = egui::TextEdit::singleline(entry)
+                .id(egui::Id::new("pill-entry"))
+                .hint_text(hint)
+                .margin(Margin::symmetric(8, 6))
+                .desired_width(ui.available_width() - 74.0);
+            let box_ = ui.add(edit);
+            if focus {
+                box_.request_focus();
+            }
+            // One line, so Enter also takes the focus away.
+            act.entry_run |= box_.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            act.entry_run |= button(ui, p, "Run", p.accent, "Run this task (Enter)");
+        });
+    }
+    if let Some(question) = v.confirm {
+        card(ui, p, "CONFIRM THIS STEP?", question, p.warn, |ui| {
+            if button(ui, p, "Confirm", p.accent, "Do this step") {
+                act.confirm = Some(true);
+            }
+            if button(ui, p, "Cancel", p.input, "Do not do it. The task pauses") {
+                act.confirm = Some(false);
+            }
+            ui.label(RichText::new("Nothing happens without your click.").size(11.0).color(p.text_muted));
+        });
+    } else if let Some(c) = v.card {
+        act.card_hovered = card(ui, p, c.title, &c.text, tone_color(p, c.tone), |ui| {
+            if c.resume && button(ui, p, "Resume", p.accent, "Go on with the task") {
+                act.resume = true;
+            }
+            act.open_main |= button(ui, p, "Open DeskPilot", p.input, "Show the main window");
+            act.close_card |= button(ui, p, "Close", p.input, "Close this card");
+        });
+    }
+    act
+}
 
-    actions
+/// True while the mouse is over it.
+fn card(ui: &mut egui::Ui, p: &Palette, title: &str, text: &str, tone: Color32, below: impl FnOnce(&mut egui::Ui)) -> bool {
+    Frame::new()
+        .fill(p.card)
+        .stroke(Stroke::new(1.2_f32, p.border))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).size(11.0).strong().color(tone));
+            egui::ScrollArea::vertical().max_height(88.0).min_scrolled_height(88.0).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(RichText::new(text).size(12.5).color(p.text_primary));
+            });
+            ui.add_space(2.0);
+            ui.horizontal(below);
+        })
+        .response
+        .contains_pointer()
+}
+
+fn buttons(ui: &mut egui::Ui, p: &Palette, v: &PillView, act: &mut PillActions) {
+    // From right to left.
+    match v.teach {
+        TeachState::Watching | TeachState::Paused => {
+            act.teach_cancel = button(ui, p, "Cancel", p.input, "Throw the recording away");
+            let hold = v.teach == TeachState::Paused;
+            let (text, tip) = if hold { ("Resume", "Watch again") } else { ("Pause", "Hide private parts") };
+            act.teach_pause = button(ui, p, text, p.input, tip);
+            act.teach_done = button(ui, p, "✔ Done", p.accent, "Let the AI write the steps");
+            return;
+        }
+        TeachState::Writing => {
+            act.teach_cancel = button(ui, p, "Cancel", p.danger, "Stop writing");
+            return;
+        }
+        TeachState::Off => {}
+    }
+    if v.busy {
+        act.stop = button(ui, p, "■ Stop", p.danger, "End the task now (Shift+Space, Escape or Ctrl+Alt+Shift+Escape)");
+    }
+    if v.voice || !v.busy {
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
+        if response.hovered() {
+            ui.painter().rect_filled(rect, CornerRadius::same(13), p.input);
+        }
+        // Always a microphone; the slashed circle only when it is muted.
+        let color = if v.muted { p.text_muted } else { p.text_primary };
+        draw_mic_icon(ui.painter(), rect.shrink(3.0), v.muted, color);
+        let tip = match (v.voice && v.busy, v.muted) {
+            (true, true) => "Microphone muted. Click to listen again",
+            (true, false) => "Listening. Click to mute",
+            _ => "Speak a task (Ctrl+Alt+Space)",
+        };
+        act.mic = response.on_hover_text(tip).clicked();
+        if v.voice {
+            crate::voice::draw_mic_level_meter(ui, v.mic_level, v.muted, 26.0, 6.0);
+            act.text_only = button(ui, p, "Text Only", p.input, "Turn the microphone off");
+        }
+    }
+    if v.busy && v.can_edit {
+        let (text, tip) = if v.paused { ("Resume", "Go on with the task") } else { ("Pause", "Hold the task") };
+        if button(ui, p, text, if v.paused { p.accent } else { p.input }, tip) {
+            act.resume = v.paused;
+            act.pause = !v.paused;
+        }
+    }
+    if !v.voice {
+        let (fill, tip) = if v.repeating {
+            (p.accent, "Repeating. Click to stop after this round")
+        } else {
+            (p.input, "Do this task over and over until you stop it")
+        };
+        act.toggle_repeat = button(ui, p, "↻", fill, tip);
+    }
+    if !v.busy {
+        act.teach_start = button(ui, p, "Teach", p.input, "Do a task once, and the AI writes a skill from it");
+    }
+    if !v.voice && (!v.busy || v.can_edit) {
+        let tip = if v.busy { "Change the task" } else { "Type a task" };
+        act.edit = button(ui, p, "✏", if v.entry_open { p.accent } else { p.input }, tip);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draw(v: &PillView) -> String {
+        let ctx = egui::Context::default();
+        let size = Vec2::new(PILL_WIDTH, v.height());
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        let p = Palette::for_mode(false);
+        let mut words = String::new();
+        for _ in 0..2 {
+            words.clear();
+            let out = ctx.run(input.clone(), |ctx| {
+                let frame = Frame::new().inner_margin(Margin::same(2));
+                egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+                    render_pill_ui(ui, &p, v, &mut String::new(), false);
+                });
+            });
+            for shape in out.shapes {
+                // Text that would be cut off at the edge of the pill.
+                if let egui::Shape::Text(text) = &shape.shape
+                    && !text.galley.text().is_empty()
+                {
+                    let rect = text.visual_bounding_rect();
+                    let scrolls = shape.clip_rect.height() < size.y - 1.0 && v.card.is_some();
+                    assert!(rect.max.x <= size.x && rect.min.x >= 0.0, "{} at {rect:?}", text.galley.text());
+                    assert!(scrolls || rect.max.y <= size.y, "{} at {rect:?}", text.galley.text());
+                    words.push_str(text.galley.text());
+                    words.push('\n');
+                }
+            }
+        }
+        words
+    }
+
+    #[test]
+    fn everything_fits_and_buttons_are_there_only_when_they_help() {
+        let mut v = PillView {
+            status: "Ready",
+            dot: Color32::GREEN,
+            repeating: false,
+            muted: false,
+            mic_level: 0.5,
+            busy: false,
+            paused: false,
+            voice: false,
+            can_edit: false,
+            teach: TeachState::Off,
+            entry_open: true,
+            card: None,
+            confirm: None,
+        };
+        let words = draw(&v);
+        assert!(words.contains("Run") && words.contains("Teach") && !words.contains("Stop"));
+        (v.busy, v.can_edit, v.status) = (true, true, "Double-checking");
+        let words = draw(&v);
+        assert!(words.contains("Stop") && words.contains("Pause") && !words.contains("Teach"));
+        v.confirm = Some("Delete the folder");
+        let words = draw(&v);
+        assert!(words.contains("Confirm") && words.contains("Delete the folder"));
+        v.confirm = None;
+        let card = Card {
+            title: "PAUSED",
+            text: "long words ".repeat(29),
+            tone: Tone::Warn,
+            resume: true,
+            until: None,
+        };
+        (v.card, v.paused, v.voice, v.entry_open) = (Some(&card), true, true, false);
+        assert!(draw(&v).contains("Open DeskPilot"));
+        for teach in [TeachState::Watching, TeachState::Paused, TeachState::Writing] {
+            (v.teach, v.card, v.busy) = (teach, None, false);
+            assert!(draw(&v).contains("Cancel"));
+        }
+    }
 }

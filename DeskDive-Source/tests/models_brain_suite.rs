@@ -4454,6 +4454,29 @@ async fn a_service_that_stays_away_is_reported_after_five_times_the_limit_of_one
 }
 
 #[tokio::test]
+async fn chat_waits_out_a_busy_service() {
+    let listener = bind().await;
+    let model = brain::build(&profile(&listener, "openai-compat"), None).unwrap();
+    let server = tokio::spawn(async move {
+        // More often than a short retry would last.
+        for _ in 0..3 {
+            Request::read(&listener)
+                .await
+                .respond_with_status("429 Too Many Requests", "application/json", "{}")
+                .await;
+        }
+        Request::read(&listener).await.respond("text/event-stream", concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        )).await;
+    });
+    let events = run(&*model, vec![BrainInput::Text("hello".into())]).await;
+    assert!(events.contains(&BrainEvent::TextDelta("ok".into())), "{events:?}");
+    server.await.unwrap();
+    assert_eq!(model.usage().retries, 3);
+}
+
+#[tokio::test]
 async fn chat_retries_rate_limit_and_unknown_field_then_reads_usage_after_stop() {
     let listener = bind().await;
     let model = brain::build(&profile(&listener, "openai-compat"), None).unwrap();
@@ -6233,7 +6256,7 @@ data: {"type":"message_stop"}
 }
 
 #[tokio::test]
-async fn each_http_codec_honors_the_profile_edge_and_its_own_response_deadline() {
+async fn each_http_codec_honors_the_profile_edge_and_asks_again_after_a_silent_200() {
     for adapter in [
         "openai-compat",
         "anthropic",
@@ -6274,19 +6297,23 @@ async fn each_http_codec_honors_the_profile_edge_and_its_own_response_deadline()
                 .await
                 .is_err()
         );
+        // "HTTP 200" and then nothing is a lost connection. It is asked again for five times the
+        // limit of one answer, and only then is it an error.
         tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(2)).await;
+        let began = tokio::time::Instant::now();
+        let ended = tokio::time::timeout(
+            Duration::from_secs(10),
+            events
+                .by_ref()
+                .filter(|event| futures::future::ready(!matches!(event, Ok(BrainEvent::Waiting))))
+                .next(),
+        )
+        .await;
+        assert!(began.elapsed() > Duration::from_secs(2), "{adapter}: {:?}", began.elapsed());
         assert!(
             matches!(
-                tokio::time::timeout(
-                    Duration::from_millis(10),
-                    events
-                        .by_ref()
-                        .filter(|event| futures::future::ready(!matches!(event, Ok(BrainEvent::Waiting))))
-                        .next()
-                )
-                .await,
-                Ok(Some(Err(ModelError::DeadlineExceeded)))
+                ended,
+                Ok(Some(Err(ModelError::Transport(_))))
             ),
             "{adapter}"
         );

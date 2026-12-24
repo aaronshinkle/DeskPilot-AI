@@ -931,6 +931,7 @@ dependencies = [
  "egui",
  "futures",
  "image",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",

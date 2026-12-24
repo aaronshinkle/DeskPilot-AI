@@ -12,6 +12,8 @@ use tokio::{
 pub mod block;
 mod canvas;
 pub mod claim;
+mod circle;
+mod flip;
 mod follow;
 mod gate;
 pub(crate) use gate::needs_card;
@@ -20,6 +22,7 @@ mod motion;
 mod native;
 mod owner;
 mod settle;
+mod swing;
 pub mod validation;
 mod work;
 

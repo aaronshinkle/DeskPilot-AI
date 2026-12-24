@@ -33,6 +33,8 @@ pub(super) struct Destination {
     pub options: SubmitOptions,
     pub still: bool,
     pub post_frame: Option<Box<Observation>>,
+    /// A click that changed nothing near it and little elsewhere.
+    pub idle_click: bool,
     pub tool: Option<String>,
     pub grant: Option<GrantLease>,
     pub command_reply: Option<Reply<()>>,
@@ -47,6 +49,7 @@ impl Destination {
             options: SubmitOptions::default(),
             still: false,
             post_frame: None,
+            idle_click: false,
             tool: None,
             grant: None,
             command_reply: None,
@@ -981,12 +984,17 @@ impl Owner {
             return input;
         };
         if crate::overlay::meter::unified() && !self.conversation_goes_on() {
+            let on = crate::pace::carries_on(&text);
             let earlier = self.earlier.note(&text);
             if !earlier.is_empty() {
                 text.push('\n');
                 text.push_str(&earlier);
             }
+            if on {
+                text.push_str(&crate::ledger::text());
+            }
         }
+        crate::desktop::site::remember_in(self.config.learned.clone());
         // Not again with our own "is everything done?": the model was told already.
         if let Some(file) = &self.config.learned
             && !self.earlier.told()
@@ -998,6 +1006,7 @@ impl Owner {
             }
             text.push('\n');
             text.push_str(&crate::learned::note(way.as_ref()));
+            text.push_str(&crate::learned::ask_about_sites());
         }
         if crate::overlay::meter::unified() {
             text.push_str(SCREEN_IS_DATA);
@@ -1559,6 +1568,9 @@ impl Owner {
             BrainEvent::TextDelta(text) => {
                 let shown = self.listener.hear(&text);
                 self.show(shown);
+                if let Some(note) = self.listener.site() {
+                    crate::desktop::site::keep(&note);
+                }
             }
         }
     }
@@ -1574,6 +1586,9 @@ impl Owner {
     pub(super) fn learn(&mut self) {
         let (rest, how) = self.listener.end();
         self.show(rest);
+        if let Some(note) = self.listener.site() {
+            crate::desktop::site::keep(&note);
+        }
         let (Some(file), Some(how), Some(task)) = (&self.config.learned, how, self.earlier.task())
         else {
             return;

@@ -127,6 +127,8 @@ pub struct Control {
     pub bounds: Rect,
     /// Text can be typed into it.
     pub text: bool,
+    /// One click only selects it. See `icons`.
+    pub opens: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -253,6 +255,12 @@ pub(crate) fn only<'a>(wanted: &str, controls: &'a [Control]) -> Option<&'a Cont
     all.iter()
         .all(|c| contains(&c.bounds, middle))
         .then_some(least)
+}
+
+/// Whether `point` is on a named control and none of this name is left anywhere.
+pub(crate) fn taken(wanted: &str, point: (i32, i32), controls: &[Control]) -> bool {
+    !controls.iter().any(|c| same(wanted, &c.name))
+        && controls.iter().any(|c| contains(&c.bounds, point) && !plain(&c.name).is_empty())
 }
 
 fn area(c: &Control) -> u64 {
@@ -430,6 +438,7 @@ mod tests {
     fn at(name: &str, x: i32, y: i32, width: u32, height: u32) -> Control {
         Control {
             text: false,
+            opens: false,
             name: name.into(),
             bounds: Rect {
                 x,

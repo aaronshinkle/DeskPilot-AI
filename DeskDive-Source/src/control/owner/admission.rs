@@ -169,6 +169,7 @@ impl SafetyAdmission {
             work.decider_calls_saved += 1;
         }
         work.entry = entry;
+        crate::diary::note(format!("Asks the user first: {}.", gate::asked_for(update)));
         Ok(AdmissionDecision::Review {
             review_id: self.review_id,
         })

@@ -39,6 +39,8 @@ impl Earlier {
             }
             return;
         }
+        crate::ledger::start();
+        crate::desktop::icons::task(text);
         // Edited, or the rest of a sentence that was cut at a pause.
         if last.is_some_and(|last| last.open && (last.editing || text.starts_with(&last.text))) {
             self.asked.pop_back();

@@ -52,6 +52,7 @@ async fn start() -> (Arc<Harness>, ControlHandle) {
     let bounds = control.observe(Default::default()).await.unwrap().bounds;
     let at = |name: &str, x: i32| Control {
         text: false,
+        opens: false,
         name: name.into(),
         bounds: Rect {
             x: bounds.x + x,

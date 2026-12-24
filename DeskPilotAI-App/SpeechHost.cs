@@ -1,6 +1,6 @@
-// DeskPilot AI built-in speech: runs the bundled whisper.cpp server and a small relay that
+// DeskPilot AI built-in speech: runs Parakeet (parakeet.cpp) or the bundled whisper.cpp server and a small relay that
 // accepts OpenAI-style transcription requests from the engine (POST {base}/audio/transcriptions)
-// and forwards them to whisper's /inference route. Everything stays on 127.0.0.1.
+// and forwards them to the server that is in use. Everything stays on 127.0.0.1.
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -28,11 +28,17 @@ namespace DeskPilotSpeech
         public int Requests { get { return _requests; } }
         // When true, audio is accepted but not transcribed: the engine hears silence (pill Mute button).
         public volatile bool Muted;
-        // Two local models. The large one is more accurate and slower; it takes effect at the next start.
-        public const string SmallModel = "ggml-base-q5_1.bin", LargeModel = "ggml-large-v3-turbo-q5_0.bin";
-        public volatile bool Large;
-        private volatile bool _largeRunning;
+        // The models that run on this PC. A change of Model takes effect at the next start.
+        public const string SmallModel = "ggml-base-q5_1.bin", LargeModel = "ggml-large-v3-turbo-q5_0.bin", ParakeetModel = "tdt-0.6b-v2-q8_0.gguf";
+        public volatile string Model = "small";
+        private volatile string _running = "";
+        // Set when Parakeet could not start and Whisper Small took over.
+        public volatile string Notice;
+        // Names the owner uses. What sounds much like one of them is written as it.
+        public volatile string[] Names = new string[0];
+        private string ParakeetDir { get { return Path.Combine(Path.GetDirectoryName(_dir.TrimEnd('\\', '/')), "parakeet"); } }
         public bool HasLarge { get { return File.Exists(Path.Combine(_dir, LargeModel)); } }
+        public bool HasParakeet { get { return File.Exists(Path.Combine(ParakeetDir, ParakeetModel)) && File.Exists(Path.Combine(ParakeetDir, "parakeet-server.exe")); } }
 
         public SpeechHost(string whisperDir)
         {
@@ -89,28 +95,37 @@ namespace DeskPilotSpeech
             try
             {
                 if (_disposed || !StartRelay()) return false;
-                bool large = Large;
-                if (large && !HasLarge) { LastError = "The large speech model is not installed."; return false; }
-                if (_whisper != null && !_whisper.HasExited && _largeRunning != large) StopWhisper();
-                _largeRunning = large;
+                string model = Model;
+                Notice = null;
+                if (model == "large" && !HasLarge) { LastError = "The Whisper Large model is not installed."; return false; }
+                if (model == "parakeet" && !HasParakeet) { model = "small"; Notice = "Parakeet is not installed. Whisper Small is used."; }
+                if (_whisper != null && !_whisper.HasExited && _running != model) StopWhisper();
+                _running = model;
                 if (_whisper == null || _whisper.HasExited)
                 {
                     if (WhisperHealthy())
                     {
-                        LastError = "Another server is using the local Whisper port.";
+                        LastError = "Another server is using the local speech port.";
                         return false;
                     }
-                    string exe = Path.Combine(_dir, "whisper-server.exe");
-                    string model = Path.Combine(_dir, large ? LargeModel : SmallModel);
-                    if (!File.Exists(exe) || !File.Exists(model)) { LastError = "Whisper files are missing."; return false; }
+                    if (model != "parakeet" && !HasWhisper(model)) { LastError = "Whisper files are missing."; return false; }
                     if (_whisper != null) { _whisper.Dispose(); _whisper = null; }
-                    _whisper = Launch("whisper-server.exe");
+                    _whisper = Launch(model == "parakeet" ? "parakeet-server.exe" : "whisper-server.exe");
                 }
                 bool triedCompat = false;
                 Stopwatch sw = Stopwatch.StartNew();
                 while (!OwnServerReady())
                 {
                     if (_disposed) return false;
+                    if (_running == "parakeet" && (_whisper.HasExited || sw.ElapsedMilliseconds > timeoutMs * 2 / 3) && HasWhisper("small"))
+                    {
+                        // For example a processor without the instructions it needs. Speaking still works.
+                        StopWhisper();
+                        _running = "small";
+                        Notice = "Parakeet could not start on this PC. Whisper Small is used.";
+                        _whisper = Launch("whisper-server.exe");
+                        continue;
+                    }
                     if (_whisper.HasExited)
                     {
                         if (triedCompat || !File.Exists(Path.Combine(_dir, "whisper-server-compat.exe")))
@@ -136,17 +151,24 @@ namespace DeskPilotSpeech
             }
         }
 
+        private bool HasWhisper(string model)
+        {
+            return File.Exists(Path.Combine(_dir, "whisper-server.exe")) && File.Exists(Path.Combine(_dir, model == "large" ? LargeModel : SmallModel));
+        }
+
         private Process Launch(string exeName)
         {
+            bool parakeet = _running == "parakeet";
+            string dir = parakeet ? ParakeetDir : _dir;
             ProcessStartInfo psi = new ProcessStartInfo();
-            psi.FileName = Path.Combine(_dir, exeName);
+            psi.FileName = Path.Combine(dir, exeName);
             // Relative model path: the server cannot open paths outside the Windows code page.
             psi.Arguments = "--host 127.0.0.1 --port " + WhisperPort + " --model " +
-                (_largeRunning ? LargeModel + " --threads " + Math.Max(4, Math.Min(8, Environment.ProcessorCount)) : SmallModel);
-            psi.WorkingDirectory = _dir;
+                (parakeet ? ParakeetModel : _running == "large" ? LargeModel + " --threads " + Math.Max(4, Math.Min(8, Environment.ProcessorCount)) : SmallModel);
+            psi.WorkingDirectory = dir;
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
-            // The server exits when its input closes, so it never outlives DeskPilot AI.
+            // Whisper exits when its input closes. Parakeet does not, so Windows ends it with DeskPilot AI.
             psi.RedirectStandardInput = true;
             psi.RedirectStandardOutput = true;
             psi.RedirectStandardError = true;
@@ -155,9 +177,39 @@ namespace DeskPilotSpeech
             p.OutputDataReceived += delegate { };
             p.ErrorDataReceived += delegate { };
             p.Start();
+            EndWithUs(p);
             p.BeginOutputReadLine();
             p.BeginErrorReadLine();
             return p;
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern IntPtr CreateJobObject(IntPtr security, string name);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        private static extern bool SetInformationJobObject(IntPtr job, int kind, IntPtr info, int size);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+        private static readonly IntPtr Job = MakeJob();
+
+        // A job that ends its programs when the last handle to it closes, which is when DeskPilot AI ends or crashes.
+        private static IntPtr MakeJob()
+        {
+            IntPtr job = CreateJobObject(IntPtr.Zero, null);
+            int size = IntPtr.Size == 8 ? 144 : 112;
+            IntPtr info = System.Runtime.InteropServices.Marshal.AllocHGlobal(size);
+            try
+            {
+                for (int i = 0; i < size; i++) System.Runtime.InteropServices.Marshal.WriteByte(info, i, 0);
+                System.Runtime.InteropServices.Marshal.WriteInt32(info, 16, 0x2000);
+                SetInformationJobObject(job, 9, info, size);
+            }
+            finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(info); }
+            return job;
+        }
+
+        private static void EndWithUs(Process p)
+        {
+            try { AssignProcessToJobObject(Job, p.Handle); } catch { }
         }
 
         private bool OwnServerReady()
@@ -229,12 +281,13 @@ namespace DeskPilotSpeech
                     body = ms.ToArray();
                 }
                 if (Muted) { Reply(ctx, 200, "{\"text\":\"\"}"); return; }
-                if (_largeRunning) body = FitToClip(body, ctx.Request.ContentType);
+                if (_running == "large") body = FitToClip(body, ctx.Request.ContentType);
+                else if (_running == "parakeet") Louder(body);
                 if (!OwnServerReady()) { Reply(ctx, 503, "{}"); return; }
                 using (ByteArrayContent content = new ByteArrayContent(body))
                 {
                     content.Headers.TryAddWithoutValidation("Content-Type", ctx.Request.ContentType);
-                    using (HttpResponseMessage resp = _client.PostAsync("http://127.0.0.1:" + WhisperPort + "/inference", content).Result)
+                    using (HttpResponseMessage resp = _client.PostAsync("http://127.0.0.1:" + WhisperPort + (_running == "parakeet" ? "/v1/audio/transcriptions" : "/inference"), content).Result)
                     {
                         string answer = resp.Content.ReadAsStringAsync().Result;
                         Reply(ctx, (int)resp.StatusCode, resp.IsSuccessStatusCode ? FilterHeard(answer) : answer);
@@ -257,7 +310,27 @@ namespace DeskPilotSpeech
         {
             string s = System.Text.RegularExpressions.Regex.Replace(text ?? "", @"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*", " ");
             s = System.Text.RegularExpressions.Regex.Replace(s.ToLowerInvariant(), @"[^\p{L}\p{N}]+", " ").Trim();
-            return s.Length == 0 || s == "you" || s == "thank you" || s == "thanks for watching" || s == "thank you for watching" || s == "bye";
+            return s.Length == 0 || s == "you" || s == "thank you" || s == "thanks for watching" || s == "thank you for watching" || s == "bye" ||
+                s == "uh" || s == "um" || s == "hmm" || s == "mhm" || s == "mm hmm";
+        }
+
+        // A quiet microphone reaches a tenth of full level. Parakeet understood the owner better when the same
+        // recordings were louder. Changes the samples of the WAV inside the form, at most ten times.
+        public static void Louder(byte[] body)
+        {
+            int at = -1;
+            for (int i = 0; i + 8 < body.Length && i < 4096; i++)
+                if (body[i] == 'd' && body[i + 1] == 'a' && body[i + 2] == 't' && body[i + 3] == 'a' && i >= 36 && body[i - 36] == 'R' && body[i - 35] == 'I') { at = i + 8; break; }
+            if (at < 0) return;
+            int end = (int)Math.Min(body.Length, at + (long)BitConverter.ToUInt32(body, at - 4)), peak = 1;
+            for (int i = at; i + 1 < end; i += 2) peak = Math.Max(peak, Math.Abs((int)BitConverter.ToInt16(body, i)));
+            double gain = Math.Min(10, 22000.0 / peak);
+            if (gain <= 1) return;
+            for (int i = at; i + 1 < end; i += 2)
+            {
+                short v = (short)(BitConverter.ToInt16(body, i) * gain);
+                body[i] = (byte)v; body[i + 1] = (byte)(v >> 8);
+            }
         }
 
         // Whisper always works on 30 s of sound. The large model is several times faster when it is told how
@@ -291,7 +364,7 @@ namespace DeskPilotSpeech
         {
             System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(json, "\"text\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
             if (!m.Success) return json;
-            if (_largeRunning)
+            if (_running == "large")
             {
                 string once = Once(m.Groups[1].Value.Replace("\\n", " "));
                 json = "{\"text\":\"" + once + "\"}";
@@ -302,8 +375,10 @@ namespace DeskPilotSpeech
             try { text = System.Text.RegularExpressions.Regex.Unescape(m.Groups[1].Value.Replace("\\/", "/")).Trim(); }
             catch (ArgumentException) { return json; }
             bool noise = IsNoise(text);
-            if (Heard.Count < 200) Heard.Enqueue((noise ? "~" : "") + text);
-            return noise ? "{\"text\":\"\"}" : json;
+            string right = noise ? text : DeskPilot.Names.Fix(text, Names);
+            if (right != text && Heard.Count < 200) Heard.Enqueue("=" + text);
+            if (Heard.Count < 200) Heard.Enqueue((noise ? "~" : "") + right);
+            return noise ? "{\"text\":\"\"}" : right != text ? "{\"text\":" + new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(right) + "}" : json;
         }
         private static void Reply(HttpListenerContext ctx, int code, string text)
         {
@@ -336,7 +411,7 @@ namespace DeskPilotSpeech
                 if (_whisper != null && !_whisper.HasExited)
                 {
                     _whisper.StandardInput.Close();
-                    if (!_whisper.WaitForExit(3000)) { _whisper.Kill(); }
+                    if (_running == "parakeet" || !_whisper.WaitForExit(3000)) { _whisper.Kill(); _whisper.WaitForExit(3000); }
                 }
             }
             catch { }

@@ -46,18 +46,21 @@ internal sealed partial class Program {
     Label("LblFooterRight",voiceKey.Length>0?"Voice: "+voiceKey:"Voice shortcut unavailable");
     SetupSpeech();
  }
- // Speech recognition: "small" and "large" run on this PC, "online" uses the saved OpenRouter key inside the engine.
+ // Speech recognition: "parakeet", "small" and "large" run on this PC, "online" uses the saved OpenRouter key inside the engine.
  static readonly string[][] SpeechChoices={
-    new[]{"small","Speech: Small (fast)","Runs on this PC. Answers in about a second."},
-    new[]{"large","Speech: Large (accurate)","Runs on this PC. Better with names, takes a few seconds."},
+    new[]{"parakeet","Speech: Parakeet","Runs on this PC. Fast, good with names, English only."},
+    new[]{"small","Speech: Whisper Small","Runs on this PC. Fast, but often wrong with names."},
+    new[]{"large","Speech: Whisper Large","Runs on this PC. Better with names, takes a few seconds. Needs one extra download, see README."},
     new[]{"online","Speech: Online (OpenRouter)","Sends what you say to OpenRouter with your saved OpenRouter key and costs a little per use. DeskPilot asks for services that do not store recordings."}};
  string speech="small",speechNow="small";
  bool hushed;
  void SetupSpeech(){
     var c=(ComboBox)main.FindName("CmbSpeech");
     speech=saved.Get("speech","small");
-    if(!SpeechChoices.Any(x=>x[0]==speech)||speech=="large"&&!relay.HasLarge)speech="small";
-    foreach(var x in SpeechChoices)c.Items.Add(new ComboBoxItem{Content=x[1],Tag=x[0],ToolTip=x[2],IsEnabled=x[0]!="large"||relay.HasLarge});
+    // Parakeet is the default wherever it is installed. A choice made after that stays.
+    if(relay.HasParakeet&&!saved.Get("parakeetSeen",false)){if(speech!="online")speech="parakeet";saved.Data["parakeetSeen"]=true;}
+    if(!SpeechChoices.Any(x=>x[0]==speech)||!SpeechReady(speech))speech="small";
+    foreach(var x in SpeechChoices)c.Items.Add(new ComboBoxItem{Content=x[1],Tag=x[0],ToolTip=x[2],IsEnabled=SpeechReady(x[0])});
     c.SelectedIndex=Array.FindIndex(SpeechChoices,x=>x[0]==speech);
     c.SelectionChanged+=(s,e)=>{
         if(c.SelectedIndex<0)return;
@@ -66,9 +69,12 @@ internal sealed partial class Program {
     };
     SpeechFooter();
  }
- void SpeechFooter(){Label("LblFooterLeft","DeskPilot AI    /    Embedded engine    /    "+(speech=="online"?"Online speech":speech=="large"?"Local Whisper (large)":"Local Whisper"));}
+ bool SpeechReady(string x){return x=="large"?relay.HasLarge:x!="parakeet"||relay.HasParakeet;}
+ static string SpeechName(string x){return x=="online"?"Online speech":x=="parakeet"?"Parakeet speech":x=="large"?"Whisper Large":"Whisper Small";}
+ void SpeechFooter(){Label("LblFooterLeft","DeskPilot AI    /    Embedded engine    /    "+SpeechName(speech));}
  void Hear(string heard){
     if(heard.StartsWith("~"))Line("VOICE","Ignored background noise: "+heard.Substring(1));
+    else if(heard.StartsWith("="))Line("VOICE","Sounded like \""+heard.Substring(1)+"\". A name from your list was put in.");
     else{Line("VOICE","Heard: \""+heard+"\"","OK");if(run!=null&&run.Voice&&run.Prompt.Length==0)run.Prompt="(spoken task) "+heard;}
  }
  void SetupVoice(){

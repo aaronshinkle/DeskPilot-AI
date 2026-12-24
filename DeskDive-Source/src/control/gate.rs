@@ -113,8 +113,14 @@ const REPEAT_CLICK_TOLERANCE: f64 = 0.008 + 1e-9;
 #[derive(Default)]
 pub(super) struct RepeatGuard {
     last: Option<Update>,
+    /// Equal steps in a row without a visible effect.
     streak: usize,
+    /// All equal steps in a row.
+    total: usize,
 }
+
+/// Even equal steps that work end somewhere: a slider has about this many places.
+const REPEAT_WORKING_LIMIT: usize = 100;
 
 impl RepeatGuard {
     #[cfg(test)]
@@ -128,16 +134,71 @@ impl RepeatGuard {
             .is_some_and(|last| identical(last, update))
         {
             self.streak = self.streak.saturating_add(1);
+            self.total = self.total.saturating_add(1);
         } else {
             self.streak = 1;
+            self.total = 1;
         }
         self.last = Some(update.clone());
-        limit != 0 && self.streak >= limit
+        limit != 0 && (self.streak >= limit || self.total >= REPEAT_WORKING_LIMIT.max(limit))
+    }
+
+    /// The last step changed the screen: an arrow key on a slider, or Next on a long page. The
+    /// same text over and over stays suspicious, and so do keys that delete, send or confirm.
+    pub(super) fn worked(&mut self) {
+        let fine = match &self.last {
+            Some(Update::Ready(Action::Key { chord })) => moves_only(chord),
+            Some(Update::Ready(Action::Click { .. } | Action::Scroll { .. })) => true,
+            _ => false,
+        };
+        if fine {
+            self.streak = 0;
+        }
     }
 
     pub(super) fn reset(&mut self) {
         *self = Self::default();
     }
+}
+
+/// Keys that only move or turn something up and down, alone or with Shift.
+fn moves_only(chord: &[String]) -> bool {
+    let plain = |key: &String| key.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+    let keys: Vec<_> = chord.iter().map(plain).filter(|key| key != "shift").collect();
+    matches!(&keys[..], [key] if matches!(key.strip_prefix("arrow").unwrap_or(key),
+        "left" | "right" | "up" | "down" | "pageup" | "pagedown" | "tab" | "volumeup" | "volumedown"))
+}
+
+/// Whether a click did something: a change close to it, or on a good part of the screen. An
+/// advertisement that moves elsewhere on the page is not the work of the click.
+pub(super) fn click_worked(target: &Target, before: &Observation, after: &Observation) -> bool {
+    const STEP: usize = 2;
+    const NEAR: (f64, f64) = (160., 60.);
+    let (width, height) = after.frame.dimensions();
+    if before.bounds != after.bounds || before.frame.dimensions() != (width, height) || after.bounds.width == 0 {
+        return true;
+    }
+    let at = match target {
+        Target::Point(point) => Some(*point),
+        _ => after.pointer.as_ref().map(|pointer| pointer.point),
+    };
+    let scale = f64::from(width) / f64::from(after.bounds.width);
+    let (mut near, mut all, mut seen) = (0_usize, 0_usize, 0_usize);
+    for y in (0..height).step_by(STEP) {
+        for x in (0..width).step_by(STEP) {
+            seen += 1;
+            let (one, two) = (before.frame.get_pixel(x, y), after.frame.get_pixel(x, y));
+            if (0..3).all(|i| one[i].abs_diff(two[i]) <= 24) {
+                continue;
+            }
+            all += 1;
+            near += usize::from(at.is_some_and(|at| {
+                (f64::from(x) - at.x * f64::from(width)).abs() <= NEAR.0 * scale
+                    && (f64::from(y) - at.y * f64::from(height)).abs() <= NEAR.1 * scale
+            }));
+        }
+    }
+    near >= 6 || all * 5 >= seen
 }
 
 fn identical(a: &Update, b: &Update) -> bool {
@@ -433,6 +494,28 @@ pub(super) fn requires_review(update: &Update) -> bool {
             .iter()
             .any(|step| requires_review(&Update::Ready(step.clone().into()))),
         _ => false,
+    }
+}
+
+/// What a card is about, for the log. Typed words stay out of it.
+pub(super) fn asked_for(update: &Update) -> String {
+    match update {
+        Update::Ready(Action::Key { chord }) if !chord.iter().any(|key| printable(key)) || chord.len() > 1 => {
+            format!("key {}", chord.join("+"))
+        }
+        Update::Ready(Action::Key { .. }) => "a key".into(),
+        Update::Ready(Action::Text(text)) => format!(
+            "typing {} characters{}",
+            text.chars().count(),
+            if has_control_key(text) { " with a line break or an erasing key" } else { "" }
+        ),
+        Update::Ready(Action::Click { .. } | Action::Drag { .. }) => "a click whose name sounds final".into(),
+        Update::SemanticAction { intent, .. } => format!("{} (native action)", intent.chars().take(30).collect::<String>()),
+        Update::Block(block) => {
+            let first = block.steps().iter().map(|step| Update::Ready(step.clone().into())).find(requires_review);
+            first.map_or("a group of steps".into(), |step| format!("{} in a group", asked_for(&step)))
+        }
+        _ => "an action".into(),
     }
 }
 
@@ -978,6 +1061,80 @@ mod tests {
         assert!(!progress.reached(10));
         guard.reset();
         assert!(!guard.blocks_at(&action,8));
+    }
+
+    #[test]
+    fn equal_steps_that_work_go_on_and_others_do_not() {
+        let key = Update::Ready(Action::Key { chord: vec!["ArrowRight".into()] });
+        let mut guard = RepeatGuard::default();
+        for n in 1..=120 {
+            assert_eq!(guard.blocks_at(&key, 8), n >= 100, "working key {n}");
+            guard.worked();
+        }
+        // At the end of the slider nothing changes any more.
+        let mut guard = RepeatGuard::default();
+        for _ in 0..20 {
+            assert!(!guard.blocks_at(&key, 8));
+            guard.worked();
+        }
+        for n in 1..=8 {
+            assert_eq!(guard.blocks_at(&key, 8), n == 8, "key without effect {n}");
+        }
+        let chord = |keys: &[&str]| Update::Ready(Action::Key { chord: keys.iter().map(|k| (*k).into()).collect() });
+        for step in [
+            Update::Ready(Action::Text("again".into())),
+            chord(&["Delete"]),
+            chord(&["Shift", "Delete"]),
+            chord(&["Backspace"]),
+            chord(&["Enter"]),
+            chord(&["Alt", "Left"]),
+            chord(&["Ctrl", "Right"]),
+        ] {
+            let mut guard = RepeatGuard::default();
+            for n in 1..=8 {
+                assert_eq!(guard.blocks_at(&step, 8), n == 8, "{step:?} {n}");
+                guard.worked();
+            }
+        }
+        for keys in [&["Right"][..], &["Shift", "ArrowDown"], &["Page_Down"], &["Tab"]] {
+            let mut guard = RepeatGuard::default();
+            for _ in 0..20 {
+                assert!(!guard.blocks_at(&chord(keys), 8), "{keys:?}");
+                guard.worked();
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_worked_only_if_something_changed_near_it_or_nearly_everywhere() {
+        let bounds = crate::desktop::Rect { x: 0, y: 0, width: 1000, height: 800 };
+        let screen = |boxes: &[(u32, u32, u32, u32)]| {
+            let mut frame = image::RgbaImage::from_pixel(1000, 800, image::Rgba([30, 60, 90, 255]));
+            for &(left, top, w, h) in boxes {
+                for (x, y) in (left..left + w).flat_map(|x| (top..top + h).map(move |y| (x, y))) {
+                    frame.put_pixel(x, y, image::Rgba([240, 240, 240, 255]));
+                }
+            }
+            Observation {
+                observation_id: 1,
+                captured_at: tokio::time::Instant::now(),
+                bounds,
+                frame: std::sync::Arc::new(frame),
+                monitors: vec![],
+                active_window: None,
+                pointer: None,
+            }
+        };
+        let plus = Target::Point(crate::desktop::NormPoint { x: 0.3, y: 0.5 });
+        let before = screen(&[]);
+        for (what, after, worked) in [
+            ("nothing", screen(&[]), false),
+            ("an advertisement", screen(&[(700, 100, 250, 250)]), false),
+            ("the number beside the button", screen(&[(340, 390, 12, 16)]), true),
+            ("the next page", screen(&[(0, 100, 1000, 600)]), true),
+        ] {
+            assert_eq!(click_worked(&plus, &before, &after), worked, "{what}");
+        }
     }
 
     #[test]

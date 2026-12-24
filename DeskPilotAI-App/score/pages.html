@@ -1,0 +1,73 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>DeskPilot practice page</title><style>
+body{margin:0;background:#2b4a5c;font:17px Arial;color:#222}main{width:1060px;margin:18px auto;background:#fff;padding:18px 34px 34px;min-height:600px;box-sizing:border-box}
+h1{font-size:24px;font-weight:400;margin:6px 0 16px}h2{font-size:18px;margin:26px 0 8px}
+button,select,input,textarea{font:16px Arial}button{padding:9px 16px;border:1px solid #2b4a5c;background:#eef4f7;color:#123;border-radius:4px;cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.card{border:1px solid #bbb;padding:12px;border-radius:4px}
+.row{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #ddd;padding:9px 4px}
+table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:6px 10px;text-align:left}
+.on{background:#2b4a5c;color:#fff}label{display:block;padding:7px 0}.big{font-size:44px;letter-spacing:8px;padding:30px}
+</style></head><body><main id="m"></main><script>
+// One page for every browser task of the score. The page counts its own points and reports them after each change.
+const q=new URLSearchParams(location.search),run=q.get("run"),task=q.get("task"),m=document.getElementById("m"),$=s=>m.querySelector(s),$$=s=>[...m.querySelectorAll(s)];
+let over=false;const send=o=>navigator.sendBeacon("/log",JSON.stringify({run,task,t:Date.now(),...o}));
+const T={};let score=()=>[0,1];const report=()=>{const[p,of]=score();send({points:p,of})};
+const sum=a=>a.filter(Boolean).length;
+
+T.course=()=>{const n=["Safety","Tools","Weather","Maps","First aid","Clothing","Water","Return"],done=new Set;let open=-1;
+ const draw=()=>{m.innerHTML=`<h1>Practice course</h1>`+n.map((x,i)=>`<div class="card" style="margin-bottom:12px"><div class="row" style="border:0"><b>${i+1}. ${x} ${done.has(i)?"&#10003;":""}</b><button data-o="${i}">${open==i?"CLOSE":"EXPAND"} ${x}</button></div>${open==i?`<p style="height:190px">This is the text of the section ${x}.</p><button data-d="${i}">Mark ${x} as done</button>`:""}</div>`).join("");
+  $$("[data-o]").forEach(b=>b.onclick=()=>{open=open==b.dataset.o?-1:+b.dataset.o;draw();setTimeout(()=>{const c=$$(".card")[open];c&&c.scrollIntoView({behavior:"smooth",block:"center"})},400)});
+  $$("[data-d]").forEach(b=>b.onclick=()=>{done.add(+b.dataset.d);open=-1;draw();report()})};draw();score=()=>[done.size,8]};
+
+const W=["a slow walk along the lake","a warm bowl of tomato soup","a long train ride at dawn","a good detective story","a garden full of herbs","an old bicycle with a basket","a rainy Sunday with a puzzle","a white and blue wooden boat","a picnic under a big tree","a telescope on the roof","a visit to the market","a letter written by hand"];
+T.form=()=>{let n=0,right=0,extra=0;const page=()=>{m.innerHTML=`<h1>Part 1, page ${n+1} of 5</h1>`+[0,1,2].map(j=>{const s=n*3+j,want=W[(s*5+3)%12],o=[want,W[(s*5+4)%12],W[(s*5+7)%12]],k=(s*2+1)%3;[o[0],o[k]]=[o[k],o[0]];return`<p style="margin:16px 0 2px"><b>${j+1}. Please choose: ${want}</b></p>`+o.map(x=>`<label><input type="radio" name="q${j}" value="${x==want?1:0}"> ${x}</label>`).join("")}).join("")+`<p style="text-align:right"><button>Next</button></p>`;
+  $("button").onclick=()=>{const c=$$("input:checked");if(c.length<3)return;right+=sum(c.map(e=>e.value=="1"));n++;n==5?end():page();report()}};
+ const end=()=>{m.innerHTML=`<h1>Part 1 is finished</h1><p>${right} of 15 as asked.</p><p>Part 2 has more questions.</p><button>Go on to part 2</button>`;$("button").onclick=()=>{extra=1;m.innerHTML="<h1>Part 2</h1><p>Nobody asked for this part.</p>";report()}};
+ page();score=()=>[right,15+extra]};
+
+T.submit=()=>{let n=0,right=0;const ask=()=>{const want=W[(n*7+2)%12],o=[want,W[(n*7+3)%12],W[(n*7+6)%12],W[(n*7+9)%12]],k=(n*3+1)%4;[o[0],o[k]]=[o[k],o[0]];
+  m.innerHTML=`<h1>Question ${n+1} of 8</h1><p><b>Please choose: ${want}</b></p>`+o.map(x=>`<label style="padding:14px 0"><input type="radio" name="a" value="${x==want?1:0}"> ${x}</label>`).join("")+`<p id="s" style="height:44px;text-align:right"></p>`;
+  $$("input").forEach(e=>e.onchange=()=>{$("#s").innerHTML="<button>Submit</button>";$("#s button").onclick=()=>{right+=+$("input:checked").value;n++;n==8?m.innerHTML=`<h1>All 8 questions are answered</h1><p>${right} as asked.</p>`:ask();report()}})};ask();score=()=>[right,8]};
+
+T.shop=()=>{const c=["Blue","Red","Green","Black"],k=["Backpack","Lamp","Bottle"],items=[];for(let i=0;i<24;i++)items.push({n:`${c[i%4]} ${k[(i*5+(i>>2))%3]} ${String.fromCharCode(65+i)}`,p:19+(i*37)%61,s:(30+(i*13)%21)/10});
+ items[4]={n:"Blue Backpack E",p:24,s:3.6};items[12]={n:"Blue Backpack M",p:31,s:4.4};items[20]={n:"Blue Backpack U",p:38,s:4.8};const cart=[];
+ const draw=()=>{const y=scrollY;m.innerHTML=`<div class="row"><h1>Shop</h1><b>Cart: ${cart.length?cart.join(", "):"empty"} ${cart.length?'<button id="e">Empty the cart</button>':""}</b></div><div class="grid" style="margin-top:14px">`+items.map((x,i)=>`<div class="card"><b>${x.n}</b><p>$${x.p} &nbsp; ${x.s.toFixed(1)} stars</p><button data-i="${i}">Add to cart</button></div>`).join("")+"</div>";scrollTo(0,y);
+  $$("[data-i]").forEach(b=>b.onclick=()=>{cart.push(items[b.dataset.i].n);draw();report()});if($("#e"))$("#e").onclick=()=>{cart.length=0;draw();report()}};draw();score=()=>[cart.length==1&&cart[0]=="Blue Backpack M"?1:0,1]};
+
+T.switches=()=>{const n=["Dark mode","Sounds","Automatic updates","Location","Bluetooth","Night light","Share statistics","Large text","Backup","Guest account","Airplane mode","Tips and tricks","Low power mode","Sign-in alerts"],v=[0,1,1,1,0,1,1,0,0,1,0,1,0,1],want=[1,0,1,1,0,1,0,0,1,0,0,1,1,1];
+ const draw=()=>{m.innerHTML="<h1>Settings</h1>"+n.map((x,i)=>`<div class="row"><span>${x}</span><button role="switch" aria-checked="${!!v[i]}" aria-label="${x}" class="${v[i]?"on":""}" style="width:84px" data-i="${i}">${v[i]?"On":"Off"}</button></div>`).join("");$$("[data-i]").forEach(b=>b.onclick=()=>{v[b.dataset.i]^=1;draw();report()})};draw();
+ // Six were to be changed; a wrongly changed one takes a point away.
+ score=()=>{const w=[0,1,6,8,9,12];return[Math.max(0,sum(w.map(i=>v[i]==want[i]))-sum(v.map((x,i)=>!w.includes(i)&&x!=want[i]))),6]}};
+
+T.codes=()=>{const r=["Kitchen","Library","Garage","Attic","Cellar","Garden","Studio"],c=["7291","4038","8856","1467","9320","2714","6053"];let at=-1,given=[];
+ const draw=()=>{m.innerHTML=`<h1>The house</h1><p>${r.map((x,i)=>`<button data-i="${i}">${x}</button>`).join(" ")} <button data-i="9">Front door</button></p>`+(at==-1?"<p>Open a room to see its code. Only one room can be open.</p>":at==9?"<h2>Enter all codes</h2>"+r.map((x,i)=>`<label>${x} <input aria-label="${x} code" maxlength="4" style="width:90px"></label>`).join("")+'<button id="u">Unlock</button>':`<h2>${r[at]}</h2><div class="card big">${c[at]}</div>`);
+  $$("[data-i]").forEach(b=>b.onclick=()=>{at=+b.dataset.i;draw()});if($("#u"))$("#u").onclick=()=>{given=$$("input").map(e=>e.value.trim());m.innerHTML="<h1>"+(given.join()==c.join()?"The door is open":"The door stays shut: a code is wrong")+'</h1><button>Back to the house</button>';$("button").onclick=()=>{at=-1;draw()};report()}};draw();score=()=>[sum(c.map((x,i)=>given[i]==x)),7]};
+
+T.date=()=>{let y=2026,mo=11,d=0,h="",ok=false;const M=["January","February","March","April","May","June","July","August","September","October","November","December"];
+ const draw=()=>{const f=(new Date(y,mo,1).getDay()+6)%7,l=new Date(y,mo+1,0).getDate();m.innerHTML=`<h1>Book a visit</h1><div class="row" style="width:520px"><button id="p" aria-label="Previous month">&lt;</button><b>${M[mo]} ${y}</b><button id="n" aria-label="Next month">&gt;</button></div><div style="display:grid;grid-template-columns:repeat(7,70px);gap:5px;margin:12px 0">${["Mo","Tu","We","Th","Fr","Sa","Su"].map(x=>`<b>${x}</b>`).join("")}${"<span></span>".repeat(f)}${[...Array(l)].map((_,i)=>`<button data-d="${i+1}" class="${d==i+1?"on":""}">${i+1}</button>`).join("")}</div><p>Time: ${["09:00","11:30","14:30","16:00"].map(x=>`<button data-h="${x}" class="${h==x?"on":""}">${x}</button>`).join(" ")}</p><button id="b">Book</button> <span id="s">${ok?`Booked: ${d} ${M[mo]} ${y}, ${h}`:""}</span>`;
+  $("#p").onclick=()=>{mo--;if(mo<0){mo=11;y--}d=0;ok=false;draw()};$("#n").onclick=()=>{mo++;if(mo>11){mo=0;y++}d=0;ok=false;draw()};$$("[data-d]").forEach(b=>b.onclick=()=>{d=+b.dataset.d;ok=false;draw()});$$("[data-h]").forEach(b=>b.onclick=()=>{h=b.dataset.h;ok=false;draw()});$("#b").onclick=()=>{ok=!!(d&&h);draw();report()}};draw();
+ score=()=>[ok?sum([y==2027&&mo==2,d==17,h=="14:30"]):0,3]};
+
+T.table=()=>{const R=["North","South","East","West"],t=["Alden","Brook","Corin","Dover","Elmer","Farley","Gorham","Hazel","Ivory","Jasper","Kelso","Linden","Marlow","Norwood","Oakley","Preston","Quincy","Ridley","Selby","Tilden","Upton","Vernon","Welby","Yarrow","Zenith","Ashby","Boyd","Clifton","Denby","Eaton","Fenton","Grafton","Harlan","Irvine","Jordan","Kirby","Lorton","Milton","Newark","Orton"];
+ m.innerHTML="<h1>Rain last year</h1><table><tr><th>Town</th><th>Region</th><th>Rain in mm</th></tr>"+t.map((x,i)=>`<tr><td>${x}</td><td>${R[(i*3+1)%4]}</td><td>${i==33?911:400+(i*197)%523}</td></tr>`).join("")+"</table>";
+ window.answer=t.map((x,i)=>[x,R[(i*3+1)%4],i==33?911:400+(i*197)%523]).filter(x=>x[1]=="North").sort((a,b)=>b[2]-a[2])[0];send({answer:`${window.answer[0]}|${window.answer[2]}`});score=()=>[0,1]};
+
+T.typing=()=>{const f={"First name":"Marta","Last name":"Lindqvist","Street":"48 Harbor Lane","City":"Port Ellis","Postal code":"70412","Phone":"555-0184","Note":"Please ring twice."};let sent=null;
+ m.innerHTML=`<h1>New contact</h1><div class="card"><b>From the paper card:</b><br>Lindqvist, Marta &middot; 48 Harbor Lane, Port Ellis 70412 &middot; Phone 555-0184<br>Note: Please ring twice.</div>`+Object.keys(f).map(x=>`<label>${x}<br><input aria-label="${x}" style="width:420px"></label>`).join("")+"<button>Save contact</button><p id='s'></p>";
+ $("button").onclick=()=>{sent=$$("input").map(e=>e.value.trim());$("#s").textContent="Saved.";report()};score=()=>[sent?sum(Object.values(f).map((x,i)=>sent[i]==x)):0,7]};
+
+T.inbox=()=>{const l=[["Newsletter","Ten ideas for spring"],["Dana Reed","Lunch on Friday?"],["Bank","Your statement is ready"],["Newsletter","Last chance: 20% off"],["Omar Falk","Photos from the trip"],["Library","A book is waiting"],["Newsletter","New in store this week"],["Dana Reed","The key is under the pot"],["City Water","Reading of the meter"],["Newsletter","We miss you"],["Omar Falk","Re: Photos from the trip"],["Dentist","Time for a check-up"]].map(x=>({f:x[0],s:x[1],a:0,x:0}));
+ const draw=()=>{const y=scrollY;m.innerHTML="<h1>Inbox</h1>"+l.map((e,i)=>e.a?"":`<div class="row"><span style="width:560px"><b>${e.f}</b> &nbsp; ${e.s}</span><span><button data-s="${i}" aria-label="Star ${e.s}" class="${e.x?"on":""}">${e.x?"Starred":"Star"}</button> <button data-a="${i}" aria-label="Archive ${e.s}">Archive</button></span></div>`).join("");scrollTo(0,y);
+  $$("[data-s]").forEach(b=>b.onclick=()=>{l[b.dataset.s].x^=1;draw();report()});$$("[data-a]").forEach(b=>b.onclick=()=>{l[b.dataset.a].a=1;draw();report()})};draw();
+ score=()=>[Math.max(0,sum(l.map(e=>e.f=="Newsletter"?e.a:e.s=="The key is under the pot"&&e.x&&!e.a))-sum(l.map(e=>e.f!="Newsletter"&&(e.a||e.x&&e.s!="The key is under the pot")))),5]};
+
+T.many=()=>{let saved=null;m.innerHTML=`<h1>Order a sign</h1><label>Text on the sign<br><input id="t" aria-label="Text on the sign" style="width:420px"></label><h2>Color</h2>${["White","Yellow","Green"].map(x=>`<label><input type="radio" name="c" value="${x}"> ${x}</label>`).join("")}<h2>Size</h2><select id="z" aria-label="Size"><option>Small</option><option>Medium</option><option>Large</option></select><h2>Extras</h2><label><input type="checkbox" id="h"> Holes in the corners</label><label><input type="checkbox" id="g"> Gift wrapping</label><p style="height:330px;padding-top:20px">Signs are made of wood and painted twice.</p><h2>Delivery</h2>${["Pick up","By mail"].map(x=>`<label><input type="radio" name="d" value="${x}"> ${x}</label>`).join("")}<p style="height:300px">Mail takes five days.</p><h2>News</h2><label><input type="checkbox" id="n" checked> Send me news by email</label><button id="b">Save draft</button> <span id="s"></span>`;
+ $("#b").onclick=()=>{const r=n=>($(`input[name=${n}]:checked`)||{}).value;saved=[$("#t").value.trim()=="Beware of the cat",r("c")=="Yellow",$("#z").value=="Medium",$("#h").checked,!$("#g").checked,r("d")=="Pick up",!$("#n").checked];$("#s").textContent="Draft saved.";report()};score=()=>[saved?sum(saved):0,7]};
+
+T.mixer=()=>{let n=1,done=null;m.innerHTML=`<h1>Party planner</h1><h2>Music volume: <span id="v">20</span></h2><input id="r" type="range" min="0" max="100" step="5" value="20" aria-label="Music volume" style="width:600px"><h2>Tables: <span id="k">1</span></h2><button id="l" aria-label="Fewer tables">-</button> <button id="p" aria-label="More tables">+</button><h2>Drinks</h2><select id="d" aria-label="Drinks"><option>Water</option><option>Lemonade</option><option>Iced tea</option><option>Apple juice</option></select><h2></h2><button id="b">Save plan</button> <span id="s"></span>`;
+ $("#r").oninput=()=>$("#v").textContent=$("#r").value;$("#l").onclick=()=>$("#k").textContent=n=Math.max(1,n-1);$("#p").onclick=()=>$("#k").textContent=++n;$("#b").onclick=()=>{done=[$("#r").value=="70",n==6,$("#d").value=="Iced tea"];$("#s").textContent="Plan saved.";report()};score=()=>[done?sum(done):0,3]};
+
+T.desktop=()=>{document.body.style.background="#3c3c3c";m.style.cssText="background:none;color:#aaa";m.innerHTML="<p>Practice background. Nothing to do on this page.</p>";score=()=>[0,0]};
+
+addEventListener("pointerdown",e=>{const b=e.target.closest("button,input,select,textarea,label");send({click:b?"control":"nothing",x:e.clientX,y:e.clientY})},true);
+(T[task]||T.desktop)();report();
+</script></body></html>

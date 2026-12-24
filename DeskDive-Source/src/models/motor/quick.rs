@@ -431,6 +431,7 @@ mod tests {
     fn at(name: &str, x: i32, y: i32) -> Control {
         Control {
             text: false,
+            opens: false,
             name: name.into(),
             bounds: Rect {
                 x,
@@ -462,6 +463,7 @@ mod tests {
         // The same words around the link are the same control. The smaller one is clicked.
         list.push(Control {
             text: false,
+            opens: false,
             name: "Save".into(),
             bounds: Rect {
                 x: 380,

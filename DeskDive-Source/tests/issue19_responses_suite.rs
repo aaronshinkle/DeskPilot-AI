@@ -391,8 +391,8 @@ async fn responses_charges_reported_usage_before_retry_or_premature_end() {
                 json!({"type":"response.in_progress","response":{"usage":{"input_tokens":2}}});
             sse(socket, &[progress, tail]).await;
         };
-        let mut events = model.open(ctx, prompt("check"));
-        let ((), result) = tokio::join!(server, events.try_next());
+        let events = model.open(ctx, prompt("check"));
+        let ((), result) = tokio::join!(server, events.try_collect::<Vec<_>>());
         let totals = model.usage();
         assert_eq!(
             (totals.input_tokens, totals.output_tokens, totals.retries),
@@ -1188,7 +1188,7 @@ async fn responses_recovers_grounded_mismatch_and_stream_rate_limit_with_trailin
 }
 
 #[tokio::test]
-async fn responses_rate_limit_stops_after_three_attempts() {
+async fn responses_waits_out_a_rate_limit() {
     let listener = bind().await;
     let model = brain::build(&profile(&listener), None).unwrap();
     let server = async {
@@ -1202,10 +1202,13 @@ async fn responses_rate_limit_stops_after_three_attempts() {
             )
             .await;
         }
+        let (socket, _) = responses_request(&listener).await;
+        sse(socket, &[json!({"type":"response.completed"})]).await;
     };
-    let mut events = model.open(context(), prompt("check"));
-    let ((), result) = tokio::join!(server, events.try_next());
-    assert!(matches!(result,Err(ModelError::Transport(message)) if message=="HTTP 429"));
+    let events = model.open(context(), prompt("check"));
+    let ((), result) = tokio::join!(server, events.try_collect::<Vec<_>>());
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(model.usage().retries, 3);
 }
 
 #[tokio::test]

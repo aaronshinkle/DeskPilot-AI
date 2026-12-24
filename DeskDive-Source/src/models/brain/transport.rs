@@ -493,6 +493,8 @@ pub struct Records {
     lines: stream::BoxStream<'static, io::Result<String>>,
     single: bool,
     pub done: bool,
+    /// Read already, to know that the answer has really begun.
+    first: Option<Option<Value>>,
 }
 
 pub(in crate::models) struct AttemptError {
@@ -601,13 +603,14 @@ fn is_single_json_content_type(header: &HeaderValue) -> bool {
 
 /// Half of all answers begin within 2 seconds and 99 of 100 within 15. A connection that hangs
 /// breaks only after 20 to 54 seconds, and then little is left of the minute for a second try.
-const SILENT: Duration = Duration::from_secs(20);
+pub(in crate::models) const SILENT: Duration = Duration::from_secs(20);
 
 /// Asks once more on another connection when nothing came back for `silent`. The first answer to
 /// begin counts and the other request is dropped, so a slow model still has all its time.
-async fn send_twice_if_silent(request: RequestBuilder, silent: Duration) -> reqwest::Result<reqwest::Response> {
+/// "HTTP 200" alone is no beginning: a service can say that and then send nothing for a minute.
+async fn begin_twice_if_silent(request: RequestBuilder, silent: Duration) -> Result<Records, AttemptError> {
     let again = request.try_clone();
-    let first = request.send();
+    let first = Records::begin(request);
     tokio::pin!(first);
     let Some(again) = again else {
         return first.await;
@@ -620,7 +623,7 @@ async fn send_twice_if_silent(request: RequestBuilder, silent: Duration) -> reqw
         "The AI service was silent for {} s. Asking once more on a new connection.",
         silent.as_secs()
     ));
-    let second = again.send();
+    let second = Records::begin(again);
     tokio::pin!(second);
     tokio::select! {
         answer = &mut first => if answer.is_ok() { answer } else { second.await },
@@ -630,8 +633,12 @@ async fn send_twice_if_silent(request: RequestBuilder, silent: Duration) -> reqw
 
 impl Records {
     pub(in crate::models) async fn attempt(request: RequestBuilder) -> Result<Self, AttemptError> {
+        begin_twice_if_silent(request, SILENT).await
+    }
+
+    async fn begin(request: RequestBuilder) -> Result<Self, AttemptError> {
         let started = tokio::time::Instant::now();
-        let response = send_twice_if_silent(request, SILENT).await;
+        let response = request.send().await;
         tracing::debug!(
             request_ms = started.elapsed().as_millis(),
             "HTTP request to headers"
@@ -659,7 +666,6 @@ impl Records {
                 dropped,
             });
         }
-        crate::diary::answered();
         let single = response
             .headers()
             .get(CONTENT_TYPE)
@@ -669,14 +675,22 @@ impl Records {
             .map_err(io::Error::other)
             .into_async_read();
         let lines = futures::io::BufReader::new(reader).lines().boxed();
-        Ok(Self {
+        let mut records = Self {
             lines,
             single,
             done: false,
-        })
+            first: None,
+        };
+        let first = records.next_attempt().await?;
+        crate::diary::answered();
+        records.first = Some(first);
+        Ok(records)
     }
 
     pub(in crate::models) async fn next_attempt(&mut self) -> Result<Option<Value>, AttemptError> {
+        if let Some(first) = self.first.take() {
+            return Ok(first);
+        }
         if self.done {
             return Ok(None);
         }
@@ -890,7 +904,8 @@ mod silence {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// Answers each connection after its own delay. None never answers, and breaks off at once with 0.
-    async fn ask(delays: &'static [Option<u64>]) -> (Option<String>, usize, Duration) {
+    /// With `polite`, "HTTP 200" comes at once and only the answer itself takes its time.
+    async fn ask(delays: &'static [Option<u64>], polite: bool) -> (Option<String>, usize, Duration) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -903,13 +918,20 @@ mod silence {
                     let delay = delays.get(number).copied().flatten();
                     tokio::spawn(async move {
                         let _ = stream.read(&mut [0u8; 1024]).await;
+                        let body = format!("data: {number}\n\n");
+                        let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                        if polite {
+                            let _ = stream.write_all(head.as_bytes()).await;
+                        }
                         match delay {
                             Some(0) => return,
                             Some(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
                             None => std::future::pending().await,
                         }
-                        let answer = format!("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n{number}");
-                        let _ = stream.write_all(answer.as_bytes()).await;
+                        if !polite {
+                            let _ = stream.write_all(head.as_bytes()).await;
+                        }
+                        let _ = stream.write_all(body.as_bytes()).await;
                     });
                 }
             }
@@ -917,8 +939,8 @@ mod silence {
         let client = Client::builder().no_proxy().build().unwrap();
         let started = tokio::time::Instant::now();
         let request = client.post(format!("http://{addr}/")).body("question");
-        let answer = match send_twice_if_silent(request, Duration::from_millis(200)).await {
-            Ok(response) => Some(response.text().await.unwrap()),
+        let answer = match begin_twice_if_silent(request, Duration::from_millis(200)).await {
+            Ok(mut records) => records.next_attempt().await.ok().flatten().map(|value| value.to_string()),
             Err(_) => None,
         };
         server.abort();
@@ -927,14 +949,16 @@ mod silence {
 
     #[tokio::test]
     async fn a_silent_connection_is_not_waited_for() {
-        let (answer, asked, took) = ask(&[None, Some(20)]).await;
-        assert_eq!((answer.as_deref(), asked), (Some("1"), 2));
-        assert!(took < Duration::from_secs(5), "{took:?}");
-        // An ordinary answer is asked for once.
-        assert_eq!(ask(&[Some(20)]).await.1, 1);
-        // A slow model is not cut off by the second question.
-        assert_eq!(ask(&[Some(700), None]).await.0.as_deref(), Some("0"));
-        // One of the two breaks: the other one counts.
-        assert_eq!(ask(&[Some(700), Some(0)]).await.0.as_deref(), Some("0"));
+        for polite in [false, true] {
+            let (answer, asked, took) = ask(&[None, Some(20)], polite).await;
+            assert_eq!((answer.as_deref(), asked), (Some("1"), 2), "{polite}");
+            assert!(took < Duration::from_secs(5), "{took:?}");
+            // An ordinary answer is asked for once.
+            assert_eq!(ask(&[Some(20)], polite).await.1, 1);
+            // A slow model is not cut off by the second question.
+            assert_eq!(ask(&[Some(700), None], polite).await.0.as_deref(), Some("0"));
+            // One of the two breaks: the other one counts.
+            assert_eq!(ask(&[Some(700), Some(0)], polite).await.0.as_deref(), Some("0"));
+        }
     }
 }

@@ -41,6 +41,8 @@ impl Patience {
     const CLICK: Self = Self::new(900, 400, 300, 1800);
     const ENTER: Self = Self::new(1200, 600, 300, 1800);
     const PAGE: Self = Self::new(2500, 2500, 500, 4000);
+    /// A program or a folder that was double-clicked.
+    pub(super) const OPENS: Self = Self::PAGE;
     const QUICK: Self = Self::new(400, 200, 200, 1200);
     const TYPED: Self = Self::new(150, 100, 200, 800);
 

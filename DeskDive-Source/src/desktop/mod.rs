@@ -10,12 +10,23 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 pub mod aim;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod chat;
 mod driver;
 pub mod fake;
 pub mod focus;
+pub mod icons;
 pub mod listing;
+pub mod seen;
+pub mod site;
 pub mod mark;
 mod geometry;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod private;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) mod programs;
+#[cfg(any(target_os = "linux", test))]
+mod roles;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 pub mod kwin;
 #[cfg(target_os = "macos")]

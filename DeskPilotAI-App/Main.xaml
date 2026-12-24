@@ -876,6 +876,11 @@
                         <ComboBox x:Name="CmbAim" Width="200" Style="{StaticResource DarkComboBoxStyle}"
                                   ToolTip="The AI says what it means to click. DeskPilot can compare that with what is really there."/>
                     </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <TextBlock Text="If stuck" Foreground="#A1A1AA" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <ComboBox x:Name="CmbStronger" Width="200" Style="{StaticResource DarkComboBoxStyle}"
+                                  ToolTip="When three steps in a row have no effect, this model takes over until things work again. It uses the same service and key as your model."/>
+                    </StackPanel>
                     <CheckBox x:Name="ChkReadPages" Content="Look things up without the browser" IsChecked="True" Margin="0,8,0,0"
                               Style="{StaticResource ModernCheckBoxStyle}" FontSize="12.5" HorizontalAlignment="Left"
                               ToolTip="The AI may read public web pages as text. That takes about a second instead of many clicks. It is never signed in, and every page shows in the console."/>

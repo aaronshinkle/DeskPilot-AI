@@ -244,6 +244,7 @@ async fn session(
     // A ring in the model's next picture, where its last click landed.
     aim::forget_names();
     mark::set_on(std::env::var("DESKPILOT_RING").is_ok_and(|on| on == "1"));
+    desktop::icons::forget();
     desktop::listing::set_on(std::env::var("DESKPILOT_LIST").is_ok_and(|on| on == "1"));
     deskdive::reader::allow(std::env::var("DESKPILOT_READER").is_ok_and(|on| on == "1"));
     pace::apply(

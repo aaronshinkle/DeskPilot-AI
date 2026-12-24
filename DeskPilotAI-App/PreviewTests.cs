@@ -6,7 +6,6 @@ using System.Windows.Interop;
 using System.Windows.Threading;
 namespace DeskPilot {
 internal sealed partial class Program {
- [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
  [DllImport("user32")] static extern bool GetWindowRect(IntPtr h,out RectI r);
  [StructLayout(LayoutKind.Sequential)] struct RectI{public int l,t,r,b;}
  void Click(string n){Btn(pill,n).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}

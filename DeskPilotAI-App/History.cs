@@ -113,7 +113,7 @@ internal sealed partial class Program {
     try{
         saved.Data["theme"]=Theme.Light?"light":"dark";saved.Data["runMode"]=ShownVoice?"voice":"text";
         saved.Data["speakReplies"]=Check("ChkSpeakReplies");saved.Data["clickSound"]=Check("ChkClickSound");saved.Data["saberSound"]=SaberOn;saved.Data["readPages"]=Check("ChkReadPages");saved.Data["quickClicks"]=Check("ChkQuick");saved.Data["recordReplays"]=Check("ChkRecordReplay");
-        saved.Data["speech"]=speech;saved.Data["pace"]=pace;
+        saved.Data["speech"]=speech;saved.Data["pace"]=pace;saved.Data["strongerModel"]=stronger;
         saved.Data["showHud"]=Check("ChkShowHud");saved.Data["replyCard"]=Check("ChkCard");saved.Data["shiftSpace"]=Check("ChkToggle");saved.Data["autoScroll"]=Check("ChkAutoScroll");
         saved.Data["voiceHotkey"]=saved.Get("voiceHotkey","Ctrl+Alt+Space");saved.Data["emergencyHotkey"]=saved.Get("emergencyHotkey","Ctrl+Alt+Shift+Escape");
         if(main.IsLoaded){
@@ -149,7 +149,7 @@ internal sealed partial class Program {
  void Remember(string p){saved.Prompts.Remove(p);saved.Prompts.Insert(0,p);if(saved.Prompts.Count>State.MaxPrompts)saved.Prompts.RemoveRange(State.MaxPrompts,saved.Prompts.Count-State.MaxPrompts);}
  void Progress(string s,bool counts=true){
     if(run==null)return;
-    s=Regex.Replace(s??"",@"\b(TASK_COMPLETE|CONTINUE_TASK|NOTHING_LEFT)\b[.!]?","").Trim();if(s.Length==0)return;
+    s=Regex.Replace(s??"",@"\*{0,2}\b(TASK_COMPLETE|CONTINUE_TASK|NOTHING_LEFT)\b[.!]?\*{0,2}","").Trim();if(s.Length==0)return;
     run.Last=s;if(counts)run.Updates++;DrawRun();
  }
  void DrawRun(){

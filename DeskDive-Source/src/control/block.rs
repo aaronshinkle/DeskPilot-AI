@@ -17,7 +17,7 @@ pub struct ActionBlock(Vec<ActionBlockStep>);
 
 impl ActionBlock {
     const FEW: usize = 3;
-    const MANY: usize = 6;
+    const MANY: usize = 10;
 
     /// Longer groups only make sense while later clicks can be found by name.
     pub fn most() -> usize {

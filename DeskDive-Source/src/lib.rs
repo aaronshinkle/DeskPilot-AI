@@ -18,6 +18,7 @@ pub mod reader;
 pub mod mcp;
 pub mod models;
 pub mod overlay;
+pub mod ledger;
 pub mod pace;
 pub mod recording;
 pub mod report;

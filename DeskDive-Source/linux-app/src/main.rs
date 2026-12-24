@@ -4,10 +4,16 @@
 #[path = "../../src/main.rs"]
 mod commands;
 
+mod activity;
+mod confirm;
 mod engine;
 mod front;
+mod journal;
+mod replay;
 mod model;
 mod pill;
+mod session;
+mod sound;
 mod teach;
 mod theme;
 mod ui;

@@ -1,6 +1,6 @@
 # DeskPilot AI: where we are, and how it compares with Hover
 
-Version 0.7.0.34, 22 December 2026. The short sheet. How everything works is in `HANDOFF.md`, finding a fault is in `DEBUGGING.md`.
+Version 0.7.0.40, 23 December 2026. The short sheet. How everything works is in `HANDOFF.md`, finding a fault is in `DEBUGGING.md`.
 
 ## In short
 
@@ -27,7 +27,7 @@ Built and passing the automatic tests, but not yet judged in real use: the check
 | State on Windows | Preview; used by the owner | Early; used by its owner | Experimental; typing not verified |
 | Time for one click | About 3.3 s | Not measured | 0.4 s in a small test on a Mac |
 | Finds buttons by | A numbered list of names together with the picture (since 0.7.0.30) | Name first, then the picture | Name, chosen by a small fast AI |
-| Speech recognized on this PC | Yes, two sizes, or online | Yes, English | No, online voice |
+| Speech recognized on this PC | Yes, three choices, or online | Yes, English | No, online voice |
 | Repeats a task, learns by watching you | Yes | Not found | Not found |
 | Remembers how a task was done | Yes | Not found | Yes, after two successes |
 | Replay of every run | Yes | Not found; can record the screen | Not found |
@@ -41,8 +41,8 @@ DeskPilot's 3.3 seconds is the middle value of 39 answers from Gemini 3.8 Flash 
 
 In this order:
 
-1. **Turn on quick clicks and time them.** Built in 0.7.0.19 and never tried with the real service. A small Google AI picks the button, for about $0.0002 a click by Google's price list. Needs a Google AI Studio key; a Gemini Pro subscription is not one. It is the only item that could bring the time per click near Hover B.
-2. **Run twenty everyday tasks and count.** Finished, stopped too early, wrong click, time. Run five of them in Hover A as well. Without this nobody can say which is better.
+1. **Time quick clicks.** Built in 0.7.0.19. On since 0.7.0.25 on the Windows PC. The log of that day holds one real request to Google (18:47:13, "Submit" after a scroll): the key worked, the answer came in under 0.4 s, but it was "no control clearly fits", so nothing was clicked and the main AI clicked the button 2.7 s later. Since 0.7.0.30 the main AI picks from a numbered list, so Google is asked only for a button that is named and not in the list yet. A small Google AI picks the button, for about $0.0002 a click by Google's price list. Needs a Google AI Studio key; a Gemini Pro subscription is not one. It is the only item that could bring the time per click near Hover B.
+2. **Compare with Hover itself.** Since 0.7.0.36 there is a fixed test of 15 tasks with points (`score/`), for our own versions. Run five of them in Hover A as well. Without this nobody can say which is better.
 3. **Start thinking at the first pause in speech.** Hover A gains about half a second per spoken request. Medium job. Requests that are thrown away still cost a little.
 4. **Set Clicks to refuse wrong ones.** Already built. Today it only warns. Look at the CLICK lines of the twenty tasks first; if the warnings are right, switch it.
 5. **Click by name: done in 0.7.0.30,** without the setting the owner keeps off. See below.
@@ -64,6 +64,16 @@ The owner then ran 0.7.0.30 on the course website that had given the most troubl
 
 0.7.0.34: a bad connection no longer pauses the task right away. DeskPilot keeps trying for up to 5 minutes, shows "Reconnecting", and looks at the screen again before it goes on (section 5v).
 
+0.7.0.35: icons on the desktop and files in File Explorer open now. Before, they were clicked only once (section 5w).
+
+0.7.0.36: a fixed test of 15 tasks, two rounds each with GPT-6 Luna. The new version finished 28 of 30, 0.7.0.35 finished 17. All 30 together took 847 seconds instead of 1,444. The faults were found on these same tasks, so expect less on other pages. Some ideas are from NVIDIA NOCA (section 5x).
+
+0.7.0.37: the same key or click may be repeated as long as it does something, for example an arrow key on a slider. Before, the task paused after eight (section 5y).
+
+0.7.0.38: a quiet voice is heard from its first sound; before, three of six sentences by the owner were not noticed at all. Speech is recognized by NVIDIA's Parakeet, which takes about 0.4 seconds per sentence (section 5z). It also corrects 0.7.0.37, which let useless clicks and the Delete key repeat too often.
+
+0.7.0.40: a task typed right after another one starts in the page and not in the pill. The AI is told when it only scrolls back and forth or presses two buttons in a circle. DeskPilot keeps short notes for each website about how to get on there. You can list names that speech recognition gets wrong (section 5aa).
+
 Next: shorter waits and a quicker start of each task. Be careful with the waits: on pages with sliding sections some were already too short. The program now writes down how long it waited and why, so do a few tasks with it first.
 
 ## Hover has it, and we leave it out
@@ -75,9 +85,10 @@ Next: shorter waits and a quicker start of each task. Be careful with the waits:
 
 - **The AI model matters more than the program.** A slow or careless model makes DeskPilot look slow or careless.
 - After a longer task DeskPilot asks once whether anything was missed. A real model did repeat everything at that point in a trial. 0.7.0.32 tells it not to, and two trials since then were fine. Still watch for a form that is sent twice.
-- The small speech model mishears names. The large one is more accurate and slower.
+- A small test on 23 December: GPT-6.1 Terra got 8 of 8 practice runs right, GPT-6 Luna 7 of 9, and one of Luna's two failures was a frozen connection. Terra costs about ten times as much for each word.
+- Unusual names are still misheard now and then, also by Parakeet.
 - Nobody has started it on a second PC yet.
-- Linux is at 0.8.0.9 and waits. By the owner's decision new work goes into Windows first.
+- Linux is at 0.8.0.10 and has the features of Windows 0.7.0.35, not those of 0.7.0.36. Another Claude continues it on the owner's Linux computer.
 
 ## For whoever continues
 

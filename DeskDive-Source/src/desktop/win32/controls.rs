@@ -18,10 +18,33 @@ use windows::{
 };
 
 use super::{Rect, gdi::PhysicalPixels};
+use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
 use crate::desktop::{aim::{self, Control}, listing};
 
 /// More than this is a huge page. Its first controls are enough, and the rest counts as unknown.
 const MOST: i32 = 1500;
+/// The address of a page stands this close to the top of the window.
+const TOOLBAR: i32 = 200;
+/// The same for words. They only explain the controls.
+const TEXTS: usize = 600;
+/// What people click.
+const CLICKED: [UIA_CONTROLTYPE_ID; 11] = [
+    UIA_ButtonControlTypeId,
+    UIA_HyperlinkControlTypeId,
+    UIA_MenuItemControlTypeId,
+    UIA_TabItemControlTypeId,
+    UIA_ListItemControlTypeId,
+    UIA_TreeItemControlTypeId,
+    UIA_CheckBoxControlTypeId,
+    UIA_RadioButtonControlTypeId,
+    UIA_ComboBoxControlTypeId,
+    UIA_EditControlTypeId,
+    UIA_SplitButtonControlTypeId,
+];
+/// Where a page is scrolled to and how much of it is visible, in percent.
+type Page = Option<(f64, f64)>;
+/// Controls, their identity, whether they are on, and the words between them.
+type Found = (Vec<Control>, Vec<u64>, Vec<Option<bool>>, Vec<listing::Words>, Page);
 /// A program that does not answer must not hold the thread for long.
 const PATIENCE_MS: u32 = 800;
 
@@ -101,6 +124,7 @@ fn work() {
     // Real pixels, like the pictures.
     let _pixels = PhysicalPixels::enter();
     let reader = Reader::new();
+    let mut awake: Vec<usize> = Vec::new();
     loop {
         let turn = {
             let mut board = board();
@@ -110,10 +134,17 @@ fn work() {
             board.wanted
         };
         let window = unsafe { GetForegroundWindow() };
-        let (controls, ids) = match &reader {
+        let (controls, ids, states, texts, page) = match &reader {
             // The names in a password manager are nobody's business, like its picture.
             Ok(reader) if !window.is_invalid() && !super::shield::hides(window.0) => {
-                reader.read(window).unwrap_or_default()
+                let first = reader.read(window).unwrap_or_default();
+                if wakes_late(window) && !awake.contains(&(window.0 as usize)) {
+                    awake.push(window.0 as usize);
+                    listing::waking(true);
+                    grown(first, |list| list.0.len(), || reader.read(window).unwrap_or_default())
+                } else {
+                    first
+                }
             }
             _ => Default::default(),
         };
@@ -121,13 +152,44 @@ fn work() {
         board.done = turn;
         board.window = window.0 as usize;
         if board.wanted == turn {
-            listing::read(&controls, &ids);
+            listing::page(page);
+            listing::read_with(&controls, &ids, &states, &texts);
         }
         board.controls = controls;
         drop(board);
+        listing::waking(false);
         // Only pictures and clicks ask, so a short rest is enough. A click may be waiting for the next list.
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Browsers, and programs built from one, name the things on a page only after somebody has asked.
+/// The first list then holds the window's own buttons at best.
+fn wakes_late(window: HWND) -> bool {
+    ["Chrome_WidgetWin_1", "MozillaWindowClass"].contains(&class(window).as_str())
+}
+
+/// Reads again until the list has grown and stopped growing, or does not grow at all.
+fn grown<T>(first: T, size: impl Fn(&T) -> usize, mut read: impl FnMut() -> T) -> T {
+    let start = std::time::Instant::now();
+    let (mut list, mut grew) = (first, false);
+    while start.elapsed() < Duration::from_millis(if grew { 1300 } else { 800 }) {
+        std::thread::sleep(Duration::from_millis(150));
+        let next = read();
+        let more = size(&next) > size(&list);
+        if !more && grew {
+            return next;
+        }
+        grew |= more;
+        list = next;
+    }
+    list
+}
+
+fn class(window: HWND) -> String {
+    let mut class = [0u16; 32];
+    let length = unsafe { GetClassNameW(window, &mut class) }.max(0) as usize;
+    String::from_utf16_lossy(&class[..length])
 }
 
 struct Reader {
@@ -150,27 +212,27 @@ impl Reader {
             cache.AddProperty(UIA_RuntimeIdPropertyId)?;
             cache.AddProperty(UIA_BoundingRectanglePropertyId)?;
             cache.AddProperty(UIA_ControlTypePropertyId)?;
+            cache.AddProperty(UIA_ToggleToggleStatePropertyId)?;
+            // Only read for the address of a browser.
+            cache.AddProperty(UIA_ValueValuePropertyId)?;
+            cache.AddProperty(UIA_SelectionItemIsSelectedPropertyId)?;
             cache.SetAutomationElementMode(AutomationElementMode_None)?;
-            let kinds: Vec<_> = [
-                UIA_ButtonControlTypeId,
-                UIA_HyperlinkControlTypeId,
-                UIA_MenuItemControlTypeId,
-                UIA_TabItemControlTypeId,
-                UIA_ListItemControlTypeId,
-                UIA_TreeItemControlTypeId,
-                UIA_CheckBoxControlTypeId,
-                UIA_RadioButtonControlTypeId,
-                UIA_ComboBoxControlTypeId,
-                UIA_EditControlTypeId,
-                UIA_SplitButtonControlTypeId,
-            ]
-            .into_iter()
-            .map(|kind| {
-                automation
-                    .CreatePropertyCondition(UIA_ControlTypePropertyId, &kind.0.into())
-                    .map(Some)
-            })
-            .collect::<Result<_>>()?;
+            cache.AddProperty(UIA_ScrollVerticallyScrollablePropertyId)?;
+            cache.AddProperty(UIA_ScrollVerticalScrollPercentPropertyId)?;
+            cache.AddProperty(UIA_ScrollVerticalViewSizePropertyId)?;
+            let mut kinds: Vec<_> = CLICKED
+                .iter()
+                .chain([&UIA_TextControlTypeId])
+                .map(|kind| {
+                    automation
+                        .CreatePropertyCondition(UIA_ControlTypePropertyId, &kind.0.into())
+                        .map(Some)
+                })
+                .collect::<Result<_>>()?;
+            kinds.push(Some(automation.CreatePropertyCondition(
+                UIA_ScrollVerticallyScrollablePropertyId,
+                &true.into(),
+            )?));
             let kinds = automation.CreateOrConditionFromNativeArray(&kinds)?;
             let shown =
                 automation.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &false.into())?;
@@ -184,12 +246,19 @@ impl Reader {
     }
 
     /// The controls, and for each a number that stays the same when it moves.
-    fn read(&self, window: HWND) -> Result<(Vec<Control>, Vec<u64>)> {
+    fn read(&self, window: HWND) -> Result<Found> {
         unsafe {
             let top = self.automation.ElementFromHandle(window)?;
             let found = top.FindAllBuildCache(TreeScope_Descendants, &self.filter, &self.cache)?;
-            let (mut controls, mut ids) = (Vec::new(), Vec::new());
-            for i in 0..found.Length()?.min(MOST) {
+            let files = holds_files(window);
+            let browser = wakes_late(window);
+            let edge = top.CurrentBoundingRectangle().map(|r| r.top).unwrap_or_default();
+            let mut site = None;
+            // Start and Search count as switches to Windows. "Start [off]" would only confuse.
+            let bar = class(window) == "Shell_TrayWnd";
+            let (mut controls, mut ids, mut states, mut texts, mut page) = Found::default();
+            let mut largest = 0;
+            for i in 0..found.Length()?.min(MOST + TEXTS as i32) {
                 let Ok(element) = found.GetElement(i) else {
                     continue;
                 };
@@ -201,9 +270,38 @@ impl Reader {
                 if width < 4 || height < 4 {
                     continue;
                 }
-                ids.push(identity(&element));
                 let kind = element.CachedControlType();
+                if kind.as_ref().is_ok_and(|kind| *kind == UIA_TextControlTypeId) {
+                    let text = name.to_string();
+                    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !text.is_empty() && texts.len() < TEXTS {
+                        texts.push((
+                            text.chars().take(80).collect(),
+                            Rect { x: r.left, y: r.top, width: width as u32, height: height as u32 },
+                        ));
+                    }
+                    continue;
+                }
+                let area = i64::from(width) * i64::from(height);
+                if area > largest && let Some(part) = part(&element) {
+                    largest = area;
+                    page = Some(part);
+                }
+                if !kind.as_ref().is_ok_and(|kind| CLICKED.contains(kind)) || controls.len() == MOST as usize {
+                    continue;
+                }
+                if browser
+                    && site.is_none()
+                    && r.top - edge < TOOLBAR
+                    && kind.as_ref().is_ok_and(|kind| *kind == UIA_EditControlTypeId)
+                    && let Ok(value) = element.GetCachedPropertyValue(UIA_ValueValuePropertyId)
+                {
+                    site = crate::desktop::site::host(&value.to_string());
+                }
+                ids.push(identity(&element));
+                states.push(kind.as_ref().ok().filter(|_| !bar).and_then(|kind| state(&element, *kind)));
                 controls.push(Control {
+                    opens: files && kind.as_ref().is_ok_and(|kind| *kind == UIA_ListItemControlTypeId),
                     // A search field with suggestions is a combo box to Windows.
                     text: kind.is_ok_and(|kind| {
                         [UIA_EditControlTypeId, UIA_ComboBoxControlTypeId].contains(&kind)
@@ -217,8 +315,54 @@ impl Reader {
                     },
                 });
             }
-            Ok((controls, ids))
+            crate::desktop::site::at(site);
+            Ok((controls, ids, states, texts, page))
         }
+    }
+}
+
+/// Whether the entries of this window's lists open with a double click: the desktop and File
+/// Explorer, unless Windows is set to open them with one.
+fn holds_files(window: HWND) -> bool {
+    if !["Progman", "WorkerW", "CabinetWClass"].contains(&class(window).as_str()) {
+        return false;
+    }
+    use windows_sys::Win32::UI::Shell::{SHELLSTATEA, SHGetSetSettings, SSF_DOUBLECLICKINWEBVIEW};
+    const DOUBLE_CLICK: i32 = 0x20;
+    let mut state: SHELLSTATEA = unsafe { std::mem::zeroed() };
+    unsafe { SHGetSetSettings(&mut state, SSF_DOUBLECLICKINWEBVIEW, 0) };
+    // The structure is packed.
+    let flags = state._bitfield1;
+    flags & DOUBLE_CLICK != 0
+}
+
+/// Of something that can be scrolled up and down.
+fn part(element: &IUIAutomationElement) -> Page {
+    let read = |id| unsafe { element.GetCachedPropertyValue(id) }.ok();
+    if !bool::try_from(&read(UIA_ScrollVerticallyScrollablePropertyId)?).ok()? {
+        return None;
+    }
+    let number = |id| f64::try_from(&read(id)?).ok();
+    Some((number(UIA_ScrollVerticalScrollPercentPropertyId)?, number(UIA_ScrollVerticalViewSizePropertyId)?))
+}
+
+/// Whether a switch, tick box or round button is on, where the program tells.
+fn state(element: &IUIAutomationElement, kind: UIA_CONTROLTYPE_ID) -> Option<bool> {
+    let round = kind == UIA_RadioButtonControlTypeId;
+    if !round && ![UIA_CheckBoxControlTypeId, UIA_ButtonControlTypeId].contains(&kind) {
+        return None;
+    }
+    let property = if round { UIA_SelectionItemIsSelectedPropertyId } else { UIA_ToggleToggleStatePropertyId };
+    // Without this, a plain button would have the usual value of a switch.
+    let value = unsafe { element.GetCachedPropertyValueEx(property, true) }.ok()?;
+    if round {
+        return bool::try_from(&value).ok();
+    }
+    match i32::try_from(&value).ok()? {
+        0 => Some(false),
+        1 => Some(true),
+        // Neither: a box for a group that is partly ticked.
+        _ => None,
     }
 }
 
@@ -243,6 +387,23 @@ fn identity(element: &IUIAutomationElement) -> u64 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_list_that_grows_is_waited_for() {
+        let run = |sizes: &[usize]| {
+            let (mut rest, mut reads) = (sizes.iter().copied(), 0);
+            let last = *sizes.last().unwrap();
+            let got = grown(rest.next().unwrap(), |n| *n, || {
+                reads += 1;
+                rest.next().unwrap_or(last)
+            });
+            (got, reads)
+        };
+        assert_eq!(run(&[1, 1, 9, 15, 15, 99]), (15, 4));
+        // It was awake already: a few looks, then on.
+        let (got, reads) = run(&[40]);
+        assert!(got == 40 && (2..=6).contains(&reads), "{reads}");
+    }
+
     /// Reads the real front window. Run by hand: it needs a desktop. Prints counts, no names.
     #[test]
     #[ignore = "needs a desktop"]
@@ -254,7 +415,22 @@ mod tests {
         let reader = Reader::new().unwrap();
         for _ in 0..3 {
             let start = std::time::Instant::now();
-            let (list, ids) = reader.read(unsafe { GetForegroundWindow() }).unwrap();
+            let (list, ids, states, texts, page) = reader.read(unsafe { GetForegroundWindow() }).unwrap();
+            println!("{} words, page {page:?}", texts.len());
+            // Only for the practice pages of ours: DESKPILOT_NAMES=1 prints what the model would get.
+            if std::env::var_os("DESKPILOT_NAMES").is_some() {
+                listing::set_on(true);
+                listing::asked();
+                listing::page(page);
+                listing::read_with(&list, &ids, &states, &texts);
+                let screen = Rect { x: 0, y: 0, width: 4000, height: 3000 };
+                let all = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                println!("{}", all.block_on(listing::text(screen)).unwrap_or_default());
+                listing::set_on(false);
+                // A browser names its page only after the first question.
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            println!("{} on, {} off", states.iter().filter(|s| **s == Some(true)).count(), states.iter().filter(|s| **s == Some(false)).count());
             println!("{} with an identity", ids.iter().filter(|id| **id != 0).count());
             println!(
                 "{} controls in {} ms",

@@ -24,6 +24,11 @@ const BLOCK: usize = RATE / 50;
 const PRE_ROLL: usize = 4 * BLOCK; // 80 ms, including the first loud block
 const MIN_FLOOR: f32 = 160.0;
 const MAX_FLOOR: f32 = 512.0;
+// For the microphone of a task. A soft first sound, as in "Open", lies well before the first loud
+// one, and a quiet microphone gives speech of 300 to 1200 only.
+const MIC_PRE_ROLL: usize = RATE * 2 / 5 + BLOCK;
+const MIC_MIN_FLOOR: f32 = 120.0;
+const MIC_LEVELS: usize = 50; // one second
 pub(super) const MAX_SAMPLES: usize = RATE * 30;
 const SILENCE: usize = RATE * 2 / 5;
 const PREVIEW_CHARS: usize = 512;
@@ -223,6 +228,8 @@ struct VoiceGate {
     floor: f32,
     pre_roll: VecDeque<i16>,
     controlled: bool,
+    /// The loudness of the last second before speech.
+    levels: VecDeque<f32>,
     pending_samples: usize,
     in_speech: bool,
     quiet: usize,
@@ -234,6 +241,7 @@ impl VoiceGate {
         Self {
             floor: MIN_FLOOR,
             controlled: false,
+            levels: VecDeque::new(),
             pre_roll: VecDeque::with_capacity(PRE_ROLL),
             pending_samples: 0,
             in_speech: false,
@@ -258,7 +266,17 @@ impl VoiceGate {
         self.pending_samples = if loud { block.len() } else { 0 };
         // At startup the onset threshold can be below MAX_FLOOR. Let even
         // an unconfirmed peak in the ambient range inform the next block.
-        if !loud || level <= MAX_FLOOR {
+        if self.controlled {
+            // The middle of the last second. Following each level upward took a voice that starts
+            // softly for noise: the bar rose along with it, and whole sentences were never heard.
+            self.levels.push_back(level);
+            if self.levels.len() > MIC_LEVELS {
+                self.levels.pop_front();
+            }
+            let mut sorted: Vec<f32> = self.levels.iter().copied().collect();
+            sorted.sort_by(f32::total_cmp);
+            self.floor = sorted[sorted.len() / 2].clamp(MIC_MIN_FLOOR, MAX_FLOOR);
+        } else if !loud || level <= MAX_FLOOR {
             // Adapt upward quickly within the ambient cap so a short warm-up noise
             // raises the noise floor before speech starts, while decaying slowly.
             let alpha = if level > self.floor { 0.40 } else { 0.05 };
@@ -268,7 +286,7 @@ impl VoiceGate {
             self.pre_roll.clear();
         } else {
             let excess = (self.pre_roll.len() + block.len()).saturating_sub(if self.controlled {
-                RATE / 10 + BLOCK
+                MIC_PRE_ROLL
             } else {
                 PRE_ROLL
             });
@@ -616,6 +634,109 @@ fn multipart(
 #[cfg(test)]
 mod tests {
     use super::{multipart, stream_rejected};
+    use futures::StreamExt;
+
+    /// What a live microphone task would upload: each part, and how much of the start is missing.
+    async fn heard(pcm: Vec<i16>) -> Vec<Vec<i16>> {
+        let config = crate::control::ControlConfig::default();
+        let policy = super::super::CapturePolicy {
+            eot: None,
+            early: 1400 * 16,
+            silence: 1400 * 16,
+            minimum: config.min_speech_ms as usize * 16,
+            check: None,
+            local_only: None,
+        };
+        let ctx = crate::models::Ctx {
+            budget: None,
+            execution_mode: Default::default(),
+            command_origin: None,
+            memory: Default::default(),
+            session_id: "mic".into(),
+            generation_id: 1,
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(60),
+            cancellation_token: Default::default(),
+        };
+        let frames: Vec<_> = pcm.chunks(320).map(<[i16]>::to_vec).collect();
+        let mut parts = super::segments(ctx, futures::stream::iter(frames).boxed(), Some(policy), true);
+        let mut all = vec![];
+        while let Some(part) = parts.next().await {
+            if let super::Segment::Upload { samples, .. } = part.unwrap() {
+                all.push(samples);
+            }
+        }
+        all
+    }
+
+    /// A tone whose loudness (RMS) changes every 20 ms.
+    fn tone(levels: &[f32]) -> Vec<i16> {
+        levels
+            .iter()
+            .flat_map(|level| (0..320).map(move |i| (level * 1.414 * (std::f32::consts::TAU * i as f32 / 40.).sin()) as i16))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_quiet_voice_that_starts_softly_is_heard_from_its_first_sound() {
+        // As measured with a quiet built-in microphone: silence, then a voice that swells slowly.
+        let swell: Vec<f32> = [90., 150., 210., 280., 340., 390., 430., 470., 500., 620., 800., 1100., 900., 700.].iter().flat_map(|&l| [l, l]).collect();
+        let voice = tone(&[swell, vec![600.; 40]].concat());
+        for room in [0., 60.] {
+            let pcm = [tone(&[room; 100]), voice.clone(), tone(&[room; 100])].concat();
+            let parts = heard(pcm).await;
+            assert_eq!(parts.len(), 1, "room {room}");
+            let whole = parts[0].windows(voice.len()).any(|part| part == voice);
+            assert!(whole, "room {room}: the start is missing, {} of {} samples", parts[0].len(), voice.len());
+        }
+    }
+
+    #[tokio::test]
+    async fn steady_noise_and_clicks_are_not_a_voice() {
+        for level in [100., 300., 500.] {
+            assert!(heard(tone(&[level; 300])).await.is_empty(), "steady {level}");
+        }
+        let mut clicks = vec![30.; 300];
+        for at in (10..300).step_by(25) {
+            clicks[at] = 3000.;
+        }
+        assert!(heard(tone(&clicks)).await.is_empty(), "clicks");
+        // Louder than a room usually is, but a clear voice still stands out.
+        let parts = heard(tone(&[vec![400.; 100], vec![2500.; 30], vec![400.; 100]].concat())).await;
+        assert_eq!(parts.len(), 1);
+    }
+
+    /// Cuts real recordings (16 kHz, mono) the way a voice task does: DESKPILOT_WAVS=<folder>.
+    #[tokio::test]
+    #[ignore = "needs recordings"]
+    async fn cut_recordings() {
+        let folder = std::path::PathBuf::from(std::env::var("DESKPILOT_WAVS").unwrap());
+        let out = folder.join("heard");
+        std::fs::create_dir_all(&out).unwrap();
+        for n in 0..10 {
+            let Ok(bytes) = std::fs::read(folder.join(format!("s{n}.wav"))) else { continue };
+            let at = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
+            let pcm: Vec<i16> = bytes[at..].as_chunks::<2>().0.iter().map(|&s| i16::from_le_bytes(s)).collect();
+            let first = pcm.iter().position(|s| s.unsigned_abs() > 100).unwrap_or(0);
+            let around = |v: &[i16]| [vec![0; 16_000], v.to_vec(), vec![0; 32_000]].concat();
+            let parts = heard(around(&pcm)).await;
+            let all = around(&pcm);
+            let starts: Vec<_> = parts
+                .iter()
+                .map(|p| {
+                    let probe = p.iter().position(|&s| s != 0).unwrap_or(0);
+                    let probe = &p[probe..(probe + 400).min(p.len())];
+                    let from = all.windows(probe.len()).position(|w| w == probe).unwrap_or(0) as i64;
+                    (from - 16_000 - first as i64) / 16
+                })
+                .collect();
+            println!("s{n}: {} parts, start after the first sound in ms: {starts:?}, lengths in ms {:?}", parts.len(), parts.iter().map(|p| p.len() / 16).collect::<Vec<_>>());
+            if let Some(part) = parts.iter().max_by_key(|p| p.len()) {
+                let body = multipart("b", "m", None, part, false, false);
+                let riff = body.windows(4).position(|w| w == b"RIFF").unwrap();
+                std::fs::write(out.join(format!("s{n}.wav")), &body[riff..body.len() - 9]).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn only_private_uploads_ask_for_no_retention() {

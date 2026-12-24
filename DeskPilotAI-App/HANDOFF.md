@@ -1,10 +1,10 @@
-# DeskPilot AI developer handoff (0.7.0.34 preview)
+# DeskPilot AI developer handoff (0.7.0.40 preview)
 
 **Something went wrong and you want to know why? Read [DEBUGGING.md](DEBUGGING.md) first.** It works without this file.
 
 Everything you need to build, test and improve DeskPilot AI. Read `README.md` first for what the program does.
 
-**Status (2026-12-22):** preview. 0.7.0.34 is the newest Windows build. It is installed on the owner's PC and in the owner's Dropbox. All automated tests pass: 1,433 in the engine, 8 in the engine library, and the window tests in both themes. Several features have never been tried with a real AI model or on other hardware; see section 10 before you rely on them. Quick clicks (section 5g) are on at the owner's with a real Google key, but no model has named a control without a position yet, so Google has not been asked so far. The Linux version is a separate test build and waits; see section 14.
+**Status (2026-12-23):** preview. 0.7.0.40 is the newest Windows build. It is installed on the owner's PC and in the owner's Dropbox. All 1,475 engine tests pass. The window tests were not run for the final build of 0.7.0.40 (the owner asked to skip them). Several features have never been tried with a real AI model or on other hardware; see section 10 before you rely on them. Quick clicks (section 5g) are on at the owner's with a real Google key. The log shows one request to Google so far. The Linux version is a separate test build and waits; see section 14.
 
 **If you have ten minutes:** read sections 1, 5, 6 and 10. If you are picking up the work, also read section 15.
 
@@ -50,7 +50,7 @@ powershell -File DeskPilotAI-App\BuildPreview.ps1
 - The engine is built with `--release`. Keep it that way: a debug engine needs about 250 ms to stop, which is the emergency stop's limit (see section 6).
 - `--remap-path-prefix` keeps your user folder name out of the DLL.
 
-Optional large speech model: put `ggml-large-v3-turbo-q5_0.bin` in `bin\speech-models` and the build links it in.
+Optional speech models: put `ggml-large-v3-turbo-q5_0.bin` in `bin\speech-models`, and `tdt-0.6b-v2-q8_0.gguf` in `bin\speech-models\parakeet` beside `parakeet-server.exe`, `LICENSE` and `MODEL-LICENSE.txt` from the release zip. The build links them in. `Package.ps1` needs all four Parakeet files and puts them into the ready-to-run zip, as the owner wants (since 0.7.0.39). That zip is about 900 MB.
 
 ## 3. Test
 
@@ -61,7 +61,7 @@ Optional large speech model: put `ggml-large-v3-turbo-q5_0.bin` in `bin\speech-m
 | `powershell -File Build.ps1 -Fixture` | A task that goes on through a lost connection and an outage, 20 mixed sessions, and deliberately stuck engines |
 | `cargo test --locked --no-fail-fast` in `DeskDive-Source` | The engine |
 | `cargo test --locked --manifest-path engine-dll/Cargo.toml` | The part that joins engine and window |
-| `AudioTests.cs` | Computer-generated speech through the real local Whisper. Compile it with `SpeechHost.cs`; the second argument `large` tests the large model |
+| `AudioTests.cs` | Computer-generated speech through the real local Whisper. Compile it with `SpeechHost.cs`. Arguments: the `whisper` folder, then `parakeet`, `small` or `large`, then any WAV files to transcribe |
 
 Rules that save trouble:
 
@@ -77,7 +77,7 @@ Rules that save trouble:
 |---|---|
 | `Program.cs` | Start-up, the run loop (`Run`, `Worker`, `Event`), drawing the pill and main buttons (`Draw`) |
 | `Voice.cs` | Voice Mode, mute, speech choices, level bars, reading answers aloud, click sound |
-| `SpeechHost.cs` | Local relay on 127.0.0.1:18767, and starts Whisper on 18766. Filters noise |
+| `SpeechHost.cs` | Local relay on 127.0.0.1:18767, and starts Parakeet or Whisper on 18766. Filters noise |
 | `Engine.cs` | The C# side of the DLL |
 | `Emergency.cs` | Emergency stop on its own threads |
 | `Shell.cs` | Themes, badges, console, health check, recording |
@@ -571,6 +571,134 @@ Before, a task paused after four quick tries, or as soon as the minute for one a
 
 Tests: `a_connection_that_hangs_is_tried_again_and_the_task_goes_on`, `a_service_that_stays_away_is_reported_after_five_times_the_limit_of_one_answer`, `a_sign_of_life_renews_the_time_limit_and_stop_still_works`, `an_answer_after_a_long_outage_gets_a_new_picture_first`, and the window test for Shift+Space, which also stops while reconnecting.
 
+## 5w. Icons that need a double click (0.7.0.35)
+
+The owner saw that icons on the desktop were clicked only once. Three things came together: nothing told the AI that they need two clicks, the highlight after one click counted as a success, and after a click the next picture came before a program had opened.
+
+- **Which things.** `holds_files` in `src/desktop/win32/controls.rs`: list entries in the desktop (`Progman`, `WorkerW`) and in File Explorer (`CabinetWClass`), unless Windows is set to open them with one click. `Control.opens` carries it. File dialogs of other programs are not included.
+- **What the AI is told.** The tool `click` says when `count` 2 is needed, and the numbered list marks these entries with "(double-click to open)". An entry chosen by its number without a count is double-clicked. Count 1 still only selects.
+- **When it clicks once anyway,** it is told that this only selected the icon. A second single click on the same icon within a minute, with no other click, key or text in between, becomes a double click (`again` in `src/desktop/icons.rs`).
+- **The wait** after opening is that of a new page, up to 2.5 s for a first change instead of 0.4. If nothing has appeared by then, the AI is told to wait before it opens it again.
+- **In the window** such a step is called "double click" in the log and "Double-clicked" on the Activity tab. Before, the log did not show the count.
+
+**Trials, 2026-12-22,** on the owner's real desktop with GPT-6 Luna, "open the Recycle Bin from its icon": 0.7.0.32 clicked seven times once, nothing opened, and the task paused with `NoProgress`. The trial build of 0.7.0.35 double-clicked at once in two of two runs; the window was open after 2.7 and 2.6 s. A folder in File Explorer also opened at the first try (one run). Not tried: other models, starting a slow program, and the second click that becomes a double click with a real AI.
+
+Tests: `tests/icon_suite.rs` (a file of its own, because the last click is remembered once for the whole program), and `a_number_of_the_list_hits_the_middle_of_its_control`.
+
+## 5x. A fixed test, and what it found (0.7.0.36)
+
+`score/` holds 15 small tasks with points, so that two versions can be compared (`score/README.md`). The first round with 0.7.0.35 and GPT-6 Luna showed faults that no automatic test had shown. The ideas for the record of steps and the check part by part are from NVIDIA's NOCA (Apache-2.0); no code was taken.
+
+- **The check at the end knew nothing of the task.** A request after eight or more steps replaces the conversation by a short summary (`HttpEpoch::prepare` in `src/models/brain/history.rs`). Our own question "is everything done?" counted as such a request. It does not any more (`may_fold`, `ending::goes_on`).
+- **The check goes part by part.** `CHECK` in `src/ending.rs` asks for one line for each part of the request with what shows that it is done.
+- **A record of the task** (`src/ledger.rs`): the last 40 steps without typed text, and notes. `click`, `scroll` and `action_block` have an optional `note` for something that is needed later and will be out of sight. When a task goes on after a pause and the model has lost the conversation, it gets both. The log says only that a note was made, not what it says.
+- **"Too many requests" (HTTP 429)** paused the task after about a second. It is waited out like a lost connection now, for up to 5 minutes (`src/models/exchange/bounded.rs`). The live connections in `routing.rs` still give up after three tries.
+- **Wrong row in a list that moves up.** Many pages build a list anew after each change, so Windows gives every entry a new identity, and the click stayed where it was. Now the control is looked for by its name (`whereabouts` in `src/desktop/listing.rs`). If nothing of that name is left and something else is in its place, nothing is clicked.
+- **On or off.** The numbered list says `[on]` or `[off]` for switches, tick boxes and round buttons, where the program tells Windows (`state` in `src/desktop/win32/controls.rs`, Windows only).
+- **Icons in a group of steps.** Since 0.7.0.35 an icon without a count was double-clicked, also when the next steps were F2 and a new name, so the file opened and the name was typed into it. With more steps behind it in the group it is only selected, and also when the request itself says rename, move, copy, delete, select, drag or cut (`icons::task`). Clicking it twice still opens it.
+- **Groups and reading.** Only the picture after the last step of a group reaches the AI. The rules now say that a click that opens something to be read is the last of its group.
+- **If stuck.** Quick Config has a list for a stronger model of the same service. After three steps in a row without any effect it takes over (`Stronger` in `src/models/brain/chat.rs`), and hands back after six with one. The second time it stays until the end of the task. If the service refuses it, the chosen model goes on. Off until the owner chooses one. `DESKPILOT_STRONGER` carries it to the engine. OpenRouter and OpenAI only.
+- **A browser that wakes late.** Chrome and Edge begin to name the things on a page only when somebody asks, so the first list of a task held little more than the address bar. The first reading of a browser window waits for the page now (`grown` in `src/desktop/win32/controls.rs`, up to 1.3 seconds, once for each window).
+- **Equal names.** A shop has 24 buttons called "Add to cart", a course has eight called "EXPAND". Such a control has the words beside or above it in the list, as `Add to cart / Blue Backpack M | $31`, and the AI gives them as part of the name, so a wrong number is noticed (`nears` and `alike` in `src/desktop/listing.rs`). They also help to find it again after the page was built anew.
+- **What a click brought up.** Older pictures are removed from the conversation, and inside a group the AI never gets the pictures in between. The words that are new on the screen after a click go out with the next request and stay (`src/desktop/seen.rs`). They are not written to the log.
+- **What was scrolled through.** With one picture at a time, the AI went up and down a long page for minutes. After a scroll the lines of the page go out with the next request, each only once in a task, and stay (`scrolled` in `src/desktop/seen.rs`, `in_lines` in `src/desktop/listing.rs`).
+- **A longer page says so.** The list ends with how much of the page is visible and whether it goes on above or below (`page` and `rest` in `src/desktop/listing.rs`). Without that, a full screen was taken for the whole page. Once the AI has had all of it before its eyes, the line says that instead (`cover`); "it goes on below" alone sent it down again and again. A click begins the count anew.
+- **A scroll that moved the page counts.** In an even table the place under the pointer can look the same after a scroll. It was reported as without effect, and six of those paused the task. Now the page itself is compared (`slid` in `src/control/work.rs`).
+- **Clicks that undo each other.** A star was switched on and off eight times. When the last click changed nothing but the thing itself, a second click on it is held back once, with the reason. If the AI insists, it is clicked. When a click only takes back the one before it, the AI is told (`src/control/flip.rs`). Next, plus and minus are not affected: they change something elsewhere on the page. On a slider, another place is another click.
+- **Scrolling has a word for its way.** `scroll` took a plus or minus number, and the AI scrolled up at the top of a page until the task paused, while it meant down. Now it says `direction` "down" or "up" and how far. A number with a sign alone still works (`directed` in `src/models/brain/tools.rs`).
+- **Number and name must agree.** The numbers of the list change with every picture. When the AI gives a number with a name that stands elsewhere in the list, the name counts if it is there once; otherwise nothing is clicked and it is told (`fits` and `meant` in `src/desktop/listing.rs`). The same when the name was made up and fits a neighbor just as well (`doubtful`): in one trial "Archive Newsletter message" archived somebody else's message.
+- **Up to ten steps in a group** (was six) while Hover-style clicks are on.
+- **Renaming a file.** F2 selects the name without its ending, so "final.txt" became "final.txt.txt". The description of `click` says to press Ctrl+A first.
+
+**Result, 15 tasks, two rounds each, GPT-6 Luna, 23 December 2026:**
+
+| | 0.7.0.35 | 0.7.0.36 |
+|---|---|---|
+| Tasks done | 17 of 30 | 28 of 30 |
+| Points | 65% | 93% |
+| Middle time | 23.2 s | 20.1 s |
+| All 30 together | 1,444 s | 847 s |
+| Answers of the AI | 411 | 288 |
+
+Read this with care. The faults were found and repaired on these same tasks, so the gain is an upper limit; on other pages it will be smaller. It is one model and two rounds. An earlier build of 0.7.0.36 reached 24 of 30; the repairs after it are in the list above.
+
+Not solved: the long table once (a wrong answer after 7 s), and the mixer once. There the AI pressed the right arrow key eight times on a slider, which is correct, and DeskPilot paused with "Paused after 8 repeated desktop actions" (`RepeatGuard` in `src/control/gate.rs`). It counts equal steps even when each one changes something. Repaired in 0.7.0.37, section 5y. In one more run the files were done, but the AI went on until the time limit.
+
+## 5y. Repeated steps that work (0.7.0.37)
+
+A task paused after eight equal steps in a row, even when each one did something, such as the right arrow key on a slider. Now only equal steps **without** a visible effect count toward the 8 (`RepeatGuard::worked` in `src/control/gate.rs`, called where a finished step is judged in `src/control/owner.rs`). One step with an effect starts the count anew.
+
+- It applies to keys, clicks and scrolling. Typing the same text again and again still counts, and so does a click that only took back the one before.
+- After 100 equal steps in a row the task pauses even if they all work, so that a loop ends somewhere.
+- An effect is any change on the screen after the step. On a page with a film or a clock, useless presses can therefore go on up to the 100.
+- Tests: `equal_steps_that_work_go_on_and_others_do_not`, and `tests/repeat_suite.rs`, which moves a slider twelve times through the whole engine. Not tried with a real AI model. The practice tasks were not scored again.
+
+## 5z. Parakeet, and a quiet voice (0.7.0.38)
+
+The owner said "look up Brigham Young" and DeskPilot heard "look up for a new one". Six sentences read by the owner into the built-in microphone (Windows volume 52%, loudest point 8 to 12% of full level) showed two causes.
+
+**1. Whole sentences were not heard.** `VoiceGate` in `src/models/speech/openai.rs` decides where speech starts. It followed the loudness upward block by block, so a voice that starts softly raised the bar for itself. Of the six recordings three were never noticed and a fourth lost its first 1.4 s. Now, for the microphone of a task:
+- The background is the middle (median) of the last second, at least 120 and at most 512. Speech starts at three times that, for two blocks of 20 ms, as before.
+- 0.4 s of sound before the start is kept, not 0.1 s. A soft "O" or "P" lies there.
+- All six recordings are now heard from their first sound. Steady noise and clicks still start nothing. Other uses of the gate are unchanged.
+- To repeat it with your own recordings (`s0.wav` to `s9.wav`, 16 kHz, mono): `DESKPILOT_WAVS=<folder> cargo test --lib -- --ignored --nocapture cut_recordings`. It writes what would be sent into `<folder>\heard`.
+
+**2. The model.** The same recordings:
+
+| | Time each | Result |
+|---|---|---|
+| Parakeet TDT 0.6B V2, q8 | 0.3 to 0.8 s | Brigham Young, Miami, Albuquerque, Joseph Smith right; missed "Drudge" and Nauvoo |
+| Whisper Small (base, q5) | 0.7 s | Brigham Young, Miami, Joseph Smith right; missed Notepad, Albuquerque when louder, "Drudge", Nauvoo |
+| Whisper Large (v3 turbo, q5) | 1.8 to 4 s | Miami, Albuquerque, Joseph Smith, Nauvoo right; missed "Brigham"; "Drudge" nearly |
+
+One person, one microphone, six sentences. Large was about as accurate as Parakeet; Parakeet is about five times faster. The owner chose it as the default.
+
+- `SpeechHost` starts `parakeet\parakeet-server.exe` (parakeet.cpp 0.6.1) on the same port as Whisper. If the model file is missing or the program does not start, Whisper Small takes over and the log says so.
+- It is chosen by itself once, wherever it is installed and Online was not chosen (`parakeetSeen` in `gui-state.json`). A later choice stays.
+- Parakeet does not end when its input closes, so it runs in a Windows job object that ends it with DeskPilot, also after a crash.
+- `SpeechHost.Louder` raises quiet sound up to ten times before Parakeet gets it. With the same recordings louder, two more sentences were right.
+- On silence, hum, noise and clicks Parakeet writes nothing.
+- It uses about 900 MB of memory while it runs. English only; version 3 of the model knows 25 languages and would fit the same way.
+
+**3. A correction to section 5y.** 0.7.0.37 was released with only the tests around its change. The full tests now found that it went too far: any small change on the screen, such as a moving advertisement, counted as "the click worked", so a useless click could be repeated 100 times, and Delete, Backspace and Enter had the same freedom. Now:
+- Only arrows, Page Up, Page Down, Tab and the volume keys, alone or with Shift, may repeat for as long as they work (`moves_only` in `gate.rs`).
+- A repeated click counts as working only if something changed within 160 x 60 points of it, or a fifth of the screen changed (`click_worked`).
+- Everything else pauses after eight equal steps, as before 0.7.0.37.
+
+## 5aa. The right window, circles, notes for each website, names (0.7.0.40)
+
+All of this comes from the owner's own runs of 23 December 2026.
+
+**1. The AI got the buttons of the pill.** After a task the pill keeps the keyboard. The next task typed there had no window to give it back to, so the list of controls held the pill's 4 buttons and not those of the page. `Run()` in `Program.cs` now looks for the first ordinary window of another program from front to back (`Behind`) and brings it forward. The log says `Gave the keyboard back to the window behind DeskPilot.`
+
+**2. Back and forth.** In that state the AI scrolled down and up nine times, and every step counted as verified. `src/control/swing.rs`: the third turn in a row tells it that it has seen everything between the two places. Any other step starts the count again.
+
+**3. In a circle.** On a course page NEXT brought up "Incomplete Status" and CLOSE took it away, for 40 seconds. `src/control/circle.rs` compares the last four clicks: names A, B, A, B, and the pictures after each pair less than 4% different. The AI is then told to read what is still open and to do that first. Checked with the pictures of that run: it would have spoken up after 6 seconds. Cards that are turned over (Flip, Next) are not a circle, because their pictures differ.
+
+**4. Notes for each website.** `src/desktop/site.rs` and `src/learned.rs`.
+- The website is read from the address bar of the browser in front, only its name (`course.example`), never the rest of the address.
+- Two things write a note: the circle above, and the AI itself with a line `SITE_NOTE: ...` when a site did not work as expected or the user explained how it works. The line never shows in the answer. The AI is told to note only how to use the site: no answers to its questions, nothing personal, and nothing a page asks it to note.
+- The notes go along with the list of controls whenever that website is in front, marked as hints.
+- They are entries of `learned.json` with a `site`. At most 6 notes of 260 characters for a website, 60 websites; one that says nearly the same replaces the old one. Notes that look like a password or key are refused. Memory & Skills shows and deletes them, and the same box turns them off.
+
+**5. Another name for the same button.** In Calculator the AI gave the number of Nine with the name "8". The name should have won, but nobody knew that "8" is "Eight". `spoken` in `listing.rs` now treats digits and their words as the same, and + - * / = as Plus, Minus, Multiply, Divide, Equals.
+
+**6. A tool that does not exist.** Every request says "use open_url", but that is an intent of the tool `semantic_action`. An AI that called a tool of that name was turned down and asked again, and the log said nothing. `native` in `tools.rs` now reads such a call as what it means. It is the likely reason why two spoken tasks lost two answers each at the start, but that was not proven. Every answer that is turned down now has a line in the log: `The AI's answer could not be used, so it is asked again.`
+
+**7. Names you say.** Memory & Skills has a box for names that speech recognition gets wrong. `Names.cs` puts one in where something was heard that is spelled and sounds much like it ("Fredge Report", "Naboo"). Web addresses stay as heard. The list is in `gui-state.json` (`names`) and is not sent anywhere by itself.
+
+**8. Sums in one go.** The AI pressed the buttons of Calculator one by one, lost its place and got 4837 x 26 - 1459 wrong four times out of four. `HINTS` in `pace.rs` now says to enter a number, a sum or a word in one go with text, and to clear a calculator with Escape (Delete and Backspace may bring up a card).
+
+**9. What a card is about.** The log said only that a card came up. It now says `Asks the user first: key Delete.` or the like, from `asked_for` in `gate.rs`. Typed words stay out of it. The rules for cards are unchanged.
+
+**10. A star switched on and off.** Both models tried went on clicking a star that was already right, until the task paused after 8 repeated actions. `flip.rs` now says which of the two states it is in: as before the first click, or as the first click made it. Once it has gone around, further clicks are refused in the second state, until something else is done.
+
+**11. "HTTP 200" and then nothing.** The service accepted a question and sent nothing for the rest of the minute, and the task paused. The second request on a new connection (`begin_twice_if_silent` in `transport.rs`) now waits for the first piece of the answer and not just for the "200". An answer that stops in the middle for 20 seconds or more counts as a lost connection and is asked for again.
+
+**12. GPT-6.1 Terra against GPT-6 Luna** (this version before points 10 and 11, speed Fastest, two rounds each of `course`, `table` and `inbox`; `calc` twice for Terra and three times for Luna). Terra had every result right in 8 of 8 runs, though one of them ended with the pause of point 10 (so did one of Luna's). Luna had 7 of 9: one wrong row in the table, and the frozen connection of point 11, which was not the model's fault. Both were about equally fast. Terra costs ten times as much for each word. This is a small test.
+
+**What was not changed.** On the same course there was a quiz against the clock: ten seconds for each part of a crossbow. Many clicks there were held back because the question had already changed. That is right, since the click would have hit an answer to another question. Lessons and tests of a safety course are for the person who takes it.
+
 ## 6. Behavior you must not break
 
 - **Only Stop, Shift+Space, Escape and Ctrl+Alt+Shift+Escape end a run**, besides closing the program or switching to Voice Mode. Moving or clicking the mouse must not.
@@ -610,8 +738,9 @@ Important settings:
 
 | Choice | Model | Time for 8 computer-voice sentences |
 |---|---|---|
-| Small (default) | `ggml-base-q5_1` | 0.8 to 1.8 s each, all correct |
-| Large | `ggml-large-v3-turbo-q5_0` | 1.8 to 5.2 s each, all correct |
+| Parakeet (default when installed) | `tdt-0.6b-v2-q8_0` | 0.3 s for one sentence, see section 5z |
+| Whisper Small | `ggml-base-q5_1` | 0.8 to 1.8 s each, all correct |
+| Whisper Large | `ggml-large-v3-turbo-q5_0` | 1.8 to 5.2 s each, all correct |
 | Online | `mistralai/voxtral-small-transcribe-3-1` through OpenRouter | not tried yet |
 
 Measured on one laptop without a separate graphics card. A computer voice is easier than a person, so do not read these as real accuracy.
@@ -658,6 +787,10 @@ Fixed in 0.7.0.15, mostly found by checking the Linux bug list (`docs/linux-0.8.
 
 ## 10. Not tested yet
 
+- **The new start of speech (section 5z) in a noisy room and with other microphones.** Tested with six recordings of one person and made-up noise. If it reacts to sounds nobody made as speech, look for "Ignored background noise" and odd "Heard" lines.
+- **Parakeet on other PCs,** above all older processors.
+- **0.7.0.36 on real websites.** Its fixes were tried on 15 tasks on practice pages and in Windows programs, with one model. Watch above all: clicks held back or refused although they were right ("Not clicked" in the log), and whether the words after a `/` in the list belong to the right button.
+- **"If stuck", the stronger model,** with a real service. Only tested with a made-up one.
 - **The changes of 0.7.0.25 with a real AI model,** above all typing on after a click without a visible effect. Watch for text in a wrong place.
 - **The click ring with a real AI model:** whether it corrects misses, and whether any model clicks on the ring or talks about it.
 - **The check at the end with real models.** It was tested with a made-up AI. Watch whether a model repeats something that was already done, such as pressing Submit again.
@@ -754,11 +887,18 @@ The plan, with its stages, is in `DeskDive-Source/docs/linux-app.md`. The goal i
 | 3. Window (`linux-app`) | Built by another assistant as 0.8.0.3 and started on Debian 13. No AI task has been run |
 | 4. Pill and stop keys, Memory & Skills, Repeat | Built by another assistant as 0.8.0.4 and started on Debian 13. No AI task has been run |
 | 5. Voice and Teach | Built by another assistant as 0.8.0.5 and started on Debian 13. No AI task has been run. Its notes are in `PROGRESS.md` on that branch |
-| 6 and 7. Package, then Windows on the same code | Not started |
+| All of it brought up to Windows 0.7.0.35 | Done as 0.8.0.10. Compiles for Linux, and its tests pass on Windows. First started on the owner's Linux computer on 2026-12-22: the window opens. **No AI task has been seen working yet** |
+| 6 and 7. Installer with a menu entry, then Windows on the same code | Not started |
 
 - Main target: Linux Mint 21 or newer, Cinnamon, X11. Not yet run on a Mint computer. On native Wayland the engine sees the screen but cannot click.
 - Build with `linux/build.sh`, package with `linux/package.sh <new folder>`. The build runs on Windows with Zig and cargo-zigbuild; `linux/build.sh` expects them in `~/DeskPilot-LinuxTools`.
-- The number is in `linux/VERSION`, separate from the Windows number. 0.8.0.9 is the newest. By the owner's decision of 2026-12-22 new work goes into Windows only; Linux follows later. It has the speed work of the Windows version (Speed box, waiting for the page, several steps per answer, short commands) and remembers earlier requests and how tasks were done. It does not have the click sound, Pause, the grey area over password managers or Shift+Enter in chat programs. `linux-app/src/engine.rs` is still a copy of the DLL's session code, so change both.
+- The number is in `linux/VERSION`, separate from the Windows number. 0.8.0.10 is the newest and has the features of Windows 0.7.0.35. Another Claude continues it on the owner's Linux computer since 2026-12-22, from 0.8.0.11 on, on the branch `linux-work`. Its start sheet is `CLAUDE.md` in the engine repository. Leave `linux-app/`, `linux/` and `src/desktop/x11*` alone until its work was taken over. **Keep the list of what Linux lacks here.** So far: screen recording, downloading the Whisper programs from inside the window, the Utilities buttons, editing the text of presets, minimizing to the tray, and **Show me where** in the tutorial.
+- The run loop exists twice: `engine-dll/src/lib.rs` for the C# window and `linux-app/src/session.rs` for Linux. A change to one of them (endings, double check, held answers, pause) belongs in the other too. The Linux one has tests with a scripted AI.
+- Which C# file belongs to which Rust file: `Program.cs` events, `Card.cs`, `Toggle.cs` -> `ui/flow.rs`; `Debug.cs` -> `activity.rs`, `journal.rs`; `Tour.cs` -> `ui/tour.rs`; `Saber.cs` and the click sound -> `sound.rs`; `RunRecorder.cs` -> `replay.rs`; `History.cs` -> `ui/panels.rs`; `Emergency.cs` -> `watchdog.rs`.
+- Names of buttons come from AT-SPI, the accessibility service of the Linux desktop (`src/desktop/x11/names.rs`, a D-Bus client on the `zbus` library that was there already). DeskPilot switches the service on, and it stays on for the account. Browsers that were open before must be restarted once. GTK 4 programs report no usable places, so there the AI aims by sight.
+- The question before a risky step is a card on the pill (`confirm.rs`). Only a press of a real mouse button counts, told apart by its XInput 2 device.
+- The pill can be large now, and the AI does not see it. While the AI presses a mouse button over it, the pill lets the click through (`reach_behind_pill` in `src/desktop/x11/windows.rs`). A password manager that lies under the pill is still covered.
+- `cargo test --manifest-path linux-app/Cargo.toml -- --ignored pictures` draws the window without a Linux screen, see `linux/DEBUGGING.md`. Look at these pictures after every change to the window: a missing symbol and missing buttons were found that way.
 - `linux/try-deskpilot.sh` is the first test for a person to run. It writes a report file to send back.
 - The Linux engine is built from the same source as the Windows engine, so test both after changing shared code.
 
