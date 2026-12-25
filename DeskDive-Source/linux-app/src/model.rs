@@ -163,6 +163,7 @@ pub struct AppModel {
     pub draft_rules: String,
     pub draft_remember: bool,
     pub draft_ways: Vec<Way>,
+    pub draft_names: String,
     /// Deleted in the open window, not yet saved.
     pub forgotten: BTreeSet<String>,
     pub draft_skills: Vec<(String, String)>,
@@ -185,6 +186,8 @@ pub struct AppModel {
 
     /// The Speed setting, one of `speed::SPEEDS`.
     pub speed: &'static str,
+    /// The model that takes over while the chosen one gets nowhere. Empty: none.
+    pub stronger: String,
 
     // Stage 5 Voice state
     pub speech_choice: SpeechChoice,
@@ -256,6 +259,26 @@ pub struct AppModel {
     pub fake_voice: Option<bool>,
 }
 
+/// Models worth asking when the chosen one gets nowhere. They cost more, but only for a few steps.
+pub const STRONGER_MODELS: [&str; 6] = [
+    "openai/gpt-6.1-terra",
+    "google/gemini-4-neon",
+    "anthropic/claude-sonnet-5.6",
+    "anthropic/claude-opus-5.6",
+    "openai/gpt-6.2-sol",
+    "openai/gpt-6.3-astra",
+];
+
+/// The name of that model at the service in use, or nothing when it cannot take over there.
+pub fn stronger_for(wanted: &str, service: &str, model: &str) -> String {
+    let name = match service {
+        "openrouter" => wanted,
+        "openai" => wanted.strip_prefix("openai/").unwrap_or_default(),
+        _ => "",
+    };
+    if name == model || wanted == model { String::new() } else { name.to_owned() }
+}
+
 /// What to do about clicks that would hit something else, as on Windows.
 pub const CLICK_CHECKS: [(&str, &str, &str); 3] = [
     ("report", "Report wrong clicks", "A click that lands on something else is made and noted in the console."),
@@ -311,7 +334,7 @@ pub fn timestamp_iso() -> String {
 }
 
 /// The time on this computer, for the lists.
-fn local_time() -> String {
+pub fn local_time() -> String {
     let now = now();
     format!("{} {}", now.date, &now.time[..8])
 }
@@ -358,7 +381,16 @@ impl AppModel {
         // Up to 0.8.0.7 there was only a Fast Mode switch. Switched off meant "let the model decide".
         let before = if state.flag("fastMode", true) { "fastest" } else { "careful" };
         let speed = speed::speed(&state.get("pace", before)).id;
-        let speech_choice = SpeechChoice::from_id(&state.get("speechChoice", "small"));
+        let mut speech_choice = SpeechChoice::from_id(&state.get("speechChoice", "small"));
+        // Parakeet is the default wherever it is installed. A choice made after that stays.
+        if !cfg!(test) && crate::whisper::installed(SpeechChoice::Parakeet) && !state.flag("parakeetSeen", false) {
+            state.data.insert("parakeetSeen".into(), true.into());
+            if speech_choice != SpeechChoice::Online {
+                speech_choice = SpeechChoice::Parakeet;
+            }
+        }
+        let stronger = state.get("strongerModel", "");
+        let stronger = STRONGER_MODELS.iter().find(|m| **m == stronger).map(|m| (*m).to_owned()).unwrap_or_default();
         let voice_availability = probe_availability(speech_choice, false);
         let journal = match state_path.parent() {
             Some(dir) => Journal::open(dir.join("logs")),
@@ -427,6 +459,7 @@ impl AppModel {
             draft_rules: String::new(),
             draft_remember: true,
             draft_ways: Vec::new(),
+            draft_names: String::new(),
             forgotten: BTreeSet::new(),
             draft_skills: Vec::new(),
             skills_error: String::new(),
@@ -444,6 +477,7 @@ impl AppModel {
             stop_source: String::new(),
             series_counter: 0,
             speed,
+            stronger,
             speech_choice,
             voice_availability,
             mic_level: 0.0,
@@ -752,7 +786,13 @@ impl AppModel {
         self.state.data.get("learn").and_then(Value::as_bool).unwrap_or(true)
     }
 
+    /// Names that speech recognition gets wrong.
+    pub fn names(&self) -> Vec<String> {
+        crate::names::split(&self.state.get("names", ""))
+    }
+
     fn draft_learned(&mut self) {
+        self.draft_names = self.names().join(", ");
         self.draft_remember = self.remembers();
         self.forgotten.clear();
         self.draft_ways = self.learned().all().unwrap_or_else(|error| {
@@ -818,6 +858,8 @@ impl AppModel {
                 }
                 self.forgotten.clear();
                 self.state.data.insert("learn".into(), self.draft_remember.into());
+                let names = crate::names::split(&self.draft_names).join(", ");
+                self.state.data.insert("names".into(), names.into());
                 self.state.rules = rules;
                 self.state.skills = candidate;
                 self.skills_error.clear();
@@ -1283,6 +1325,7 @@ impl AppModel {
         self.state
             .data
             .insert("pace".into(), json!(self.speed));
+        self.state.data.insert("strongerModel".into(), json!(self.stronger));
         self.state
             .data
             .insert("speechChoice".into(), json!(self.speech_choice.id()));
@@ -1350,6 +1393,23 @@ mod tests {
             "run".into(),
             "--text-only".into()
         ]));
+    }
+
+    #[test]
+    fn a_stronger_model_only_takes_over_where_it_can() {
+        let terra = STRONGER_MODELS[0];
+        assert_eq!(stronger_for(terra, "openrouter", "google/gemini-3.8-flash"), terra);
+        assert_eq!(stronger_for(terra, "openai", "gpt-6-luna"), "gpt-6.1-terra");
+        for (wanted, service, model) in [
+            (terra, "openrouter", terra),
+            (terra, "openai", "gpt-6.1-terra"),
+            (terra, "gemini", "gemini-3.8-flash"),
+            ("anthropic/claude-opus-5.6", "openai", "gpt-6-luna"),
+            ("", "openrouter", "x"),
+        ] {
+            assert_eq!(stronger_for(wanted, service, model), "", "{wanted} {service} {model}");
+        }
+        assert!(STRONGER_MODELS.iter().all(|slug| catalog::MODELS.iter().any(|m| m.slug == *slug)));
     }
 
     #[test]

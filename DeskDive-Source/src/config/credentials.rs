@@ -66,7 +66,7 @@ pub(super) fn io_error(e: io::Error) -> ModelError {
 }
 
 #[cfg(windows)]
-fn owner_acl(path: &Path, create: bool) -> io::Result<()> {
+pub(super) fn owner_acl(path: &Path, create: bool) -> io::Result<()> {
     let script = r#"
     $ErrorActionPreference = 'Stop'
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
@@ -191,8 +191,11 @@ impl EnvFileStore {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
         }
+        // PowerShell is asked only when Windows' own answer is not a clear yes.
         #[cfg(windows)]
-        owner_acl(&self.path, false)?;
+        if !super::rights::only_ours(&file) {
+            owner_acl(&self.path, false)?;
+        }
         let mut source = String::new();
         file.read_to_string(&mut source)?;
         Ok(source)

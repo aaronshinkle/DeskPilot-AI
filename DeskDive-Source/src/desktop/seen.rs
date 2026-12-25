@@ -19,7 +19,10 @@ static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// Lines of pages that the model has in its conversation already.
 static TOLD: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
-/// Whether lines were left out because there were too many at once.
+/// Lines that did not fit yet. They go with the next requests.
+static WAITING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+const MOST_WAITING: usize = 12_000;
+/// Whether lines were left out for good because there were far too many.
 static LEFT: AtomicBool = AtomicBool::new(false);
 
 fn seen() -> std::sync::MutexGuard<'static, Vec<String>> {
@@ -29,9 +32,20 @@ fn seen() -> std::sync::MutexGuard<'static, Vec<String>> {
 pub fn start() {
     seen().clear();
     lines().clear();
+    conversation();
+}
+
+/// The model starts with an empty conversation, also when it goes on with a stopped task. What it was
+/// told before is gone.
+pub(crate) fn conversation() {
     *TOLD.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    waiting().clear();
     LEFT.store(false, Ordering::Relaxed);
     crate::desktop::listing::turned();
+}
+
+fn waiting() -> std::sync::MutexGuard<'static, Vec<String>> {
+    WAITING.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 fn lines() -> std::sync::MutexGuard<'static, Vec<String>> {
@@ -43,27 +57,33 @@ fn lines() -> std::sync::MutexGuard<'static, Vec<String>> {
 pub(crate) fn scrolled(before: &[String], now: &[String]) {
     let mut told = TOLD.lock().unwrap_or_else(|p| p.into_inner());
     let told = told.get_or_insert_default();
-    let mut lines = lines();
+    let (mut lines, mut waiting) = (lines(), waiting());
     let mut size: usize = lines.iter().map(String::len).sum();
+    let mut later: usize = waiting.iter().map(String::len).sum();
     for line in before.iter().chain(now) {
         if told.contains(line) {
             continue;
         }
-        if size + line.len() > PAGE {
+        // A line longer than everything that fits would hold up all the lines after it.
+        let end = (0..=line.len().min(PAGE)).rev().find(|&at| line.is_char_boundary(at)).unwrap_or(0);
+        let stored = if end < line.len() { format!("{}\u{2026}", &line[..end]) } else { line.clone() };
+        if waiting.is_empty() && size + stored.len() <= PAGE {
+            size += stored.len();
+            lines.push(stored);
+        } else if later + stored.len() <= MOST_WAITING {
+            later += stored.len();
+            waiting.push(stored);
+        } else {
             LEFT.store(true, Ordering::Relaxed);
             return;
         }
-        if told.insert(line.clone()) {
-            size += line.len();
-            lines.push(line.clone());
-        }
+        told.insert(line.clone());
     }
-    LEFT.store(false, Ordering::Relaxed);
 }
 
 /// Whether all the text that was scrolled through has gone to the model.
 pub(crate) fn whole() -> bool {
-    !LEFT.load(Ordering::Relaxed) && TOLD.lock().unwrap_or_else(|p| p.into_inner()).as_ref().is_some_and(|told| !told.is_empty())
+    !LEFT.load(Ordering::Relaxed) && waiting().is_empty() && lines().is_empty() && TOLD.lock().unwrap_or_else(|p| p.into_inner()).as_ref().is_some_and(|told| !told.is_empty())
 }
 
 /// `name` was clicked, and the words of the window went from `before` to `now`.
@@ -88,6 +108,19 @@ pub(crate) fn clicked(name: &str, before: &[String], now: &[String]) {
 /// For the next request, once. It stays in the conversation when the picture beside it is taken out.
 pub(crate) fn take() -> Option<String> {
     let page = std::mem::take(&mut *lines());
+    // The next part of what did not fit. One line at least, however long it is.
+    let next: Vec<String> = {
+        let mut waiting = waiting();
+        let mut size = 0;
+        let fits = waiting.iter().take_while(|line| {
+            size += line.len();
+            size <= PAGE || size == line.len()
+        });
+        let count = fits.count();
+        waiting.drain(..count).collect()
+    };
+    // Never both locks here: `scrolled` takes them the other way round.
+    *lines() = next;
     let lines = std::mem::take(&mut *seen());
     let page = (!page.is_empty()).then(|| {
         format!(
@@ -130,12 +163,34 @@ mod tests {
         assert_eq!(text.matches("Town 15 ").count(), 1);
         scrolled(&part(12, 32), &part(0, 20));
         assert!(take().is_none(), "nothing new on the way back");
-        // More than fits comes with the next scroll.
+        // More than fits comes with the next requests, and until then the text is not whole.
         start();
         scrolled(&part(0, 200), &[]);
-        assert!(take().unwrap().len() < 2700);
-        scrolled(&part(0, 200), &[]);
-        assert!(!take().unwrap().contains("Town 0 "));
+        assert!(take().unwrap().len() < 2700 && !whole());
+        scrolled(&part(195, 205), &[]);
+        assert!(!whole(), "a short part does not make up for what is missing");
+        let mut rest = String::new();
+        while let Some(more) = take() {
+            assert!(more.len() < 2700 && !more.contains("Town 0 "));
+            rest += &more;
+        }
+        assert!(whole() && rest.contains("Town 199 ") && rest.contains("Town 204 "));
+        // One endless line comes cut, and the lines after it still come.
+        start();
+        let long = ["\u{fc}".repeat(5000), "After it".to_string()];
+        scrolled(&long, &[]);
+        let first = take().unwrap();
+        assert!(first.len() < 2700, "{}", first.len());
+        let mut rest = first;
+        while let Some(more) = take() {
+            rest += &more;
+        }
+        assert!(rest.contains("After it"), "{rest}");
+        // A stopped task goes on with an empty conversation: all of it is told again.
+        conversation();
+        assert!(!whole());
+        scrolled(&part(0, 5), &[]);
+        assert!(take().unwrap().contains("Town 0 "));
         start();
     }
 

@@ -1,6 +1,6 @@
 # DeskPilot AI: where we are, and how it compares with Hover
 
-Version 0.7.0.40, 23 December 2026. The short sheet. How everything works is in `HANDOFF.md`, finding a fault is in `DEBUGGING.md`.
+Version 0.7.0.42, 24 December 2026. The short sheet. How everything works is in `HANDOFF.md`, finding a fault is in `DEBUGGING.md`.
 
 ## In short
 
@@ -74,7 +74,11 @@ The owner then ran 0.7.0.30 on the course website that had given the most troubl
 
 0.7.0.40: a task typed right after another one starts in the page and not in the pill. The AI is told when it only scrolls back and forth or presses two buttons in a circle. DeskPilot keeps short notes for each website about how to get on there. You can list names that speech recognition gets wrong (section 5aa).
 
-Next: shorter waits and a quicker start of each task. Be careful with the waits: on pages with sliding sections some were already too short. The program now writes down how long it waited and why, so do a few tasks with it first.
+0.7.0.41: a search through the whole program for faults. About 15 small ones are fixed, none was serious (section 5ab).
+
+0.7.0.42: a task starts up to about 0.4 seconds sooner, and its first picture is taken only when the page is in front (section 5ac).
+
+The waits after each action were measured and left as they are: they are short, and most of each step is the AI's answer (section 5ac).
 
 ## Hover has it, and we leave it out
 

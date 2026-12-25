@@ -3,11 +3,11 @@
 
 use x11rb::protocol::{
     shape::{ConnectionExt as _, SK, SO},
-    xproto::{ClipOrdering, MapState},
+    xproto::{ClipOrdering, GrabMode, GrabStatus, MapState},
 };
 
 use super::*;
-use crate::desktop::private;
+use crate::desktop::{private, terminal};
 
 /// The window in front.
 pub(super) struct Front {
@@ -145,6 +145,65 @@ impl X11Desktop {
         Ok(there != x11rb::NONE && there == self.outermost(front.window)?)
     }
 
+    pub(super) fn open_terminals(&self) -> Arc<[Window]> {
+        let open = self.enumerate_windows().unwrap_or_default().into_iter();
+        let is_one = |name: &Option<String>| name.as_deref().is_some_and(terminal::is_one);
+        open.filter(|w| is_one(&w.app) || is_one(&w.class)).filter_map(|w| w.id.parse().ok()).collect()
+    }
+
+    /// The keyboard would reach a terminal that is not part of the task.
+    pub(super) fn spared_in_front(&self) -> bool {
+        terminal::closed()
+            && !self.terminals.is_empty()
+            && self.front().is_some_and(|front| self.terminals.contains(&front.window))
+            && !self.menu_open()
+    }
+
+    /// The mouse would press on such a terminal, or on its title bar.
+    pub(super) fn spared_at_pointer(&self) -> bool {
+        let hit = || -> XResult<bool> {
+            let pointer = self.conn.query_pointer(self.root)?.reply()?;
+            let (x, y) = (pointer.root_x, pointer.root_y);
+            if self.pill_at(x.into(), y.into()).is_some() {
+                // The click goes to what is behind the pill.
+                return Ok(self.front().is_some_and(|front| {
+                    self.terminals.contains(&front.window) && front.bounds.contains(x.into(), y.into())
+                }));
+            }
+            let there = pointer.child;
+            for &window in self.terminals.iter() {
+                // One that was closed since then has no answer.
+                if there != x11rb::NONE && self.outermost(window).is_ok_and(|frame| frame == there) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        terminal::closed() && !self.terminals.is_empty() && hit().unwrap_or(false) && !self.menu_open()
+    }
+
+    /// The menu of the desktop is no window of its own: the terminal behind it still counts as the
+    /// one in front. But while a menu is open, it holds the keyboard.
+    fn menu_open(&self) -> bool {
+        let ask = || -> XResult<bool> {
+            let status = self
+                .conn
+                .grab_keyboard(true, self.root, x11rb::CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)?
+                .reply()?
+                .status;
+            if status == GrabStatus::SUCCESS {
+                self.conn.ungrab_keyboard(x11rb::CURRENT_TIME)?.check()?;
+            }
+            Ok(status == GrabStatus::ALREADY_GRABBED)
+        };
+        ask().unwrap_or(false)
+    }
+
+    pub(super) fn refuse(&self) -> DesktopError {
+        crate::diary::note("Not done: the AI wanted to use a terminal that was open before the task.");
+        DesktopError::InvalidInput(terminal::REFUSED.into())
+    }
+
     /// The visible parts of all password manager windows, in screen pixels.
     pub(super) fn private_areas(&self) -> XResult<Vec<Rect>> {
         let conn = &*self.conn;
@@ -214,6 +273,98 @@ impl X11Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On a hidden desktop with a window manager and one open terminal, never on a person's own:
+    /// it presses keys. DESKPILOT_HIDDEN_DESKTOP must name that display.
+    #[tokio::test]
+    #[ignore = "needs a hidden Cinnamon desktop with an open terminal"]
+    async fn an_open_terminal_is_left_alone_and_the_pill_stays_above() {
+        use crate::desktop::{CaptureRequest, DesktopBackend, NormPoint, Primitive};
+        use x11rb::wrapper::ConnectionExt as _;
+        assert_eq!(std::env::var("DESKPILOT_HIDDEN_DESKTOP").unwrap(), std::env::var("DISPLAY").unwrap());
+        let nap = |ms| tokio::time::sleep(std::time::Duration::from_millis(ms));
+        terminal::guard(true);
+        let desktop = X11Desktop::new().unwrap();
+        assert_eq!(desktop.terminals.len(), 1);
+        let bounds = desktop.front().unwrap().bounds;
+        let chord = |keys: &[&str]| Primitive::Key { chord: keys.iter().map(|k| k.to_string()).collect() };
+        let act = async |primitive| {
+            let id = desktop.observe(CaptureRequest::default()).await.unwrap().observation_id;
+            let done = desktop.apply(id, primitive, Default::default()).await;
+            nap(900).await;
+            done.map(|_| ()).map_err(|e| e.to_string())
+        };
+        let refused = |done: Result<(), String>| assert!(done.unwrap_err().contains("open before the task"));
+        refused(act(chord(&["Ctrl", "c"])).await);
+        refused(act(chord(&["Ctrl", "Shift", "t"])).await);
+        refused(act(chord(&["Alt", "F4"])).await);
+        refused(act(Primitive::Text("exit\n".into())).await);
+        let screen = desktop.monitors().unwrap()[0].bounds;
+        let click = |x, y| Primitive::Click {
+            point: NormPoint::from_pixel(screen, x, y).unwrap(),
+            button: MouseButton::Left,
+            count: 1,
+        };
+        let middle = bounds.x + bounds.width as i32 / 2;
+        refused(act(click(middle, bounds.y + 60)).await);
+        refused(act(click(middle, bounds.y - 8)).await);
+
+        // The menu over it is not the terminal.
+        act(chord(&["Super"])).await.unwrap();
+        assert!(desktop.menu_open());
+        act(Primitive::Text("calc".into())).await.unwrap();
+        act(chord(&["Escape"])).await.unwrap();
+        if desktop.menu_open() {
+            act(chord(&["Escape"])).await.unwrap();
+        }
+        assert!(!desktop.menu_open());
+
+        // The pill: hidden for a picture and shown again, it is still above and takes no keys.
+        let (conn, pill) = (&*desktop.conn, desktop.conn.generate_id().unwrap());
+        let looks = xproto::CreateWindowAux::new().background_pixel(0xff0000);
+        conn.create_window(0, pill, desktop.root, 300, 100, 200, 40, 0, xproto::WindowClass::INPUT_OUTPUT, 0, &looks)
+            .unwrap();
+        conn.change_property8(xproto::PropMode::REPLACE, pill, AtomEnum::WM_NAME, AtomEnum::STRING, b"pill").unwrap();
+        stay_above(conn, pill, &[]).unwrap();
+        conn.map_window(pill).unwrap().check().unwrap();
+        nap(500).await;
+        let registration = ExternalPillRegistration::register(pill).unwrap();
+        let hook = ScreenKey::new(desktop.screen, desktop.root).huds().windows[0].hook.clone();
+        let above = state_atom(conn, "_NET_WM_STATE_ABOVE").unwrap();
+        let is_above = || window_states(conn, pill).unwrap().contains(&above);
+        for _ in 0..3 {
+            hook(true).unwrap();
+            nap(100).await;
+            hook(false).unwrap();
+            nap(500).await;
+            assert!(is_above());
+            assert_ne!(desktop.front().unwrap().window, pill, "the pill took the keyboard");
+        }
+        // Whatever else takes it down, it comes back.
+        conn.unmap_window(pill).unwrap().check().unwrap();
+        nap(200).await;
+        conn.map_window(pill).unwrap().check().unwrap();
+        nap(500).await;
+        assert!(!is_above());
+        registration.keep_above();
+        nap(300).await;
+        assert!(is_above());
+        drop(registration);
+        conn.destroy_window(pill).unwrap().check().unwrap();
+        nap(500).await;
+
+        // A terminal of its own, and later the old one because the person speaks of it.
+        assert!(std::process::Command::new("gnome-terminal").status().unwrap().success());
+        nap(2500).await;
+        assert!(!desktop.terminals.contains(&desktop.front().unwrap().window));
+        act(Primitive::Text("echo own\n".into())).await.unwrap();
+        act(chord(&["Alt", "F4"])).await.unwrap();
+        nap(1000).await;
+        refused(act(Primitive::Text("echo no\n".into())).await);
+        terminal::heard("Type it into the terminal");
+        act(Primitive::Text("echo yes > said\n".into())).await.unwrap();
+        terminal::guard(false);
+    }
 
     #[test]
     fn only_what_shows_of_a_password_manager_is_covered() {

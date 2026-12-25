@@ -1045,7 +1045,7 @@ fn capabilities_for(engine: EnginePresetId, protocol: WireProtocol) -> Capabilit
     }
 }
 
-fn resolve_tariff(
+pub(in crate::models) fn resolve_tariff(
     engine: EnginePresetId,
     model: Option<&str>,
     disclosure: DisclosureTier,

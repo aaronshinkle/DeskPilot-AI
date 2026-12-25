@@ -108,7 +108,9 @@ internal sealed partial class Program {
             list.Children.Add(card);
         }
     }catch(Exception ex){note.Text="The remembered tasks could not be read: "+Preview(ex.Message,120);}
-    Btn(d,"BtnForgetAll").Click+=(x,y)=>{foreach(var w in Ways())gone.Add(RunStats.Str(w,"task"));list.Children.Clear();empty();note.Text="All forgotten here. Click Save to keep that change.";};
+    Btn(d,"BtnForgetAll").Click+=(x,y)=>{
+        try{foreach(var w in Ways())gone.Add(RunStats.Str(w,"task"));}catch(Exception ex){note.Text="The list cannot be read right now: "+ex.Message;return;}
+        list.Children.Clear();empty();note.Text="All forgotten here. Click Save to keep that change.";};
     empty();return gone;
  }
  void EditSkills(){

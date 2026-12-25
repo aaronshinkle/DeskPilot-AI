@@ -1576,7 +1576,7 @@ impl Session {
                     .into())
                 } else {
                     args.map_err(tools::ToolError::from)
-                        .and_then(|args| tools::checked(self.motor, tool, args, false))
+                        .and_then(|args| tools::checked(self.motor, tool, tools::noted(args), false))
                         .map(|(update, _)| update)
                 };
             batch.push((id, name, update));

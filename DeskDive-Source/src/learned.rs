@@ -208,6 +208,16 @@ impl Listener {
         (shown, self.how.take())
     }
 
+    /// An action follows. A line that was begun ends here, also without a line break: the next words
+    /// belong to another answer.
+    pub fn pause(&mut self) -> String {
+        if self.inside.is_none() {
+            return String::new();
+        }
+        let line = std::mem::take(&mut self.held);
+        self.take(&line)
+    }
+
     /// The line without the mark. Words meant for the program may stand behind it.
     fn take(&mut self, line: &str) -> String {
         let mark = self.inside.take();
@@ -245,7 +255,7 @@ fn undecided(text: &str) -> usize {
 
 /// The request as the user wrote it, without what the window added.
 fn own_words(text: &str) -> &str {
-    ["\nFor this task keep using tools", "\n(This is ", "\n(Text on the screen"]
+    ["\nFor this task keep using tools", "\n(This is ", "\n(DeskPilot looked: ", "\n(DeskPilot counted ", "\n(Text on the screen"]
         .iter()
         .filter_map(|added| text.find(added))
         .min()
@@ -480,6 +490,11 @@ mod tests {
         assert_eq!(listener.site().as_deref(), Some("Open the sections first."));
         let (rest, how) = listener.end();
         assert_eq!((shown + &rest, how.as_deref()), ("Going on.\nTASK_COMPLETE".into(), Some("Press N now.")));
+        // Without a line break before a click, the next answer is not part of the note.
+        assert_eq!(listener.hear("SITE_NOTE: Open every section before Next."), "");
+        assert_eq!(listener.pause(), "");
+        assert_eq!(listener.site().as_deref(), Some("Open every section before Next."));
+        assert_eq!(listener.hear("The total is 42 euros.\n") + &listener.pause(), "The total is 42 euros.\n");
     }
 
     #[test]

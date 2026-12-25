@@ -63,6 +63,7 @@ fn noise(text: &str) -> bool {
         || matches!(
             words.as_str(),
             "" | "you" | "thank you" | "thanks for watching" | "thank you for watching" | "bye"
+                | "uh" | "um" | "hmm" | "mhm" | "mm hmm"
         )
 }
 

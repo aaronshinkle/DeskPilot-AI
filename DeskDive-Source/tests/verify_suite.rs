@@ -127,7 +127,8 @@ mod launch {
                 match self.case {
                     Case::Cold if first => return Ok(Some(vec![])),
                     Case::Cold => self.io.window.store(0x20, Ordering::SeqCst),
-                    Case::Ambiguous => return Ok(Some(vec![candidate("0x10"), candidate("0x20")])),
+                    // Neither is in front. One that is would simply count.
+                    Case::Ambiguous => return Ok(Some(vec![candidate("0x20"), candidate("0x30")])),
                     Case::EnumerationFailed => {
                         return Err(DesktopError::Backend("EnumWindows failed".into()));
                     }
@@ -200,6 +201,14 @@ mod launch {
             )
             .unwrap();
             fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+            // And its own list of programs, whatever is installed on this computer.
+            let programs = dir.path().join("applications");
+            fs::create_dir(&programs).unwrap();
+            fs::write(
+                programs.join("wanted.desktop"),
+                format!("[Desktop Entry]\nType=Application\nName={target}\nExec=wanted\n"),
+            )
+            .unwrap();
             let output = tokio::process::Command::new(env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -207,6 +216,9 @@ mod launch {
                     "--nocapture",
                 ])
                 .env("PATH", dir.path())
+                .env("HOME", dir.path())
+                .env("XDG_DATA_HOME", dir.path())
+                .env("XDG_DATA_DIRS", dir.path())
                 .env(LOG, dir.path().join("launches"))
                 .output()
                 .await
@@ -219,7 +231,7 @@ mod launch {
             );
             assert_eq!(
                 fs::read_to_string(dir.path().join("launches")).unwrap(),
-                format!("{target}\n")
+                "wanted\n"
             );
             return;
         };

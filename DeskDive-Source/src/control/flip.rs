@@ -45,7 +45,7 @@ pub(super) fn flipped(name: Option<&str>, at: (i32, i32), listed: bool, before: 
     let last = last.as_mut()?;
     let at = last.at;
     let count = last.looks.len();
-    let back = alike(&last.looks[count - 2], after, at) && !alike(&last.looks[count - 1], after, at);
+    let back = returned(&last.looks[count - 2], &last.looks[count - 1], after, at);
     last.looks.push(after.clone());
     if last.looks.len() > 3 {
         last.looks.remove(0);
@@ -98,13 +98,29 @@ fn only_there(a: &Observation, b: &Observation, at: (i32, i32)) -> bool {
     elsewhere <= STRAY
 }
 
+/// Rounded edges can be painted a little differently.
+const STRAY: usize = 10;
+
+/// Whether it looks as it did two pictures ago and not as in the last one. Before the first click the
+/// mouse was not on it yet, and many buttons get another edge under the mouse. That is little beside
+/// what the click itself changes.
+fn returned(first: &Observation, last: &Observation, now: &Observation, at: (i32, i32)) -> bool {
+    let (Some(back), Some(step)) = (different(first, now, at), different(last, now, at)) else {
+        return false;
+    };
+    step > STRAY && (back <= STRAY || back * 6 <= step)
+}
+
 fn alike(a: &Observation, b: &Observation, at: (i32, i32)) -> bool {
+    different(a, b, at).is_some_and(|count| count <= STRAY)
+}
+
+/// How many points around the place look different. None: the pictures cannot be compared.
+fn different(a: &Observation, b: &Observation, at: (i32, i32)) -> Option<usize> {
     /// Half the size of what is compared: a button and its text.
     const AROUND: (i32, i32) = (70, 24);
-    /// Rounded edges can be painted a little differently.
-    const STRAY: usize = 10;
     if a.bounds != b.bounds || a.frame.dimensions() != b.frame.dimensions() || a.bounds.width == 0 {
-        return false;
+        return None;
     }
     let scale = a.frame.width() as f32 / a.bounds.width as f32;
     let middle = (((at.0 - a.bounds.x) as f32 * scale) as i32, ((at.1 - a.bounds.y) as f32 * scale) as i32);
@@ -118,7 +134,7 @@ fn alike(a: &Observation, b: &Observation, at: (i32, i32)) -> bool {
             different += usize::from((0..3).any(|i| one[i].abs_diff(two[i]) > 24));
         }
     }
-    different <= STRAY
+    Some(different)
 }
 
 #[cfg(test)]
@@ -181,5 +197,21 @@ mod tests {
         forget();
         assert!(flipped(Some("+"), at, true, &look(false, 3), &look(false, 2)).is_none());
         assert!(flipped(None, at, true, &look(true, 0), &look(false, 0)).is_none());
+        // A whole button that changes its colour, with an edge that appears with the mouse.
+        forget();
+        let button = |lit: bool, edge: bool| {
+            let mut seen = look(false, 0);
+            let frame = std::sync::Arc::make_mut(&mut seen.frame);
+            for (x, y) in (140..260).flat_map(|x| (120..180).map(move |y| (x, y))) {
+                let line = edge && (x < 142 || x > 257);
+                frame.put_pixel(x, y, if line { Rgba([0, 0, 0, 255]) } else if lit { Rgba([255, 204, 51, 255]) } else { Rgba([221, 221, 221, 255]) });
+            }
+            seen
+        };
+        assert!(flipped(Some("Lamp"), at, true, &button(false, false), &button(true, true)).is_none());
+        assert!(flipped(Some("Lamp"), at, true, &button(true, true), &button(false, true)).unwrap().ends_with(AS_BEFORE));
+        assert!(flipped(Some("Lamp"), at, true, &button(false, true), &button(true, true)).unwrap().ends_with(AS_CLICKED));
+        assert_eq!(done_already(Some("Lamp"), at, true), Some(SETTLED));
+        forget();
     }
 }

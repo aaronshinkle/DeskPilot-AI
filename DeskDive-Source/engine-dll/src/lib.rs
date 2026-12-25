@@ -140,6 +140,7 @@ pub unsafe extern "C" fn dp_start(
  let rt=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|_|"runtime")?;
  rt.block_on(session(&r,path.into(),text,notes,rx,stop))
  }));
+ deskdive::control::forget_clicks();
  for text in deskdive::diary::rest(){r.emit(json!({"event":"log","text":text}));}
  match result {
  Ok(Ok(outcome))=>r.finish(outcome),

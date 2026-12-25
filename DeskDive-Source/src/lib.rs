@@ -20,6 +20,7 @@ pub mod models;
 pub mod overlay;
 pub mod ledger;
 pub mod pace;
+mod parts;
 pub mod recording;
 pub mod report;
 pub mod steps;

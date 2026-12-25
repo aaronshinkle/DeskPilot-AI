@@ -4,7 +4,11 @@ use crate::{
     front,
     model::{HealthLevel, HealthStatus},
     session::{self, Job, Listener},
-    voice::{LiveVoiceOp, ONLINE_SPEECH_NAME, ONLINE_SPEECH_TOML, SpeechChoice, whisper_url},
+    voice::{
+        LOCAL_SPEECH_NAME, LOCAL_SPEECH_TOML, LiveVoiceOp, ONLINE_SPEECH_NAME, ONLINE_SPEECH_TOML,
+        SpeechChoice, whisper_url,
+    },
+    whisper,
     watchdog::StopTrigger,
 };
 use base64::Engine as _;
@@ -166,6 +170,47 @@ pub fn apply_provider_model(service_id: &str, model_slug: &str) -> Result<String
     )
     .map_err(|e| format!("assign brain route: {e}"))?;
     Ok(format!("Saved {}/{} to {}", svc.id, model, path.display()))
+}
+
+/// Writes one number or yes/no under [control]. The rest of the file stays as it is, and the file
+/// before the change is kept beside it.
+pub fn set_control(key: &str, value: &str) -> Result<(), String> {
+    let (path, _) = ensure_config()?;
+    let old = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let new = with_control(&old, key, value)?;
+    fs::write(path.with_extension("toml.before-change"), &old).map_err(|e| e.to_string())?;
+    deskpilot_app_core::file::write(&path, new.as_bytes()).map_err(|e| e.to_string())
+}
+
+fn with_control(old: &str, key: &str, value: &str) -> Result<String, String> {
+    let line = format!("{key} = {value}");
+    let mut lines: Vec<String> = old.lines().map(str::to_owned).collect();
+    let bare = |l: &str| l.split('#').next().unwrap_or_default().trim().to_owned();
+    let is_key = |l: &str| l.trim_start().strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with('='));
+    if let Some(head) = lines.iter().position(|l| bare(l) == "[control]") {
+        let end = lines.iter().skip(head + 1).position(|l| bare(l).starts_with('[')).map_or(lines.len(), |n| head + 1 + n);
+        match (head + 1..end).find(|n| is_key(&lines[*n])) {
+            Some(at) => lines[at] = line,
+            None => lines.insert(head + 1, line),
+        }
+    } else {
+        lines.push(format!("\n[control]\n{line}"));
+    }
+    let new = lines.join("\n") + "\n";
+    // Never leave a file behind that the engine cannot read.
+    AppConfig::from_toml_str(&new).map_err(|e| format!("the settings file was left as it is: {e}"))?;
+    Ok(new)
+}
+
+#[cfg(test)]
+#[test]
+fn the_timeout_is_written_without_touching_the_rest() {
+    let old = "version = 1\n[control]\nshell_confirm = \"never\" # mine\n[ui]\nmotion_trail = true\n";
+    let new = with_control(old, "model_timeout_secs", "90").unwrap();
+    assert!(new.contains("[control]\nmodel_timeout_secs = 90\nshell_confirm = \"never\" # mine\n[ui]"));
+    let again = with_control(&new, "model_timeout_secs", "45").unwrap();
+    assert_eq!(again, new.replace("= 90", "= 45"));
+    assert!(with_control("version = 1\n", "model_timeout_secs", "60").unwrap().contains("[control]\nmodel_timeout_secs = 60"));
 }
 
 /// Returns which services currently have a saved credential or env var (NEVER returns any secret).
@@ -338,6 +383,10 @@ pub struct RunPace {
     pub effort: String,
     pub route: &'static str,
     pub step_groups: bool,
+    /// The model that takes over while the chosen one gets nowhere. Empty: none.
+    pub stronger: String,
+    /// Names the person says that speech recognition gets wrong.
+    pub names: Vec<String>,
     /// Where to remember how tasks were done. None while that is off.
     pub learned: Option<PathBuf>,
     /// The folder for pictures of this run. None while that is off.
@@ -406,6 +455,8 @@ impl RunPace {
             effort: speed::effort(speed, levels, service),
             route: speed::route(speed),
             step_groups: speed::step_groups(speed),
+            stronger: String::new(),
+            names: Vec::new(),
             learned: None,
             replay: None,
             extras: Extras::default(),
@@ -418,6 +469,7 @@ impl RunPace {
             app.control.action_block_enabled = true;
         }
         pace::choose(&self.effort, self.route);
+        pace::stronger(&self.stronger);
         pace::apply(app, &self.effort);
         self.extras.apply(app);
     }
@@ -624,6 +676,11 @@ impl ActiveRun {
                     let online = voice && speech_choice == SpeechChoice::Online;
                     let mut app = AppConfig::from_toml_str(&if online {
                         format!("{raw_toml}\n{ONLINE_SPEECH_TOML}")
+                    } else if voice {
+                        if let Some(note) = whisper::ensure(speech_choice)? {
+                            emit(EngineEvent::Note("VOICE", note));
+                        }
+                        format!("{raw_toml}\n{LOCAL_SPEECH_TOML}")
                     } else {
                         raw_toml
                     })
@@ -635,10 +692,17 @@ impl ActiveRun {
                         app.routing.speech = RoleRoute::Named("disabled".into());
                     } else if online {
                         app.routing.speech = RoleRoute::Named(ONLINE_SPEECH_NAME.into());
-                    } else if let Some(local) = whisper_url()
-                        && let Some(provider) = app.providers.get_mut(app.routing.speech.provider())
-                    {
-                        provider.endpoint = Some(local);
+                    } else {
+                        // Many settings files say "disabled" here: they are made for typed tasks.
+                        if app.routing.speech.provider() == "disabled" {
+                            app.routing.speech = RoleRoute::Named(LOCAL_SPEECH_NAME.into());
+                        }
+                        if let Some(local) = whisper_url()
+                            && let Some(provider) =
+                                app.providers.get_mut(app.routing.speech.provider())
+                        {
+                            provider.endpoint = Some(local);
+                        }
                     }
                     if voice {
                         app.control.min_silence_ms = app.control.min_silence_ms.max(1400);
@@ -668,9 +732,12 @@ impl ActiveRun {
                         .map_err(|e| format!("model setup: {e}"))?;
                     if voice {
                         let tell = tell.clone();
+                        let note = tell.clone();
                         models.speech = Arc::new(Listener {
                             inner: models.speech,
+                            names: run_pace.names.clone(),
                             heard: Arc::new(move |text| tell(EngineEvent::Heard(text))),
+                            note: Arc::new(move |text| note(EngineEvent::Note("VOICE", text))),
                         });
                     }
 
@@ -678,6 +745,8 @@ impl ActiveRun {
                         return Ok(("stopped".to_owned(), "Stopped before start.".to_owned()));
                     }
 
+                    // Before the desktop is opened: it notes which terminals are there.
+                    desktop::terminal::guard(true);
                     let desk: Arc<dyn DesktopBackend> = desktop::platform_desktop()
                         .map_err(|e| format!("desktop unavailable: {e}"))?;
                     *desktop_worker.lock().unwrap() = Some(desk.clone());

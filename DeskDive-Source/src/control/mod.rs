@@ -26,6 +26,15 @@ mod swing;
 pub mod validation;
 mod work;
 
+/// What the last clicks did belongs to one task: the same click can be exactly right at the start
+/// of the next one. The pictures kept for it are large.
+pub fn forget_clicks() {
+    flip::forget();
+    circle::forget();
+    swing::step(None);
+    follow::forget();
+}
+
 /// A short request the engine carries out itself, such as "next tab". It must arrive without additions.
 pub fn instant_command(text: &str) -> bool {
     instant::known(text)
@@ -991,4 +1000,16 @@ impl ControlHandle {
     pub async fn stop(&self) -> Result<(), ControlError> {
         ask(&self.controls, Control::Stop).await
     }
+}
+
+/// A new request begins. What was clicked for the one before says nothing about it: "turn it on" and
+/// then "turn it off" click the same switch, and both are meant.
+pub(crate) fn new_task() {
+    // The tests of these parts run side by side and share their memory.
+    if cfg!(test) {
+        return;
+    }
+    forget_clicks();
+    crate::desktop::press::disarm();
+    crate::desktop::press::missed(None);
 }

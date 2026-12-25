@@ -8,10 +8,13 @@ mod activity;
 mod confirm;
 mod engine;
 mod front;
+mod hear;
 mod journal;
 mod replay;
 mod model;
+mod names;
 mod pill;
+mod recorder;
 mod session;
 mod sound;
 mod teach;
@@ -19,6 +22,7 @@ mod theme;
 mod ui;
 mod voice;
 mod watchdog;
+mod whisper;
 
 use deskpilot_app_core::state::default_path;
 use model::{APP_VERSION, should_launch_gui};
@@ -52,6 +56,7 @@ fn main() -> ExitCode {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(pill::main_window_title())
+            .with_icon(icon())
             .with_inner_size([960.0, 800.0])
             .with_min_inner_size([720.0, 540.0])
             .with_decorations(true),
@@ -69,4 +74,15 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// The same picture as the Windows version has.
+fn icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../../linux/deskpilot-ai.png")).unwrap_or_default()
+}
+
+#[cfg(test)]
+#[test]
+fn the_icon_can_be_read() {
+    assert_eq!((icon().width, icon().height), (256, 256));
 }

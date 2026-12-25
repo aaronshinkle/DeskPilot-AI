@@ -1,10 +1,10 @@
-# DeskPilot AI developer handoff (0.7.0.40 preview)
+# DeskPilot AI developer handoff (0.7.0.42 preview)
 
 **Something went wrong and you want to know why? Read [DEBUGGING.md](DEBUGGING.md) first.** It works without this file.
 
 Everything you need to build, test and improve DeskPilot AI. Read `README.md` first for what the program does.
 
-**Status (2026-12-23):** preview. 0.7.0.40 is the newest Windows build. It is installed on the owner's PC and in the owner's Dropbox. All 1,475 engine tests pass. The window tests were not run for the final build of 0.7.0.40 (the owner asked to skip them). Several features have never been tried with a real AI model or on other hardware; see section 10 before you rely on them. Quick clicks (section 5g) are on at the owner's with a real Google key. The log shows one request to Google so far. The Linux version is a separate test build and waits; see section 14.
+**Status (2026-12-24):** preview. 0.7.0.42 is the newest Windows build. It is installed on the owner's PC and in the owner's Dropbox. All 1,479 engine and library tests and the window tests in both themes pass, and four practice tasks with GPT-6 Luna (`form`, `submit`, `table`, `calc`, one round) were all done right. Several features have never been tried with a real AI model or on other hardware; see section 10 before you rely on them. Quick clicks (section 5g) are on at the owner's with a real Google key. The log shows one request to Google so far. The Linux version is a separate test build and waits; see section 14.
 
 **If you have ten minutes:** read sections 1, 5, 6 and 10. If you are picking up the work, also read section 15.
 
@@ -698,6 +698,41 @@ All of this comes from the owner's own runs of 23 December 2026.
 **12. GPT-6.1 Terra against GPT-6 Luna** (this version before points 10 and 11, speed Fastest, two rounds each of `course`, `table` and `inbox`; `calc` twice for Terra and three times for Luna). Terra had every result right in 8 of 8 runs, though one of them ended with the pause of point 10 (so did one of Luna's). Luna had 7 of 9: one wrong row in the table, and the frozen connection of point 11, which was not the model's fault. Both were about equally fast. Terra costs ten times as much for each word. This is a small test.
 
 **What was not changed.** On the same course there was a quiz against the clock: ten seconds for each part of a crossbow. Many clicks there were held back because the question had already changed. That is right, since the click would have hit an answer to another question. Lessons and tests of a safety course are for the person who takes it.
+
+## 5ab. A search for faults (0.7.0.41)
+
+The owner asked for a check of the whole program. The logs of two days, every test, all of the window's code and everything we changed in the engine since `266ebc3` were gone through. Code that came with DeskDive unchanged was not read again; the tests cover it. Nothing serious was found. Fixed:
+
+**Engine**
+
+- **What the last clicks did is forgotten when a new task begins** (`control::forget_clicks`, called where `Earlier::ask` says that a request is new). `flip`, `circle`, `swing` and `follow` keep their state for the whole process, so the first click of a new task could be refused with "Not clicked. Your click before this one was on the same thing". The library also calls it after every session: up to seven full pictures stayed in memory. The Linux app should do the same after its session.
+- **Thinking harder ends** (`Effort::note` in `chat.rs`). After two steps without effect one step is thought through. Groups of steps did not count, so with groups every later step stayed at "medium" and slow. `worked()` now decides for `Effort` and `Stronger` alike.
+- **Groups of steps** (`usual_name` in `loose.rs`, `wrong_step` in `tools.rs`). `key` and `text` are read as `press_key` and `type_text`. A group that cannot be read is answered with the number of the wrong step and the names that are allowed. The answer never repeats what the model wrote.
+- **A list number beside `"target": null`** counts as a number.
+- **The stronger model's way of writing positions** is used while it has taken over (`loose::led_by`). Before, its answers were read with the habits of the chosen model.
+- **One endless line** (over 2,400 bytes) stopped `seen::scrolled` for good, so the text after it never reached the AI. It is cut now.
+- **Teach** (`dp_describe`): a refused question leaves an error behind, not the answer to the question before it.
+
+**Window**
+
+- **The right window at the start:** a task typed in the main window goes to the window behind it (`Behind()`), not to the one that was in front when the pill was last clicked. Windows that always stay on top come after ordinary ones.
+- **The end of a run** sets the window back to "ready" even when showing or saving the result fails.
+- **Clear Run History** also empties the History tab. **Forget all** says so when the file cannot be read.
+- **Recording:** the delayed `daemon stop` after a recording is left out when a new one has begun.
+- **Kill Stuck** skips a process that has no start time any more. A replay goes on after a picture that could not be saved.
+- **Tutorial:** four speech choices, and up to ten steps at once with Quick clicks.
+
+Tests for these: `keys_and_text_in_a_group_...`, `the_habits_are_those_...`, `a_stuck_model_thinks_harder_...`, `a_page_is_kept_while_it_is_scrolled`, `a_refused_question_...`, and "cleared history still listed" in the window tests. The choice of the window behind DeskPilot, an error at the end of a run, and the recording fix got their tests in 0.7.0.42.
+
+## 5ac. A quicker start (0.7.0.42)
+
+**1. Who may read the key file.** `EnvFileStore` checks before every read that the key file belongs to the user and that nobody else has rights to it. It did that with PowerShell, about 0.2 seconds each, once per key: about 0.4 of the 0.5 seconds before a task was ready. `only_ours` in `src/config/rights.rs` asks Windows about the open file instead. Its yes means the same as before: the owner is the user, nothing is inherited, every entry names the user. For everything else the PowerShell check still decides, so nothing gets through that was refused before. A test compares both checks on six kinds of files. Not tested: a file that belongs to somebody else, because making one needs admin rights. The same check is used for the memory files of the engine.
+
+**2. The first picture.** The half second also gave DeskPilot's window time to go away. `WaitForPage` in `Program.cs` now waits until a window of another program is in front, and 0.3 seconds after the main window was minimized, for at most 0.6 seconds. The log says `The page was in front after N ms.` Spoken tasks do not wait, because their first picture comes later.
+
+**3. The speech choice** is read before the log begins. Until 0.7.0.41 the lines at the start always said `speech small`.
+
+**Looked at and left alone:** the waits for the screen after an action. In the owner's runs of 23 December they were 0.43 to 0.49 seconds in the middle, the AI took 1.2 seconds per answer. Cutting 0.1 seconds would save little and risks pictures of half-finished pages.
 
 ## 6. Behavior you must not break
 

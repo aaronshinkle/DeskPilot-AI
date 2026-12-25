@@ -286,10 +286,23 @@ pub(crate) fn needs_card(label: &str) -> bool {
     let label = label.to_lowercase();
     let words: Vec<&str> = label.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     if !words.contains(&"submit") {
-        return destructive(&label);
+        return places_order(&words) || destructive(&label);
     }
     let rest: Vec<&str> = words.into_iter().filter(|word| *word != "submit").collect();
     rest.iter().any(|word| MONEY.contains(word)) || destructive(&rest.join(" "))
+}
+
+/// "Order", "Place your order" or "Order now", but not "Your orders" or "Order by date".
+fn places_order(words: &[&str]) -> bool {
+    const DO: [&str; 6] = ["place", "complete", "confirm", "finish", "now", "pre"];
+    words == ["order"] || words.len() <= 5 && words.contains(&"order") && words.iter().any(|word| DO.contains(word))
+}
+
+/// The same for the name of a control on the screen. A mail or a headline in a list has its whole text
+/// as its name, and "order" somewhere in it means nothing. A button says at its start what it does.
+fn button_needs_card(name: &str) -> bool {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    needs_card(&words[..if words.len() > 8 { 3 } else { words.len() }].join(" "))
 }
 
 pub(super) fn destructive(label: &str) -> bool {
@@ -478,6 +491,17 @@ pub(super) fn requires_review(update: &Update) -> bool {
                 ..
             },
         ) => needs_card(label),
+        // Chosen by its number in the list, or by a place with a name beside it.
+        Update::Ready(
+            Action::Click {
+                target: Target::Point(point),
+                ..
+            }
+            | Action::Drag {
+                to: Target::Point(point),
+                ..
+            },
+        ) => crate::desktop::aim::named(*point).is_some_and(|name| button_needs_card(&name)),
         Update::SemanticAction {
             intent,
             target,
@@ -529,6 +553,10 @@ pub(super) fn summary(update: &Update) -> String {
             target: Target::Query(label),
             ..
         }) => format!("Click {label}"),
+        Update::Ready(Action::Click {
+            target: Target::Point(point),
+            ..
+        }) if let Some(label) = crate::desktop::aim::named(*point) => format!("Click {label}"),
         Update::Ready(Action::Drag {
             to: Target::Query(label),
             ..
@@ -582,7 +610,8 @@ pub(super) fn details(
     }
     let target_text = |t: &Target| match t {
         Target::Query(q) => Some(q.trim().to_owned()).filter(|s| !s.is_empty()),
-        Target::Point(p) => Some(format!("{:.0}%, {:.0}%", p.x * 100., p.y * 100.)),
+        // Its name, if it has one: nobody can judge a place in numbers.
+        Target::Point(p) => crate::desktop::aim::named(*p).or_else(|| Some(format!("{:.0}%, {:.0}%", p.x * 100., p.y * 100.))),
     };
     let d = match update {
         Update::StillExport => ReviewDetails {
@@ -1061,6 +1090,27 @@ mod tests {
         assert!(!progress.reached(10));
         guard.reset();
         assert!(!guard.blocks_at(&action,8));
+    }
+
+    #[test]
+    fn a_button_chosen_by_its_place_asks_like_one_chosen_by_its_name() {
+        let click = |name: &str, x: f64| {
+            let point = crate::desktop::NormPoint { x, y: 0.123_456 };
+            crate::desktop::aim::name(point, name);
+            requires_review(&Update::Ready(Action::Click { target: Target::Point(point), button: crate::desktop::MouseButton::Left, count: 1 }))
+        };
+        for (n, asks) in ["Send", "Delete", "Buy now", "Place order", "Order", "Order now", "Delete all 3 selected messages and every file that belongs to them"].iter().enumerate() {
+            assert!(click(asks, 0.1 + n as f64 / 1000.0), "{asks}");
+        }
+        for (n, free) in ["Next", "Submit", "Wikipedia", "Your orders", "Order by date", "Anna Smith, Lunch on Friday, are you there? I will send the address and pay"].iter().enumerate() {
+            assert!(!click(free, 0.2 + n as f64 / 1000.0), "{free}");
+        }
+        let named = crate::desktop::NormPoint { x: 0.31, y: 0.123_456 };
+        crate::desktop::aim::name(named, "Send message");
+        let shown = details(&Update::Ready(Action::Click { target: Target::Point(named), button: crate::desktop::MouseButton::Left, count: 1 }), None);
+        assert!(shown.fallback_summary().contains("Send message"), "{}", shown.fallback_summary());
+        let nameless = crate::desktop::NormPoint { x: 0.3, y: 0.123_456 };
+        assert!(!requires_review(&Update::Ready(Action::Click { target: Target::Point(nameless), button: crate::desktop::MouseButton::Left, count: 1 })));
     }
 
     #[test]

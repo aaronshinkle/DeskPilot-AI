@@ -70,7 +70,8 @@ async fn adapter() -> (TcpListener, Arc<dyn Brain>) {
 }
 
 async fn live_setup(listener: &TcpListener) -> (Socket, Value) {
-    let (stream, _) = timeout(Duration::from_secs(3), listener.accept())
+    // Reading the memory starts PowerShell for its rights, which is slow beside other tests.
+    let (stream, _) = timeout(Duration::from_secs(20), listener.accept())
         .await
         .unwrap()
         .unwrap();

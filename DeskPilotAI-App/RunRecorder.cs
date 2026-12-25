@@ -152,7 +152,7 @@ namespace DeskPilotReplay
                     }
                     int n = _frames + 1;
                     string path = Path.Combine(_dir, n.ToString("00000") + ".jpg");
-                    using (FileStream output = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
+                    using (FileStream output = new FileStream(path, FileMode.Create, FileAccess.Write))
                     {
                         if (jpeg != null) small.Save(output, jpeg, ep); else small.Save(output, ImageFormat.Jpeg);
                     }

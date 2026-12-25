@@ -1,0 +1,15 @@
+Speech in this package, and under which licence it is passed on. Nothing was changed.
+
+parakeet/parakeet-server            parakeet.cpp v0.6.1, MIT (parakeet/LICENSE)
+                                    https://github.com/mudler/parakeet.cpp
+parakeet/tdt-0.6b-v2-q8_0.gguf      NVIDIA Parakeet TDT 0.6B V2, CC-BY-4.0
+                                    https://creativecommons.org/licenses/by/4.0/
+                                    By NVIDIA: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2
+                                    Converted to GGUF and quantized: https://huggingface.co/mudler/parakeet-cpp-gguf
+whisper-server                      whisper.cpp v1.9.6, MIT (whisper-LICENSE.txt)
+ggml-*.bin                          OpenAI Whisper models, MIT. https://huggingface.co/ggerganov/whisper.cpp
+bin/, lib/                          sherpa-onnx v1.13.8, Apache-2.0. https://github.com/k2-fsa/sherpa-onnx
+                                    with ONNX Runtime, MIT. https://github.com/microsoft/onnxruntime
+                                    and espeak-ng, GPL-3.0. Source: https://github.com/espeak-ng/espeak-ng
+voices/*/                           Piper voices. Where each comes from is in its MODEL_CARD.
+voices/*/espeak-ng-data             espeak-ng, GPL-3.0 (source as above)

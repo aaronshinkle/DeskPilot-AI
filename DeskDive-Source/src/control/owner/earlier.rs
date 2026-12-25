@@ -28,7 +28,8 @@ pub(super) struct Earlier {
 }
 
 impl Earlier {
-    pub fn ask(&mut self, text: &str) {
+    /// Returns whether this is something new, not the same task going on.
+    pub fn ask(&mut self, text: &str) -> bool {
         let text = text.trim();
         self.told = std::mem::take(&mut self.ended) && carries_on(text);
         let last = self.asked.back_mut();
@@ -37,10 +38,8 @@ impl Earlier {
                 last.open = true;
                 last.editing = false;
             }
-            return;
+            return false;
         }
-        crate::ledger::start();
-        crate::desktop::icons::task(text);
         // Edited, or the rest of a sentence that was cut at a pause.
         if last.is_some_and(|last| last.open && (last.editing || text.starts_with(&last.text))) {
             self.asked.pop_back();
@@ -58,6 +57,7 @@ impl Earlier {
             editing: false,
             alone,
         });
+        true
     }
 
     pub fn answered(&mut self, more: &str) {

@@ -82,12 +82,15 @@ internal sealed partial class Program {
     if(margin!=null)t.Margin=(Thickness)new ThicknessConverter().ConvertFromInvariantString(margin);
     return t;
  }
+#if FIXTURE
+ // The tests want to see every error, except where one is made on purpose.
+ Action atEnd;
+#endif
  void Safely(string what,Action act){
 #if FIXTURE
-    act();
-#else
-    try{act();}catch(Exception ex){Line("ERROR",what+" failed: "+ex.Message,"DANGER");Journal.Write("ERROR",ex.ToString());}
+    if(atEnd==null){act();return;}
 #endif
+    try{act();}catch(Exception ex){Line("ERROR",what+" failed: "+ex.Message,"DANGER");Journal.Write("ERROR",ex.ToString());}
  }
  void On(string id,string what,Action act){Btn(main,id).Click+=(s,e)=>Safely(what,act);}
  void Badge(string id,string level,string text,string tip=null){
@@ -307,9 +310,11 @@ internal sealed partial class Program {
     bool mine=manual;manual=false;
     Command("RECORD",15000,r=>{
         PollRecording();Scan();
-        if(mine)ThreadPool.QueueUserWorkItem(delegate{Thread.Sleep(4000);Tool.Run(10000,null,"daemon","stop");Post(()=>{if(!closing){PollRecording();Scan();}});});
+        if(mine)ThreadPool.QueueUserWorkItem(delegate{Thread.Sleep(4000);RecorderDone(()=>{Tool.Run(10000,null,"daemon","stop");Post(()=>{if(!closing){PollRecording();Scan();}});});});
     },"record","stop");
  }
+ // The recorder is closed a little after the last recording, unless a new one has begun and needs it.
+ void RecorderDone(Action close){if(!manual)close();}
  // Blocks. Used before a run and when closing, because the recorder and a run cannot share the desktop.
  bool RecorderOff(){
     bool ok=Tool.Run(15000,null,"record","stop").Ok;
@@ -355,7 +360,9 @@ internal sealed partial class Program {
         var name=""+p["Name"];var args=Regex.Replace(""+p["CommandLine"],"^\\s*(\"[^\"]*\"|\\S+)\\s*","");
         // A DeskPilotAI.exe without a command is a window, not a leftover.
         if(name.Equals("DeskPilotAI.exe",StringComparison.OrdinalIgnoreCase)&&(args.Length==0||args.StartsWith("--")))continue;
-        list.Add(new Stray{Id=id,Name=name,Args=args,Start=ManagementDateTimeConverter.ToDateTime(""+p["CreationDate"])});
+        // One that is just ending has no start time any more, and without it nothing proves that it is the same process.
+        var born=""+p["CreationDate"];if(born.Length==0)continue;
+        list.Add(new Stray{Id=id,Name=name,Args=args,Start=ManagementDateTimeConverter.ToDateTime(born)});
     }
     return list;
  }

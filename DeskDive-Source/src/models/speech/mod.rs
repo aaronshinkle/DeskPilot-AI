@@ -3,6 +3,7 @@ mod keyword;
 mod openai;
 
 pub use eot::with_eot;
+pub use openai::{expect_names, raise_quiet};
 
 use std::sync::Arc;
 

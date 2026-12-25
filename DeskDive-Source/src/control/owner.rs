@@ -980,7 +980,7 @@ impl Owner {
                 Ok(AdmissionDecision::RepeatBlocked) => {
                     self.status.pause_cause = Some(PauseCause::NoProgress);
                     self.repeats.reset();
-                    let reason = format!("Paused after {} repeated desktop actions.", self.config.limits[1]);
+                    let reason = "Paused: the same desktop action was repeated too often.".to_owned();
                     self.finish_step(reply, None, Ok(self.nack(&reason)));
                     self.pause_with_error(reason).await;
                 }

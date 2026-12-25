@@ -5,7 +5,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     desktop::{
-        FocusMatch, InterventionSource, Primitive, TextEntryEvidence, aim, focus::pick_focus_window,
+        FocusMatch, InterventionSource, Primitive, TextEntryEvidence, aim,
+        focus::{FocusCandidate, pick_focus_window},
     },
     models::{Check, Ctx, Decider, Motor, MotorGoal, OsPredicate, Verify, motor::telemetry},
     overlay::{
@@ -100,6 +101,29 @@ impl Work {
             _ = tokio::time::sleep_until(deadline) => Err(ModelError::DeadlineExceeded),
             result = start(self.decider.as_ref(), ctx) => result,
         }
+    }
+
+    /// A program needs a moment until its window is there. Without this the next picture still
+    /// showed the old window, and the model opened the program a second time. Returns the title of
+    /// the new window. Which window is in front says nothing: it also changes when the pill lets go.
+    async fn window_comes(&self, old: &[FocusCandidate], intent: &str) -> Result<Option<String>, ControlError> {
+        let since = Instant::now();
+        // A page or a program can come up in a window that was open already.
+        let limit = Duration::from_millis(if intent == "open_url" { 2500 } else { 6000 });
+        while !old.is_empty() && since.elapsed() < limit {
+            let now = self.wait(self.desktop.list_windows()).await?.unwrap_or_default();
+            if let Some(new) = now.into_iter().find(|new| old.iter().all(|was| was.id != new.id)) {
+                crate::diary::note(format!("A new window was there after {} ms.", since.elapsed().as_millis()));
+                return Ok(Some(new.title));
+            }
+            self.wait(async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Ok::<_, ControlError>(())
+            })
+            .await?;
+        }
+        crate::diary::note("The launch brought no new window.");
+        Ok(None)
     }
 
     pub async fn wait<T, E: Into<ControlError>>(
@@ -678,6 +702,13 @@ impl Work {
         let mut predicate = None;
         let mut resolved_window_id: Option<String> = None;
         let mut grounded = false;
+        let mut opened = None;
+        // The control from the list that is clicked, and whether without the mouse.
+        let mut control = None;
+        let mut direct = false;
+        // One left click. A right or double click on the same thing means something else.
+        let mut single = false;
+        let passive = matches!(update, Update::Ready(Action::Wait(_) | Action::Move { .. }));
         let mut effect = String::new();
         // Where a click went, in desktop pixels.
         let mut clicked = None;
@@ -795,7 +826,12 @@ impl Work {
                         (receipt, None)
                     }
                     name @ ("open_url" | "launch_app") => {
+                        let waits = cfg!(target_os = "linux") && self.settle.is_some();
+                        let old = if waits { self.desktop.list_windows().await.ok().flatten().unwrap_or_default() } else { Vec::new() };
                         self.wait(native::launch(name, &target)).await?;
+                        if waits {
+                            opened = self.window_comes(&old, name).await?;
+                        }
                         let receipt = Receipt {
                             observation_id: id,
                             started_at,
@@ -892,11 +928,13 @@ impl Work {
                         nearby = aim::nearby(at, &controls, before.bounds);
                     }
                 }
+                let once = matches!(action, Action::Click { button: MouseButton::Left, count: 1, .. });
                 if let Action::Click { target, .. } = &mut action
                     && let Target::Point(point) = *target
                     && pin.is_none()
                 {
-                    if let Ok(at) = point.to_pixel(before.bounds)
+                    if once
+                        && let Ok(at) = point.to_pixel(before.bounds)
                         && icons::under(at, &self.desktop.controls()).is_none()
                         && let Some(done) = super::flip::done_already(aim::named(point).as_deref(), at, listed)
                     {
@@ -966,8 +1004,12 @@ impl Work {
                     clicked = point.to_pixel(before.bounds).ok();
                 }
                 grounded = true;
-                self.drive_fresh(&mut before, motion::goal(action)?, pin)
-                    .await?
+                single = matches!(action, Action::Click { button: MouseButton::Left, count: 1, .. });
+                control = id.filter(|_| single && icon.is_none() && pin.is_none());
+                direct = crate::desktop::press::arm(control);
+                let driven = self.drive_fresh(&mut before, motion::goal(action)?, pin).await;
+                crate::desktop::press::disarm();
+                driven?
             }
             Update::Block(_) => {
                 return Ok(ResultMsg::Failed(
@@ -977,6 +1019,10 @@ impl Work {
             _ => return Ok(ResultMsg::Failed("Unsupported action".into())),
         };
         if instant || effect.is_empty() || self.post_action == PostAction::ClientManaged {
+            // Typing, a key or a step of a quick group: the next click on the same thing is meant.
+            if !passive {
+                super::forget_clicks();
+            }
             let grounding =
                 grounded.then(|| receipt.started_at.saturating_duration_since(started_at));
             return Ok(executed(receipt, grounding));
@@ -1000,7 +1046,7 @@ impl Work {
             }
         }
         let flipped = match clicked {
-            Some(at) => super::flip::flipped(aimed.as_deref(), at, listed, &before, &after),
+            Some(at) => super::flip::flipped(aimed.as_deref().filter(|_| single), at, listed, &before, &after),
             None => {
                 if !scrolled {
                     super::circle::forget();
@@ -1011,7 +1057,7 @@ impl Work {
         };
         // The place under the pointer can look the same after a scroll, as in an even table.
         let swung = super::swing::step(down);
-        let circle = clicked.and_then(|_| super::circle::step(aimed.as_deref(), &after));
+        let circle = clicked.and_then(|at| super::circle::step(aimed.as_deref(), at, &after));
         let slid = scrolled && super::settle::moved(&before, &after) >= super::follow::SLID;
         if slid {
             let now = self.wait(async { Ok::<_, ModelError>(crate::desktop::listing::lines().await) }).await?;
@@ -1063,6 +1109,10 @@ impl Work {
             (Verdict::Uncertain { .. }, None) if slid => Verdict::Confirmed { reason: "The page scrolled".into() },
             (verdict, _) => verdict,
         };
+        let verdict = match opened {
+            Some(title) => Verdict::Confirmed { reason: format!("Its window {title:?} is open. Do not open it again") },
+            None => verdict,
+        };
         let verdict = match verdict {
             Verdict::Confirmed { reason } if selected => Verdict::Confirmed {
                 reason: format!("{reason}. {}", icons::SELECTED),
@@ -1073,6 +1123,11 @@ impl Work {
             && reason.starts_with("No visible change")
         {
             nearby = nearby.or(ended);
+        }
+        // Also when something changed elsewhere: the first click on a window redraws its title bar.
+        if matches!(verdict, Verdict::Uncertain { .. }) && !direct && crate::desktop::press::missed(control) {
+            const AGAIN: &str = "If this is the right control and it should have reacted, choose the same number again: it is then pressed directly, without the mouse";
+            nearby = Some(nearby.map_or(AGAIN.into(), |nearby| format!("{nearby} {AGAIN}")));
         }
         let verdict = match (verdict, nearby) {
             (Verdict::Uncertain { reason }, Some(nearby)) => {
@@ -1091,7 +1146,10 @@ impl Work {
         let verdict = match verdict {
             Verdict::Confirmed { reason } if let Some(circle) = &circle => {
                 crate::diary::note("The last four clicks went in a circle. Told the AI so.");
-                crate::desktop::site::keep(&super::circle::lesson(circle));
+                // Two tabs of one name are no matter of the website.
+                if circle.0 != circle.1 {
+                    crate::desktop::site::keep(&super::circle::lesson(circle));
+                }
                 Verdict::Confirmed { reason: format!("{reason}. {}", super::circle::warning(circle)) }
             }
             Verdict::Confirmed { reason } if let Some(swung) = &swung => {

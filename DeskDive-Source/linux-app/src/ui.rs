@@ -37,6 +37,7 @@ mod flow;
 mod panels;
 #[cfg(test)]
 mod picture;
+mod tools;
 mod tour;
 
 pub struct DeskPilotApp {
@@ -48,6 +49,7 @@ pub struct DeskPilotApp {
     watchdog_started: Instant,
     teach_recorder: Option<TeachRecorder>,
     teach_describe_cancel: Option<Arc<AtomicBool>>,
+    tools: tools::Tools,
     pill_exclusion: PillExclusion,
     theme_applied: Option<bool>,
     startup_health_sent: bool,
@@ -125,6 +127,7 @@ impl DeskPilotApp {
             watchdog_started: Instant::now(),
             teach_recorder: None,
             teach_describe_cancel: None,
+            tools: tools::Tools::default(),
             pill_exclusion: PillExclusion::default(),
             theme_applied: None,
             startup_health_sent: false,
@@ -255,8 +258,11 @@ impl DeskPilotApp {
         }
         self.model.refresh_voice_availability();
         if !self.model.voice_availability.ready {
-            self.model
-                .push_log(LogKind::System, format!("VOICE: {}", self.model.voice_availability.summary));
+            // In the console alone nobody sees it, and the button seems to do nothing.
+            let why = self.model.voice_availability.summary.clone();
+            self.model.push_log(LogKind::Warn, format!("VOICE: {why}"));
+            self.model.show_card("VOICE CANNOT START", &why, crate::activity::Tone::Warn, false, 30);
+            self.model.status_text = "VOICE NOT READY".into();
             return;
         }
         if !self.choose_model() {
@@ -477,6 +483,9 @@ impl DeskPilotApp {
             .filter(|_| self.model.record_replays)
             .map(|dir| crate::replay::new_folder(&dir.join("replays")));
         run_pace.replay = self.model.replay.clone();
+        run_pace.stronger =
+            crate::model::stronger_for(&self.model.stronger, &self.model.provider_id, &self.model.model_slug);
+        run_pace.names = self.model.names();
         run_pace.learned = self.model.remembers().then(|| self.model.learned().file().to_owned());
         // For the next run. This one uses the list that is there.
         engine::spawn_model_list(list);
@@ -955,6 +964,21 @@ impl DeskPilotApp {
                     }
 
                     ui.add_space(12.0);
+                    ui.label(RichText::new("Names You Say").strong().size(13.0).color(p.text_primary));
+                    ui.label(
+                        RichText::new("People, places and websites that speech recognition gets wrong, with commas between them. When DeskPilot hears something very similar, it writes the name from here. They stay on this computer.")
+                            .size(12.0)
+                            .color(p.text_muted),
+                    );
+                    ui.add(
+                        TextEdit::multiline(&mut self.model.draft_names)
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY)
+                            .char_limit(4000)
+                            .hint_text("Drudge Report, Nauvoo, Brigham Young"),
+                    );
+
+                    ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new("Remembered Tasks").strong().size(13.0).color(p.text_primary),
@@ -969,12 +993,12 @@ impl DeskPilotApp {
                     });
                     ui.label(
                         RichText::new(
-                            "When a task of several steps is done, the AI notes the quickest way to do it again. The note stays on this computer and goes to the AI only with the same or a very similar task.",
+                            "When a task of several steps is done, the AI notes the quickest way to do it again. The note stays on this computer and goes to the AI only with the same or a very similar task. It also notes how to get on with a website that did not work as expected, and gets that on the next visit.",
                         )
                         .size(12.0)
                         .color(p.text_muted),
                     );
-                    ui.checkbox(&mut self.model.draft_remember, "Remember how tasks were done");
+                    ui.checkbox(&mut self.model.draft_remember, "Remember how tasks were done and how websites work");
                     ui.add_space(6.0);
                     if self.model.draft_ways.is_empty() {
                         ui.label(RichText::new("Nothing remembered yet.").size(12.0).color(p.text_muted));
@@ -998,7 +1022,12 @@ impl DeskPilotApp {
                                     });
                                 });
                             });
-                            ui.label(RichText::new(&way.how).size(12.0).color(p.text_muted));
+                            let how = if way.site.is_empty() {
+                                way.how.clone()
+                            } else {
+                                format!("• {}", way.how.replace('\n', "\n• "))
+                            };
+                            ui.label(RichText::new(how).size(12.0).color(p.text_muted));
                         });
                         ui.add_space(6.0);
                     }
@@ -1043,6 +1072,7 @@ impl eframe::App for DeskPilotApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.close();
+        crate::whisper::stop();
     }
 }
 
@@ -1147,7 +1177,9 @@ impl DeskPilotApp {
                             if ui.button("Tour").on_hover_text("The tutorial").clicked() {
                                 self.model.tour_open = true;
                             }
-                            if ui.button("API Keys").clicked() {
+                            let keys = ui.button("API Keys");
+                            self.spot("keys", keys.rect);
+                            if keys.clicked() {
                                 self.model.key_saved = engine::refresh_key_status();
                                 self.model.key_notice =
                                     engine::key_file_problem().unwrap_or_default();
@@ -1159,7 +1191,9 @@ impl DeskPilotApp {
                             } else {
                                 "Memory & Skills".into()
                             };
-                            if ui.button(sk_label).clicked() {
+                            let skills = ui.button(sk_label);
+                            self.spot("skills", skills.rect);
+                            if skills.clicked() {
                                 self.model.open_skills_modal();
                             }
                         });
@@ -1241,7 +1275,7 @@ impl DeskPilotApp {
                                 });
 
                             let models = self.model.available_models();
-                            egui::ComboBox::from_id_salt("model_combo")
+                            let models_at = egui::ComboBox::from_id_salt("model_combo")
                                 .width(320.0)
                                 .selected_text(&self.model.model_slug)
                                 .show_ui(ui, |ui| {
@@ -1257,6 +1291,7 @@ impl DeskPilotApp {
                                         }
                                     }
                                 });
+                            self.spot("model", models_at.response.rect);
 
                             if ui.button("Apply Model").clicked() {
                                 apply_model = true;
@@ -1267,7 +1302,7 @@ impl DeskPilotApp {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("Speed:").size(11.5).color(p.text_muted));
                             let now = speed::speed(self.model.speed);
-                            egui::ComboBox::from_id_salt("speed_combo")
+                            let speed_at = egui::ComboBox::from_id_salt("speed_combo")
                                 .width(260.0)
                                 .selected_text(now.label)
                                 .show_ui(ui, |ui| {
@@ -1280,6 +1315,7 @@ impl DeskPilotApp {
                                 })
                                 .response
                                 .on_hover_text(now.hint);
+                            self.spot("speed", speed_at.rect);
                         });
 
                         ui.add_space(6.0);
@@ -1333,7 +1369,17 @@ impl DeskPilotApp {
                                     for task in self.model.state.prompts.clone() {
                                         let short = deskpilot_app_core::text::preview(&task, 70);
                                         if ui.button(short).on_hover_text(&task).clicked() {
+                                            // With Ctrl it runs at once, as on Windows.
+                                            run_now |= ui.input(|i| i.modifiers.command) && !self.model.running;
                                             self.model.prompt = task;
+                                            ui.close_menu();
+                                        }
+                                    }
+                                    if !self.model.state.prompts.is_empty() {
+                                        ui.separator();
+                                        if ui.button("Clear history").clicked() {
+                                            self.model.state.prompts.clear();
+                                            self.model.save_state();
                                             ui.close_menu();
                                         }
                                     }
@@ -1348,6 +1394,7 @@ impl DeskPilotApp {
                                 .desired_width(f32::INFINITY)
                                 .hint_text("Describe what you want DeskPilot AI to do..."),
                         );
+                        self.spot("task", resp.rect);
                         if resp.has_focus()
                             && ui.input(|i| !i.modifiers.shift && i.key_pressed(egui::Key::Enter))
                             && !self.model.running
@@ -1425,6 +1472,11 @@ impl DeskPilotApp {
                             for (n, (label, text)) in presets.into_iter().enumerate() {
                                 let button = ui.button(&label).on_hover_text(&text);
                                 button.context_menu(|ui| {
+                                    if ui.add_enabled(!self.model.running, egui::Button::new("Run now")).clicked() {
+                                        self.model.prompt.clone_from(&text);
+                                        run_now = true;
+                                        ui.close_menu();
+                                    }
                                     if n > 0 && ui.button("Move left").clicked() {
                                         change = Some((n, true));
                                         ui.close_menu();
@@ -1434,7 +1486,11 @@ impl DeskPilotApp {
                                         ui.close_menu();
                                     }
                                 });
+                                if n == 0 {
+                                    self.spot("presets", button.rect);
+                                }
                                 if button.clicked() {
+                                    run_now |= ui.input(|i| i.modifiers.command) && !self.model.running;
                                     self.model.prompt = text;
                                 }
                             }
@@ -1451,6 +1507,9 @@ impl DeskPilotApp {
                                     self.model.push_log(LogKind::Info, "Saved prompt preset.");
                                 }
                             }
+                            if ui.button("Edit Presets").on_hover_text("Rename, reorder, change or delete presets").clicked() {
+                                self.edit_presets();
+                            }
                         });
 
                         ui.add_space(8.0);
@@ -1466,7 +1525,7 @@ impl DeskPilotApp {
                                         .color(p.text_muted),
                                 );
                                 let mut repeat_changed = false;
-                                egui::ComboBox::from_id_salt("repeat_combo")
+                                let repeat_at = egui::ComboBox::from_id_salt("repeat_combo")
                                     .width(130.0)
                                     .selected_text(&self.model.repeat_choice)
                                     .show_ui(ui, |ui| {
@@ -1483,6 +1542,7 @@ impl DeskPilotApp {
                                             }
                                         }
                                     });
+                                self.spot("repeat", repeat_at.response.rect);
                                 let custom_resp = ui.add(
                                     TextEdit::singleline(&mut self.model.repeat_choice)
                                         .desired_width(90.0)
@@ -1546,6 +1606,7 @@ impl DeskPilotApp {
                                                 self.model.speech_choice == *choice,
                                                 choice.label(),
                                             )
+                                            .on_hover_text(choice.hint())
                                             .clicked()
                                         {
                                             self.model.set_speech_choice(*choice);
@@ -1624,11 +1685,11 @@ impl DeskPilotApp {
                             .fill(if is_voice { p.accent } else { p.input })
                             .stroke(Stroke::new(1.0_f32, p.border))
                             .corner_radius(CornerRadius::same(8));
-                            if ui
+                            let voice_at = ui
                                 .add(voice_btn)
-                                .on_hover_text("Start listening (gracefully stops any typed task first)")
-                                .clicked()
-                            {
+                                .on_hover_text("Start listening (gracefully stops any typed task first)");
+                            self.spot("voice", voice_at.rect);
+                            if voice_at.clicked() {
                                 self.handle_voice_mode_click(ctx);
                             }
 
@@ -1653,7 +1714,9 @@ impl DeskPilotApp {
                                 })
                                 .corner_radius(CornerRadius::same(10))
                                 .min_size(Vec2::new(165.0, 36.0));
-                                if ui.add_enabled(active_or_waiting, stop_btn).clicked() {
+                                let stop_at = ui.add_enabled(active_or_waiting, stop_btn);
+                                self.spot("stop", stop_at.rect);
+                                if stop_at.clicked() {
                                     self.stop_task_with_source(ctx, "Stop button");
                                 }
 
@@ -1688,11 +1751,11 @@ impl DeskPilotApp {
                                             .stroke(Stroke::new(1.0_f32, p.border))
                                             .corner_radius(CornerRadius::same(10))
                                             .min_size(Vec2::new(92.0, 36.0));
-                                            if ui
+                                            let teach_at = ui
                                                 .add(teach_btn)
-                                                .on_hover_text("Demonstrate a task once so the AI drafts a reusable skill (typed chars never recorded; frames kept in RAM only)")
-                                                .clicked()
-                                            {
+                                                .on_hover_text("Demonstrate a task once so the AI drafts a reusable skill (typed chars never recorded; frames kept in RAM only)");
+                                            self.spot("teach", teach_at.rect);
+                                            if teach_at.clicked() {
                                                 self.start_teach();
                                             }
                                         }
@@ -1734,6 +1797,10 @@ impl DeskPilotApp {
                     // === WHAT HAPPENS: activity, history and console ===
                     self.bottom_card(ui, &p, &mut recheck_health);
 
+                    ui.add_space(12.0);
+                    self.tools_card(ui, &p);
+                    self.draw_pointer(ui, &p);
+
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.label(
@@ -1750,6 +1817,7 @@ impl DeskPilotApp {
         self.render_api_keys_modal(ctx, &p);
         self.render_skills_modal(ctx, &p);
         self.render_scores(ctx, &p);
+        self.render_tools(ctx, &p);
         self.render_tour(ctx, &p);
         run_now |= self.render_run(ctx, &p);
 
@@ -1812,6 +1880,8 @@ impl DeskPilotApp {
         if let Some(run) = self.active_run.take() {
             run.stop_and_wait(Duration::from_millis(1500));
         }
+        // Takes a moment, so only now: nothing moves the mouse any more.
+        self.end_film();
         if self.model.running {
             let _ = self.model.finish_run_with_repeat(
                 "stopped",
@@ -1852,7 +1922,12 @@ mod tests {
             app.model.fake_voice = Some(true);
             app.model.muted = false;
             app.ensure_watchdog(&ctx);
-            // On Linux the test has no screen to listen to.
+            // On Linux it first connects to the screen (xvfb-run gives the tests one). A person never
+            // starts a task that soon.
+            let until = Instant::now() + Duration::from_secs(3);
+            while !app.watchdog_armed() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             Self {
                 app,
                 ctx,
@@ -2209,6 +2284,9 @@ mod tests {
         t.app.model.fake_voice = Some(false);
         t.voice();
         assert_eq!(t.app.model.run_mode, RunMode::TextOnly);
+        // The person is told at the pill, not only in the console.
+        let card = t.app.model.card.as_ref().expect("a card that says why");
+        assert!(card.title.contains("VOICE") && card.text.contains("Online"), "{}", card.text);
         t.run("task");
         assert_eq!(t.started(), [false]);
         // The same when it only turns out after the typed task was stopped.

@@ -24,6 +24,10 @@ const POLL: Duration = Duration::from_millis(60);
 /// must not keep the model from clicking for good.
 static WITHHELD: AtomicBool = AtomicBool::new(false);
 
+pub(super) fn forget() {
+    WITHHELD.store(false, Ordering::Relaxed);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Track {
     Same,

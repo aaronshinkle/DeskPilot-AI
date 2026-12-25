@@ -7,7 +7,7 @@ use std::{
 };
 
 /// Where the default settings expect local speech recognition.
-const WHISPER_URL: &str = "http://127.0.0.1:18767/v1";
+pub const WHISPER_URL: &str = "http://127.0.0.1:18767/v1";
 
 /// Another address for local speech recognition, if the person has set one.
 pub fn whisper_url() -> Option<String> {
@@ -18,7 +18,7 @@ pub fn whisper_url() -> Option<String> {
 }
 
 /// Whether something answers at this address. Only this computer is tried.
-fn answers(url: &str) -> bool {
+pub fn answers(url: &str) -> bool {
     let Ok(url) = url::Url::parse(url) else {
         return false;
     };
@@ -46,8 +46,19 @@ credential_name = "openrouter"
 transcription_language = "en"
 "#;
 
+pub const LOCAL_SPEECH_NAME: &str = "deskpilot-local-speech";
+/// Used when the settings file names no speech service of its own.
+pub const LOCAL_SPEECH_TOML: &str = r#"
+[providers.deskpilot-local-speech]
+kind = "openai-transcribe"
+endpoint = "http://127.0.0.1:18767/v1"
+model = "whisper-1"
+transcription_language = "en"
+"#;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SpeechChoice {
+    Parakeet,
     #[default]
     Small,
     Large,
@@ -56,6 +67,7 @@ pub enum SpeechChoice {
 
 impl SpeechChoice {
     pub const ALL: &'static [SpeechChoice] = &[
+        SpeechChoice::Parakeet,
         SpeechChoice::Small,
         SpeechChoice::Large,
         SpeechChoice::Online,
@@ -63,6 +75,7 @@ impl SpeechChoice {
 
     pub fn id(self) -> &'static str {
         match self {
+            Self::Parakeet => "parakeet",
             Self::Small => "small",
             Self::Large => "large",
             Self::Online => "online",
@@ -71,14 +84,25 @@ impl SpeechChoice {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Parakeet => "Parakeet (on this computer)",
             Self::Small => "Small (Local Whisper)",
             Self::Large => "Large (Local Whisper)",
             Self::Online => "Online (OpenRouter Voxtral)",
         }
     }
 
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Parakeet => "Fast and good with names. English only. Your voice stays here",
+            Self::Small => "Fast, but often wrong with names. Your voice stays here",
+            Self::Large => "Better with names, but slower. Your voice stays here",
+            Self::Online => "Sends your voice to OpenRouter and costs a little",
+        }
+    }
+
     pub fn from_id(id: &str) -> Self {
         match id.trim().to_ascii_lowercase().as_str() {
+            "parakeet" => Self::Parakeet,
             "large" => Self::Large,
             "online" => Self::Online,
             _ => Self::Small,
@@ -118,7 +142,11 @@ pub fn probe_availability(choice: SpeechChoice, has_openrouter_key: bool) -> Voi
     // Tests do not look for a real server.
     #[cfg(test)]
     let local = local.replace("http://", "");
-    availability(choice, has_openrouter_key, has_mic_tool, &local)
+    let installed = whisper_url().is_none() && crate::whisper::installed(choice);
+    // Nor for speech that was downloaded on this computer.
+    #[cfg(test)]
+    let installed = { let _ = installed; false };
+    availability(choice, has_openrouter_key, has_mic_tool, &local, installed)
 }
 
 fn availability(
@@ -126,6 +154,7 @@ fn availability(
     has_openrouter_key: bool,
     has_mic_tool: bool,
     local: &str,
+    installed: bool,
 ) -> VoiceAvailability {
     if !has_mic_tool {
         return VoiceAvailability {
@@ -148,20 +177,24 @@ fn availability(
                 }
             }
         }
-        SpeechChoice::Small | SpeechChoice::Large => {
-            // Installed is not enough: nothing here starts it, so it has to be running.
-            if answers(local) {
+        SpeechChoice::Parakeet | SpeechChoice::Small | SpeechChoice::Large => {
+            // Voice Mode starts an installed one. Otherwise it has to be running already.
+            if installed || answers(local) {
                 VoiceAvailability {
                     ready: true,
-                    summary: format!("{} ready.", choice.label()),
+                    summary: format!("{} ready. Your voice stays on this computer.", choice.label()),
                 }
             } else {
                 VoiceAvailability {
                     ready: false,
-                    summary: format!(
-                        "{} is not running at {local}. Choose Online (OpenRouter Voxtral), or start a Whisper server there.",
-                        choice.label()
-                    ),
+                    summary: if whisper_url().is_some() {
+                        format!(
+                            "{} is not running at {local}. Choose Online (OpenRouter Voxtral), or start a Whisper server there.",
+                            choice.label()
+                        )
+                    } else {
+                        crate::whisper::missing(choice)
+                    },
                 }
             }
         }
@@ -312,20 +345,21 @@ mod tests {
     fn missing_microphone_server_or_key_is_said_before_listening_starts() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://127.0.0.1:{}/v1", listener.local_addr().unwrap().port());
-        for choice in [SpeechChoice::Small, SpeechChoice::Large] {
-            assert!(availability(choice, false, true, &url).ready);
+        for choice in [SpeechChoice::Parakeet, SpeechChoice::Small, SpeechChoice::Large] {
+            assert!(availability(choice, false, true, &url, false).ready);
         }
         drop(listener);
-        let off = availability(SpeechChoice::Small, true, true, &url);
-        assert!(!off.ready && off.summary.contains("not running") && off.summary.contains("Online"));
-        assert!(!availability(SpeechChoice::Small, true, true, "not an address").ready);
+        assert!(availability(SpeechChoice::Small, false, true, &url, true).ready, "DeskPilot starts it");
+        let off = availability(SpeechChoice::Small, true, true, &url, false);
+        assert!(!off.ready && off.summary.contains("not installed") && off.summary.contains("Online"));
+        assert!(!availability(SpeechChoice::Small, true, true, "not an address", false).ready);
 
-        assert!(availability(SpeechChoice::Online, true, true, &url).ready);
-        let no_key = availability(SpeechChoice::Online, false, true, &url);
+        assert!(availability(SpeechChoice::Online, true, true, &url, false).ready);
+        let no_key = availability(SpeechChoice::Online, false, true, &url, true);
         assert!(!no_key.ready && no_key.summary.contains("API key"));
 
         for choice in SpeechChoice::ALL {
-            let no_mic = availability(*choice, true, false, &url);
+            let no_mic = availability(*choice, true, false, &url, true);
             assert!(!no_mic.ready && no_mic.summary.contains("alsa-utils"));
         }
     }
@@ -337,5 +371,11 @@ mod tests {
         ))
         .unwrap();
         assert!(cfg.providers.contains_key(ONLINE_SPEECH_NAME));
+        let cfg = deskdive::config::AppConfig::from_toml_str(&format!(
+            "version = 1\n[routing]\nspeech = \"disabled\"\n{LOCAL_SPEECH_TOML}"
+        ))
+        .unwrap();
+        assert!(cfg.providers.contains_key(LOCAL_SPEECH_NAME));
+        assert_eq!(cfg.routing.speech.provider(), "disabled");
     }
 }

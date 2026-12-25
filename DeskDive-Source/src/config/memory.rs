@@ -189,7 +189,9 @@ impl MemoryStore {
             }
         }
         #[cfg(windows)]
-        check_owner_acl(path)?;
+        if !super::rights::only_ours(&file) {
+            check_owner_acl(path)?;
+        }
         let mut text = String::new();
         file.take((Self::MAX_CHARS * 4 + 1) as u64)
             .read_to_string(&mut text)?;

@@ -44,7 +44,6 @@ internal sealed partial class Program {
     else Line("HOTKEY","No voice hotkey could be registered (the key combinations are taken by other apps). Use Voice Mode + Run Task instead.");
 #endif
     Label("LblFooterRight",voiceKey.Length>0?"Voice: "+voiceKey:"Voice shortcut unavailable");
-    SetupSpeech();
  }
  // Speech recognition: "parakeet", "small" and "large" run on this PC, "online" uses the saved OpenRouter key inside the engine.
  static readonly string[][] SpeechChoices={
@@ -78,6 +77,8 @@ internal sealed partial class Program {
     else{Line("VOICE","Heard: \""+heard+"\"","OK");if(run!=null&&run.Voice&&run.Prompt.Length==0)run.Prompt="(spoken task) "+heard;}
  }
  void SetupVoice(){
+    // Before anything saves the settings or writes them into the log: until then the choice here is only the built-in one.
+    SetupSpeech();
     task.TextChanged+=(s,e)=>Show(main,"LblPromptPlaceholder",task.Text.Length==0);
     Mode(false).Click+=(s,e)=>TextMode();
     Mode(true).Click+=(s,e)=>VoiceMode();

@@ -1,5 +1,14 @@
 //! Shared transport for model streams. Dropping a stream drops its producer and socket.
-use std::{future::Future, io, net::SocketAddr, time::Duration};
+use std::{
+    future::Future,
+    io,
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use futures::{
     FutureExt, SinkExt, StreamExt, TryStreamExt,
@@ -495,6 +504,8 @@ pub struct Records {
     pub done: bool,
     /// Read already, to know that the answer has really begun.
     first: Option<Option<Value>>,
+    /// Set by anything that arrives, also by a line that only keeps the connection open.
+    alive: Arc<AtomicBool>,
 }
 
 pub(in crate::models) struct AttemptError {
@@ -608,9 +619,12 @@ pub(in crate::models) const SILENT: Duration = Duration::from_secs(20);
 /// Asks once more on another connection when nothing came back for `silent`. The first answer to
 /// begin counts and the other request is dropped, so a slow model still has all its time.
 /// "HTTP 200" alone is no beginning: a service can say that and then send nothing for a minute.
+/// But one that keeps saying "still working" is thinking, and a second question would be paid for as
+/// well. It gets three times as long.
 async fn begin_twice_if_silent(request: RequestBuilder, silent: Duration) -> Result<Records, AttemptError> {
     let again = request.try_clone();
-    let first = Records::begin(request);
+    let alive = Arc::new(AtomicBool::new(false));
+    let first = Records::begin(request, alive.clone());
     tokio::pin!(first);
     let Some(again) = again else {
         return first.await;
@@ -619,11 +633,19 @@ async fn begin_twice_if_silent(request: RequestBuilder, silent: Duration) -> Res
         answer = &mut first => return answer,
         () = tokio::time::sleep(silent) => {}
     }
+    let mut waited = silent;
+    if alive.load(Ordering::Relaxed) {
+        waited = silent * 3;
+        tokio::select! {
+            answer = &mut first => return answer,
+            () = tokio::time::sleep(silent * 2) => {}
+        }
+    }
     crate::diary::network(format!(
-        "The AI service was silent for {} s. Asking once more on a new connection.",
-        silent.as_secs()
+        "The AI service gave no answer for {} s. Asking once more on a new connection.",
+        waited.as_secs()
     ));
-    let second = Records::begin(again);
+    let second = Records::begin(again, Arc::default());
     tokio::pin!(second);
     tokio::select! {
         answer = &mut first => if answer.is_ok() { answer } else { second.await },
@@ -636,7 +658,7 @@ impl Records {
         begin_twice_if_silent(request, SILENT).await
     }
 
-    async fn begin(request: RequestBuilder) -> Result<Self, AttemptError> {
+    async fn begin(request: RequestBuilder, alive: Arc<AtomicBool>) -> Result<Self, AttemptError> {
         let started = tokio::time::Instant::now();
         let response = request.send().await;
         tracing::debug!(
@@ -680,6 +702,7 @@ impl Records {
             single,
             done: false,
             first: None,
+            alive,
         };
         let first = records.next_attempt().await?;
         crate::diary::answered();
@@ -700,6 +723,9 @@ impl Records {
                 crate::diary::note(format!("AI answer cut off: {error}"));
                 AttemptError::dropped("HTTP stream interrupted")
             })?;
+            if !line.is_empty() {
+                self.alive.store(true, Ordering::Relaxed);
+            }
             if self.single {
                 data.push_str(&line);
                 data.push('\n');
@@ -945,6 +971,31 @@ mod silence {
         };
         server.abort();
         (answer, count.load(std::sync::atomic::Ordering::SeqCst), started.elapsed())
+    }
+
+    #[tokio::test]
+    async fn a_model_that_is_still_thinking_is_not_asked_twice() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let asked = count.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                asked.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let _ = stream.read(&mut [0u8; 1024]).await;
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: PROCESSING\n\n").await;
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    let _ = stream.write_all(b"data: 7\n\n").await;
+                });
+            }
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let request = client.post(format!("http://{addr}/")).body("question");
+        let mut records = begin_twice_if_silent(request, Duration::from_millis(200)).await.ok().unwrap();
+        assert_eq!(records.next_attempt().await.ok().flatten().unwrap(), 7);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        server.abort();
     }
 
     #[tokio::test]

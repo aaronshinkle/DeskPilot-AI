@@ -2,7 +2,7 @@
 
 A Windows control center for an AI desktop agent. Describe a task in plain English, typed or spoken, and DeskPilot AI moves the mouse and types to get it done in any app on your PC.
 
-**This is a preview (0.7.0.40).** It works, but it is still being tested. Do not leave it alone with anything important.
+**This is a preview (0.7.0.42).** It works, but it is still being tested. Do not leave it alone with anything important.
 
 ## What is new in 0.7.0
 
@@ -38,7 +38,7 @@ A Windows control center for an AI desktop agent. Describe a task in plain Engli
 
 ## Install
 
-1. Download `DeskPilotAI-0.7.0.40-win-x64.zip` from Releases and extract it to a folder of your own, such as `Documents\DeskPilotAI`. No admin rights are needed.
+1. Download `DeskPilotAI-0.7.0.42-win-x64.zip` from Releases and extract it to a folder of your own, such as `Documents\DeskPilotAI`. No admin rights are needed.
 2. Run `DeskPilotAI.exe`. Windows may warn you because the program is not signed.
 3. Click **API Keys** and add a key. One OpenRouter key covers most models.
 

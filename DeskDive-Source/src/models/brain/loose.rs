@@ -11,11 +11,20 @@ use crate::models::motor::quick;
 const THOUSAND: u8 = 1;
 const Y_FIRST: u8 = 2;
 static HABITS: AtomicU8 = AtomicU8::new(0);
+/// Those of the stronger model while it has taken over, otherwise NOBODY.
+static HELPER: AtomicU8 = AtomicU8::new(NOBODY);
+const NOBODY: u8 = u8::MAX;
 
 /// What the model was trained to write when it points at something: thousandths of the picture, and
 /// Gemini with y before x. For all others a number above 1 stays an error, as it may be pixels.
 pub fn set_model(model: &str) {
     HABITS.store(habits(model), Ordering::Relaxed);
+    led_by(None);
+}
+
+/// Another model has taken over, or the chosen one goes on.
+pub(super) fn led_by(model: Option<&str>) {
+    HELPER.store(model.map_or(NOBODY, habits), Ordering::Relaxed);
 }
 
 fn habits(model: &str) -> u8 {
@@ -59,7 +68,11 @@ pub(super) fn known(key: &str) -> bool {
 
 /// The same call in the declared form, or None when it cannot be read without guessing.
 pub(super) fn tidy(tool: &str, args: &Value) -> Option<Value> {
-    tidy_as(tool, args, HABITS.load(Ordering::Relaxed), quick::on())
+    let habits = match HELPER.load(Ordering::Relaxed) {
+        NOBODY => HABITS.load(Ordering::Relaxed),
+        habits => habits,
+    };
+    tidy_as(tool, args, habits, quick::on())
 }
 
 fn tidy_as(tool: &str, args: &Value, habits: u8, by_name: bool) -> Option<Value> {
@@ -74,6 +87,7 @@ fn tidy_as(tool: &str, args: &Value, habits: u8, by_name: bool) -> Option<Value>
             let steps = steps
                 .into_iter()
                 .map(|step| {
+                    let step = usual_name(step)?;
                     let (name, args) = step.as_object().filter(|s| s.len() == 1)?.iter().next()?;
                     if !matches!(name.as_str(), "click" | "move" | "scroll") || well_formed(args) {
                         return Some(step);
@@ -115,6 +129,25 @@ fn tidy_as(tool: &str, args: &Value, habits: u8, by_name: bool) -> Option<Value>
         }
         _ => None,
     }
+}
+
+/// Inside a group, keys and text have other names than the single tools, and models mix them up.
+fn usual_name(step: Value) -> Option<Value> {
+    let (name, args) = step.as_object().filter(|s| s.len() == 1)?.iter().next()?;
+    Some(match (name.as_str(), args) {
+        ("key" | "press_key", Value::Array(_)) => json!({"press_key":{"chord":args}}),
+        ("key" | "press_key", Value::String(keys)) => {
+            let keys: Vec<_> = keys.split('+').map(str::trim).collect();
+            if keys.contains(&"") {
+                return None;
+            }
+            json!({"press_key":{"chord":keys}})
+        }
+        ("key", args) => json!({"press_key":args}),
+        ("text" | "type_text", Value::String(text)) => json!({"type_text":{"text":text}}),
+        ("text", args) => json!({"type_text":args}),
+        _ => step,
+    })
 }
 
 /// A step that needs no help must come out as it went in.
@@ -274,6 +307,28 @@ mod tests {
         assert_eq!(read(json!([0.2, 0.8])), point(0.2, 0.8));
         assert_eq!(read(json!([0, 500])), point(0.5, 0.));
         assert_eq!(read(json!("[0.2, 0.8]")), point(0.2, 0.8));
+    }
+
+    #[test]
+    fn keys_and_text_in_a_group_may_have_the_names_of_the_single_tools() {
+        let read = |steps: Value| tidy_as("action_block", &json!({"steps":steps}), 0, false).map(|args| args["steps"].clone());
+        let (keys, text) = (json!({"press_key":{"chord":["ctrl","a"]}}), json!({"type_text":{"text":"a+b"}}));
+        for steps in [
+            json!([{"key":{"chord":["ctrl","a"]}}, {"text":{"text":"a+b"}}]),
+            json!([{"key":["ctrl","a"]}, {"text":"a+b"}]),
+            json!([{"press_key":"ctrl + a"}, {"type_text":"a+b"}]),
+            json!([keys, text]),
+        ] {
+            assert_eq!(read(steps.clone()), Some(json!([keys, text])), "{steps}");
+        }
+        assert_eq!(read(json!([{"key":"ctrl++"}])), None);
+        assert_eq!(read(json!([{"key":"Enter","text":"x"}])), None);
+    }
+
+    #[test]
+    fn the_habits_are_those_of_the_model_that_is_writing() {
+        assert_eq!(habits("google/gemini-3.8-flash"), THOUSAND | Y_FIRST);
+        assert!([THOUSAND, Y_FIRST, THOUSAND | Y_FIRST, 0].iter().all(|habits| *habits != NOBODY));
     }
 
     #[test]

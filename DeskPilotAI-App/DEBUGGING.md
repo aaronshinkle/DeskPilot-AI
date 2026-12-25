@@ -32,7 +32,7 @@ Format: `date time.milliseconds  TAG      text`. One line is always a whole mess
 | Tag | Written by | Meaning |
 |---|---|---|
 | `PROGRAM` | window | Start of the program: version, displays, choices, safe settings |
-| `RUN` | window | Start and end of a run, with the settings it used |
+| `RUN` | window | Start and end of a run, with the settings it used, and how long it took until the page was in front |
 | `PHASE` | engine | What the engine is doing: `old -> new`. With `cause` when it paused, see section 5 |
 | `STEP` | engine | One action: `click "Next" -> verified, waited for the AI 900 ms, action 310 ms` |
 | `ENGINE` | engine | Every request to the AI with its HTTP status and time, how long it waited for the screen after an action and why, warnings, and `CRASH` with file and line |
@@ -92,6 +92,8 @@ The log has no typed text, only its length, and no keys. It does have tasks, ans
 | Text landed in a wrong place, or it typed but never pressed Enter | The `text` and `key` steps, and the `Waited` lines | After a click without a visible effect it types only into a field that Windows lists, and presses Enter only when the text shows there | engine `src/control/block.rs`, HANDOFF.md section 5m |
 | It opened a program and then gave up, "Stale observation" | `launch ... -> applied_unverified` with an action of 5,000 ms or more | It did not recognize the window it opened. Since 0.7.0.26 the task goes on with a new picture | engine `src/control/native.rs`, HANDOFF.md section 5n |
 | It starts slowly, or thinks for long without a step | `The AI's answer could not be used, so it is asked again`, with the tool and the reason | The model called a tool wrongly. Common mistakes can be read in `tools.rs` and `loose.rs` | engine `src/models/exchange/bounded.rs` |
+| The AI repeats a refused group of steps | `Step 2 is none` or `Step 2, click, lacks something` | The group had a step that groups do not know, or an incomplete one. Since 0.7.0.41 the AI is told which one. The names that are allowed stand in `wrong_step` in `tools.rs`. |
+| The first step is about DeskPilot itself, or the AI says that it sees no page | `No other window came to the front within 600 ms` right after the start | Windows did not hand the keyboard over, or no other window is open. Since 0.7.0.42 the task waits up to 0.6 seconds for it (`WaitForPage` in `Program.cs`). |
 | A list of only 4 controls although a page is in front | `list of 4 controls` right after the start, no `Gave the keyboard back` line | The pill had the keyboard. Fixed in 0.7.0.40 | `Program.cs` (`Behind`) |
 | It goes in a circle or scrolls up and down | `The last four clicks went in a circle`, `The AI scrolls back and forth` | The page wants something else first. The AI was told so; a weak model may go on anyway | engine `src/control/circle.rs`, `swing.rs` |
 | It does something odd on one website only | `The AI gets N notes from earlier visits to ...` | A note may be wrong. Delete it in Memory & Skills | engine `src/desktop/site.rs` |

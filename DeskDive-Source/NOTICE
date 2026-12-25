@@ -38,6 +38,12 @@ Copyright (c) 2026 Prompt Advisers
 https://github.com/promptadvisers/hover
 Choosing a click with Gemini Decision 2, and its limits. MIT.
 
+NVIDIA-Labs Open Computer Agent (NOCA)
+Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES
+https://github.com/NVIDIA/NOCA
+Ideas only, no code: limits kept outside the model, and rules for when a step counts as done.
+Apache-2.0.
+
 OPENDIVE
 https://github.com/the-ternellius/OPENDIVE
 Planning and motor separation. Apache-2.0 portions only.

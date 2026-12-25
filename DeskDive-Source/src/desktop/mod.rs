@@ -15,12 +15,14 @@ mod chat;
 mod driver;
 pub mod fake;
 pub mod focus;
+pub(crate) mod press;
 pub mod icons;
 pub mod listing;
 pub mod seen;
 pub mod site;
 pub mod mark;
 mod geometry;
+pub mod terminal;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod private;
 #[cfg(any(target_os = "linux", test))]

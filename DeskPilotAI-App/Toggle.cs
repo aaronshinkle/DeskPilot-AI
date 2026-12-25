@@ -107,7 +107,7 @@ internal sealed partial class Program {
     if(active){speakNext=false;Stop();return;}
     var window=new WindowInteropHelper(main).Handle;if(!IsWindowEnabled(window))return;
     if(voice){Listen();return;}
-    var at=GetForegroundWindow();if(at!=handle&&at!=window)target=at;
+    var at=GetForegroundWindow();if(at!=handle)target=Ours(at)?IntPtr.Zero:at;
     var text=ToStart(entry.Text,task.Text,at==window);
     if(text.Length>0){WhenShiftIsUp(()=>{if(!active&&!closing)Run(text);});return;}
     // Nothing is typed yet, so this opens the box.

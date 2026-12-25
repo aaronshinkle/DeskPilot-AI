@@ -22,6 +22,7 @@ DeskPilot AI uses your mouse and keyboard to do tasks for you. You say what you 
 4. It looks again, and repeats this until the task is done.
 # How to use this tutorial
 * Read it in order, or pick a chapter on the left. Chapters you have read get a check mark.
+* **Show me where** points at the real button in the main window.
 * **Use** puts an example task in the Task Prompt box. Nothing runs until you click Run Task.
 * It opens each time DeskPilot starts until you click **Don't show on startup**. The **Tour** button at the top of the main window always brings it back."),
     page("START HERE", "Connect an AI service", "\
@@ -99,8 +100,12 @@ The moving bar shows how loud it hears you. The microphone turns listening off a
 3. Pause when you are finished. It starts after about a second and a half of silence.
 # What understands you
 |Online|Sends your voice to OpenRouter and costs a little. Needs an OpenRouter key|
-|Small, Large|Your voice stays on this computer. They need a Whisper server that runs here. The line under the Speech box says whether one answers|
-Recording needs the program **arecord**, which is in the package alsa-utils.
+|Parakeet|Your voice stays on this computer. It answers in about half a second and is good with names. English only|
+|Small, Large|Whisper, also on this computer. Small is often wrong with names, Large is slower|
+All three came with DeskPilot. Nothing has to be downloaded.
+# Names it gets wrong
+Write them under **Memory & Skills**, Names You Say. When it hears something very similar, it writes the name from there.
+Voice Mode needs the program **arecord**, which is in the package alsa-utils.
 # Good to know
 * Switching to Voice Mode during a typed task stops that task and starts listening.
 * **Text Only** turns the microphone off right away.
@@ -159,6 +164,7 @@ The **History** tab shows about what each run cost, and the Scoreboard the avera
 By itself the AI forgets everything when a task ends. **Memory & Skills** gives it what it should know.
 # Remembered tasks
 This works by itself. When a task of several steps is done, the AI notes the quickest way to do it again. Ask for the same or a very similar task later, and it gets that note. The notes stay on this computer. If one is wrong, delete it in Memory & Skills, or turn all of it off there.
+* It also keeps short notes about websites that did not work as expected, for example that Next needs every section opened first. They are listed there as **Website** and its name.
 # Standing instructions
 Things that are true for every task. For example:
 * Always use Firefox.
@@ -193,7 +199,7 @@ Stop, Shift+Space, Escape and the emergency keys end all of it.
 ! Watch the first two or three rounds. A small mistake that is repeated 100 times is a big one."),
     page("DO MORE", "Presets, earlier tasks, history", "\
 # Presets
-The buttons under the prompt box hold tasks you use often. Click one to put it in the box. **+ Save Prompt** makes one from what is in the box now. Right-click a preset to move or remove it.
+The buttons under the prompt box hold tasks you use often. Click one to put it in the box. **+ Save Prompt** makes one from what is in the box now. Hold Ctrl and click to run it at once. Right-click a preset to move or remove it. **Edit Presets** changes them all.
 # Earlier tasks
 **Earlier tasks** above the prompt box lists your last 20. Click one to use it again.
 # History
@@ -233,6 +239,7 @@ AI models make mistakes. Stay nearby, and check the result."),
 |Clicks miss|Maximize the window and set the page zoom to 100% or more. Close and open the browser once, so that it tells DeskPilot the names of its buttons. Try another model and compare on the Scoreboard|
 |It stops too early|Say more clearly when the task is finished, for example: until the results page|
 |It goes round in circles|Stop it. Say which button or box to use, or set Speed to Balanced|
+|It hears the wrong words|Choose Parakeet in the Speech list, or add the name under Memory & Skills, Names You Say|
 |It does not hear you|Check that the microphone is not muted, and read the line under the Speech box|
 |It cannot click at all|DeskPilot needs an X11 session. On the sign-in screen, choose one that does not say Wayland|
 # Asking someone for help
@@ -255,6 +262,26 @@ AI models make mistakes. Stay nearby, and check the result."),
 > List the application windows that are currently open."),
 ];
 
+/// The part of the window that a page is about.
+fn place(title: &str) -> Option<&'static str> {
+    Some(match title {
+        "Connect an AI service" => "keys",
+        "Your first task" | "Writing tasks that work" | "Instant commands" => "task",
+        "How to stop it" => "stop",
+        "The pill" => "pill",
+        "Voice Mode" => "voice",
+        "Choosing a model" => "model",
+        "Making it faster" => "speed",
+        "What it costs" => "usage",
+        "Memory and skills" => "skills",
+        "Teach it by showing" => "teach",
+        "Repeating a task" => "repeat",
+        "Presets, earlier tasks, history" => "presets",
+        "When something goes wrong" => "doctor",
+        _ => return None,
+    })
+}
+
 /// Text with **strong** parts.
 fn marked(ui: &mut egui::Ui, text: &str, color: Color32, strong: Color32) {
     let mut job = egui::text::LayoutJob::default();
@@ -273,7 +300,7 @@ impl DeskPilotApp {
             return;
         }
         let here = self.model.tour_page.min(PAGES.len() - 1);
-        let (mut go, mut open, mut used) = (here, true, None);
+        let (mut go, mut open, mut used, mut show) = (here, true, None, None);
         egui::Window::new("Tutorial")
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .collapsible(false)
@@ -333,6 +360,11 @@ impl DeskPilotApp {
                         }
                     }
                     ui.label(RichText::new(format!("{} of {}", here + 1, PAGES.len())).color(p.text_muted));
+                    if let Some(name) = place(PAGES[here].title)
+                        && ui.button("Show me where").on_hover_text("Points at it in the main window").clicked()
+                    {
+                        show = Some(name);
+                    }
                     let mut always = self.model.state.flag("tour", true);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let text = if always { "Don't show on startup" } else { "Show on startup" };
@@ -353,6 +385,9 @@ impl DeskPilotApp {
         if let Some(task) = used {
             self.model.prompt = task.into();
             self.model.tour_open = false;
+        }
+        if let Some(name) = show {
+            self.point_at(name);
         }
         if !open {
             self.model.tour_open = false;

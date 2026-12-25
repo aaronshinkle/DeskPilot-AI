@@ -208,7 +208,14 @@ impl Capture {
                 .any(|h| h.visible && (h.composited || huds.windows.len() > 1));
             let image = if guarded {
                 match &mut self.composite {
-                    Some(c) => c.capture(conn, &mut self.readback, &huds.windows, b),
+                    Some(c) => {
+                        let whole = c.capture(conn, &mut self.readback, &huds.windows, b);
+                        if whole.is_err() && huds.windows.iter().all(HudWindows::external) {
+                            c.patched(conn, &mut self.readback, &huds.windows, b)
+                        } else {
+                            whole
+                        }
+                    }
                     None => Err("XComposite unavailable".into()),
                 }
             } else {

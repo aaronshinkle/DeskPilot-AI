@@ -11,6 +11,8 @@ pub(crate) struct Program {
     generic: String,
     /// First word of its command, without folders.
     command: String,
+    /// Its whole command, without the places for files.
+    line: Vec<String>,
     hidden: bool,
 }
 
@@ -35,6 +37,11 @@ fn describe(id: &str, text: &str) -> Option<Program> {
             "Exec" => {
                 let first = value.split_whitespace().next().unwrap_or_default().trim_matches('"');
                 program.command = first.rsplit('/').next().unwrap_or_default().into();
+                // Quoted parts with blanks are rare. Such a program is started in the usual way.
+                if !value.contains(['"', '\'', '\\', '`', '$']) {
+                    let words = value.split_whitespace().filter(|word| !word.starts_with('%'));
+                    program.line = words.map(str::to_owned).collect();
+                }
             }
             "NoDisplay" => program.hidden |= value == "true",
             "Hidden" if value == "true" => return None,
@@ -42,6 +49,36 @@ fn describe(id: &str, text: &str) -> Option<Program> {
         }
     }
     (application && !program.name.is_empty()).then_some(program)
+}
+
+/// Chrome and its relatives name what is on their pages only when they were started with this.
+const NAMES: &str = "--force-renderer-accessibility";
+
+impl Program {
+    /// The command that starts this browser so that it names its buttons. None for all others.
+    pub(crate) fn naming(&self) -> Option<Vec<String>> {
+        let relatives = ["google-chrome", "chromium", "brave-browser", "microsoft-edge", "vivaldi"];
+        let ours = relatives.iter().any(|name| {
+            self.command.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+        });
+        let mut line = self.line.clone();
+        // `setsid` says nothing when a program is not there any more.
+        if !ours || line.first().is_none_or(|program| !there(program)) {
+            return None;
+        }
+        if !line.iter().any(|word| word == NAMES) {
+            line.insert(1, NAMES.into());
+        }
+        Some(line)
+    }
+}
+
+fn there(program: &str) -> bool {
+    // The tests know programs that this computer may not have.
+    if cfg!(test) || program.contains('/') {
+        return cfg!(test) || std::path::Path::new(program).is_file();
+    }
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|dir| dir.join(program).is_file())
 }
 
 /// The folders with program descriptions, the person's own first.
@@ -138,12 +175,64 @@ pub(crate) fn find<'a>(wanted: &str, all: &'a [Program]) -> Result<&'a Program, 
     near.sort_unstable();
     near.dedup();
     let near = if near.is_empty() { String::new() } else { format!(" Similar ones are: {}.", near.join(", ")) };
-    Err(format!("No installed program is called {wanted:?}.{near} The menu of the desktop shows what there is."))
+    Err(format!("No installed program is called {wanted:?}.{near} If you know it as a website, open that. Otherwise do not search for it in menus, browsers or other windows: tell the user it is not there, ask what was meant and end with NEEDS_INPUT."))
+}
+
+/// For a bare "open X" where no program is called X: what the model should know before it begins. An
+/// instruction for every request was not enough: it clicked around for minutes looking for "World Crown".
+pub(crate) fn unknown(request: &str, all: &[Program]) -> Option<String> {
+    let line = request.lines().next()?.trim().trim_end_matches(['.', '!', '?', ' ']);
+    let lower = line.to_ascii_lowercase();
+    let cut = |text: &str, starts: &[&str]| starts.iter().find_map(|s| text.starts_with(s).then_some(s.len()));
+    let mut at = cut(&lower, &["please ", "can you ", "could you "]).unwrap_or(0);
+    at += cut(&lower[at..], &["open up ", "open ", "launch "])?;
+    at += cut(&lower[at..], &["the "]).unwrap_or(0);
+    let end = lower.len() - if lower.ends_with(" please") { " please".len() } else { 0 };
+    let name = line.get(at..end)?.trim();
+    let words: Vec<&str> = name.split_whitespace().collect();
+    // Longer requests, files, addresses and things in sight explain themselves.
+    let explains = ["the", "a", "an", "my", "this", "that", "it", "new", "next", "last", "first", "and", "then", "in", "on", "to", "from"];
+    if all.is_empty()
+        || words.is_empty()
+        || words.len() > 4
+        || name.contains(|c: char| !(c.is_alphanumeric() || " '-+&".contains(c)))
+        || words.iter().any(|word| explains.contains(&word.to_ascii_lowercase().as_str()))
+        || find(name, all).is_ok()
+    {
+        return None;
+    }
+    Some(format!(
+        "(DeskPilot looked: no program on this computer is called {name:?}. If you know {name:?} as a website, or it is a file, a folder, a setting or something on the screen, open that. If it is none of these, the name was probably misheard or mistyped: then do not click, type or search at all. Your whole answer is one short question asking what was meant, ending with NEEDS_INPUT.)"
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_bare_request_for_an_unknown_name_gets_a_note() {
+        let all = [program("firefox", "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox\n")];
+        for asked in ["Open up the World Crown", "please open World Crown.", "Launch World Crown please\nFor this task keep"] {
+            assert!(unknown(asked, &all).is_some_and(|note| note.contains("\"World Crown\"")), "{asked}");
+        }
+        for fine in [
+            "Open Firefox",
+            "open firefox please",
+            "Open a new tab",
+            "open my report",
+            "open notes.txt",
+            "open wikipedia.org",
+            "Open Firefox and go to Wikipedia",
+            "open",
+            "Open the",
+            "What is on the screen?",
+            "Öffne Firefox",
+        ] {
+            assert_eq!(unknown(fine, &all), None, "{fine}");
+        }
+        assert_eq!(unknown("Open up the World Crown", &[]), None);
+    }
 
     fn program(id: &str, text: &str) -> Program {
         describe(id, &format!("[Desktop Entry]\nType=Application\n{text}")).unwrap()
@@ -159,6 +248,18 @@ mod tests {
             program("nemo", "Name=Files\nExec=nemo %U"),
             program("secret", "Name=Hidden Helper\nExec=helper\nNoDisplay=true"),
         ]
+    }
+
+    #[test]
+    fn only_chrome_and_its_relatives_are_started_with_names() {
+        let line = |exec: &str| program("x", &format!("Name=X\nExec={exec}")).naming().map(|line| line.join(" "));
+        let chrome = Some("/usr/bin/google-chrome-stable --force-renderer-accessibility".to_owned());
+        assert_eq!(line("/usr/bin/google-chrome-stable %U"), chrome);
+        assert_eq!(line("chromium --a=b %U").as_deref(), Some("chromium --force-renderer-accessibility --a=b"));
+        assert_eq!(line("chromium --force-renderer-accessibility").as_deref(), Some("chromium --force-renderer-accessibility"));
+        for other in ["firefox %u", "/usr/bin/flatpak run com.google.Chrome", "\"/opt/my apps/google-chrome\" %U", "xed"] {
+            assert!(line(other).is_none(), "{other}");
+        }
     }
 
     #[test]

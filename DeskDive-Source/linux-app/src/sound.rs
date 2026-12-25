@@ -11,7 +11,7 @@ use std::{
         atomic::Ordering,
         mpsc::{self, RecvTimeoutError},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const RATE: usize = 44_100;
@@ -107,6 +107,16 @@ fn run(programs: &[(&str, &[&str])], last: &str) -> Option<Child> {
     })
 }
 
+/// The natural voice, if it is installed.
+fn natural(text: &str) -> Option<Child> {
+    crate::whisper::speaker(text)?
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
 const PLAYERS: [(&str, &[&str]); 3] = [("paplay", &[]), ("pw-play", &[]), ("aplay", &["-q"])];
 const VOICES: [(&str, &[&str]); 3] =
     [("spd-say", &["--wait", "--"]), ("espeak-ng", &["--"]), ("espeak", &["--"])];
@@ -147,6 +157,8 @@ fn work(rx: &mpsc::Receiver<Sound>, folder: &std::path::Path, problem: &dyn Fn(S
     let mut ready = false;
     let (mut ticks, mut swinging, mut talking) = (Vec::<Child>::new(), None, None);
     let (mut turn, mut no_player, mut no_voice) = (0, false, false);
+    // What the natural voice is reading.
+    let mut spoken: Option<(String, Instant)> = None;
     loop {
         // Looks after what is playing about ten times a second, and sleeps when nothing is.
         let busy = !ticks.is_empty() || swinging.is_some() || talking.is_some();
@@ -166,8 +178,19 @@ fn work(rx: &mpsc::Receiver<Sound>, folder: &std::path::Path, problem: &dyn Fn(S
         if swinging.as_mut().is_some_and(done) {
             swinging = None;
         }
-        if talking.as_mut().is_some_and(done) {
+        if let Some(end) = talking.as_mut().and_then(|child: &mut Child| child.try_wait().transpose()) {
+            let failed = !end.is_ok_and(|end| end.success());
             talking = None;
+            // The natural voice started and then could not speak. The other one says it.
+            if let Some((text, _)) = spoken.take().filter(|(_, since)| failed && since.elapsed() < Duration::from_secs(4)) {
+                talking = run(&VOICES, &text);
+                if talking.is_none() && !no_voice {
+                    no_voice = true;
+                    problem("The natural voice could not speak, and there is no other (spd-say or espeak-ng). Run get-speech.sh from the DeskPilot folder to repair it.".into());
+                }
+            }
+        }
+        if talking.is_none() && HUSH.load(Ordering::Acquire) {
             HUSH.store(false, Ordering::Release);
         }
         if !ready && matches!(sound, Some(Sound::Click | Sound::Swing)) {
@@ -196,7 +219,11 @@ fn work(rx: &mpsc::Receiver<Sound>, folder: &std::path::Path, problem: &dyn Fn(S
             Some(Sound::Say(text)) => {
                 end(&mut talking);
                 HUSH.store(true, Ordering::Release);
-                talking = run(&VOICES, &text);
+                talking = natural(&text);
+                spoken = talking.is_some().then(|| (text.clone(), Instant::now()));
+                if talking.is_none() {
+                    talking = run(&VOICES, &text);
+                }
                 if talking.is_none() {
                     HUSH.store(false, Ordering::Release);
                     if !no_voice {

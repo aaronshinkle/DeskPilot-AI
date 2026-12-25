@@ -47,6 +47,8 @@ pub struct PillExclusion {
     reg: Option<deskdive::desktop::x11::ExternalPillRegistration>,
     #[cfg(target_os = "linux")]
     last_visible: bool,
+    #[cfg(target_os = "linux")]
+    checked: Option<std::time::Instant>,
 }
 
 impl Default for PillExclusion {
@@ -56,6 +58,8 @@ impl Default for PillExclusion {
             reg: None,
             #[cfg(target_os = "linux")]
             last_visible: false,
+            #[cfg(target_os = "linux")]
+            checked: None,
         }
     }
 }
@@ -89,6 +93,10 @@ impl PillExclusion {
                 if self.last_visible != visible {
                     reg.set_visible(visible);
                     self.last_visible = visible;
+                }
+                if self.checked.is_none_or(|at| at.elapsed().as_millis() >= 500) {
+                    self.checked = Some(std::time::Instant::now());
+                    reg.keep_above();
                 }
                 return true;
             }
@@ -236,12 +244,26 @@ impl PillView<'_> {
 }
 
 fn button(ui: &mut egui::Ui, p: &Palette, text: &str, fill: Color32, tip: &str) -> bool {
+    add_button(ui, p, text, fill, tip).clicked()
+}
+
+/// Stop counts from the press on. The pill hides for every picture of the screen, and a release
+/// that falls into that moment never arrives.
+fn stop_button(ui: &mut egui::Ui, p: &Palette, tip: &str) -> bool {
+    // A name of its own: the microphone comes to this place at once, and the release of this very
+    // press would count as a click on it.
+    let stop = ui.push_id("stop", |ui| add_button(ui, p, "■ Stop", p.danger, tip)).inner;
+    let pressed = ui.input(|i| i.pointer.primary_pressed());
+    stop.clicked() || pressed && stop.is_pointer_button_down_on()
+}
+
+fn add_button(ui: &mut egui::Ui, p: &Palette, text: &str, fill: Color32, tip: &str) -> egui::Response {
     let color = if fill == p.input { p.text_primary } else { Color32::WHITE };
     let button = egui::Button::new(RichText::new(text).size(11.5).color(color))
         .fill(fill)
         .stroke(Stroke::new(1.0_f32, p.border))
         .corner_radius(CornerRadius::same(14));
-    ui.add(button).on_hover_text(tip).clicked()
+    ui.add(button).on_hover_text(tip)
 }
 
 pub fn tone_color(p: &Palette, tone: Tone) -> Color32 {
@@ -259,8 +281,10 @@ pub fn render_pill_ui(ui: &mut egui::Ui, p: &Palette, v: &PillView, entry: &mut 
     let mut act = PillActions::default();
     ui.spacing_mut().item_spacing.y = 4.0;
     let bar = Rect::from_min_size(ui.max_rect().min, Vec2::new(ui.available_width(), BAR - 4.0));
-    // Everything that is not a button moves the pill.
-    if ui.interact(bar, ui.id().with("grip"), egui::Sense::drag()).drag_started() {
+    // Everything that is not a button moves the pill, once the mouse moves. With `drag` alone a press
+    // on a button began a move as well: the window manager kept the release, and the next click
+    // on the pill was lost.
+    if ui.interact(bar, ui.id().with("grip"), egui::Sense::click_and_drag()).drag_started() {
         act.drag = true;
     }
     Frame::new()
@@ -359,7 +383,7 @@ fn buttons(ui: &mut egui::Ui, p: &Palette, v: &PillView, act: &mut PillActions) 
         TeachState::Off => {}
     }
     if v.busy {
-        act.stop = button(ui, p, "■ Stop", p.danger, "End the task now (Shift+Space, Escape or Ctrl+Alt+Shift+Escape)");
+        act.stop = stop_button(ui, p, "End the task now (Shift+Space, Escape or Ctrl+Alt+Shift+Escape)");
     }
     if v.voice || !v.busy {
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
@@ -440,6 +464,61 @@ mod tests {
             }
         }
         words
+    }
+
+    #[test]
+    fn a_press_on_stop_counts_once_and_its_release_starts_nothing() {
+        let ctx = egui::Context::default();
+        let mut v = PillView {
+            status: "Running...",
+            dot: Color32::GREEN,
+            repeating: false,
+            muted: false,
+            mic_level: 0.0,
+            busy: true,
+            paused: false,
+            voice: false,
+            can_edit: true,
+            teach: TeachState::Off,
+            entry_open: false,
+            card: None,
+            confirm: None,
+        };
+        let size = Vec2::new(PILL_WIDTH, v.height());
+        // On Stop, and on the microphone that comes to its place.
+        let at = Pos2::new(size.x - 28.0, BAR / 2.0);
+        let frame = |v: &PillView, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                events,
+                ..Default::default()
+            };
+            let mut act = PillActions::default();
+            let _ = ctx.run(input, |ctx| {
+                let frame = Frame::new().inner_margin(Margin::same(2));
+                egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+                    act = render_pill_ui(ui, &Palette::for_mode(false), v, &mut String::new(), false);
+                });
+            });
+            act
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&v, vec![]);
+        frame(&v, vec![egui::Event::PointerMoved(at)]);
+        let act = frame(&v, vec![button(true)]);
+        assert!(act.stop && !act.drag);
+        (v.busy, v.can_edit, v.status) = (false, false, "Ready");
+        frame(&v, vec![]);
+        let act = frame(&v, vec![button(false)]);
+        assert!(!act.mic && !act.stop && !act.teach_start && !act.edit);
+        // A click of its own does reach the microphone.
+        frame(&v, vec![button(true)]);
+        assert!(frame(&v, vec![button(false)]).mic);
     }
 
     #[test]

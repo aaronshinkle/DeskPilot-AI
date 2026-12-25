@@ -104,7 +104,13 @@ impl HudWindows {
     // Registration covers the entire lifetime of each XID, including the
     // intervals when the Quick Panel is closed or being mapped.
     fn surfaces(&self) -> impl Iterator<Item = Window> {
-        [self.canvas, self.pill].into_iter().chain(self.panel)
+        // The pill of the Linux window is one window, registered as both.
+        let pill = (self.pill != self.canvas).then_some(self.pill);
+        [Some(self.canvas), pill, self.panel].into_iter().flatten()
+    }
+
+    fn external(&self) -> bool {
+        self.pill == self.canvas
     }
 }
 
@@ -281,6 +287,8 @@ impl Drop for HudRegistration {
 pub struct ExternalPillRegistration {
     inner: HudRegistration,
     window: Window,
+    conn: Arc<RustConnection>,
+    root: Window,
 }
 
 impl ExternalPillRegistration {
@@ -306,17 +314,22 @@ impl ExternalPillRegistration {
         }
 
         let hook_conn = Arc::new(conn);
+        let pill_conn = hook_conn.clone();
         let hook_win = window;
         let id_slot: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
         let hook_id = id_slot.clone();
+        let kept: Mutex<Option<Vec<u32>>> = Mutex::new(None);
         let hook: HideHook = Arc::new(move |hide| {
             use x11rb::wrapper::ConnectionExt as _;
             let res: Result<(), String> = if hide {
+                *kept.lock().unwrap() = window_states(&hook_conn, hook_win).ok();
                 hook_conn
                     .unmap_window(hook_win)
                     .map_err(|e| e.to_string())
                     .and_then(|c| c.check().map_err(|e| e.to_string()))
             } else {
+                let before = kept.lock().unwrap().take().unwrap_or_default();
+                let _ = stay_above(&hook_conn, hook_win, &before);
                 hook_conn
                     .map_window(hook_win)
                     .map_err(|e| e.to_string())
@@ -339,7 +352,7 @@ impl ExternalPillRegistration {
         let inner = HudRegistration::new(screen, root, window, window, None, true, hook);
         *id_slot.lock().unwrap() = Some(inner.id);
         inner.visible(true);
-        Ok(Self { inner, window })
+        Ok(Self { inner, window, conn: pill_conn, root })
     }
 
     pub fn set_visible(&self, visible: bool) {
@@ -349,6 +362,55 @@ impl ExternalPillRegistration {
     pub fn window(&self) -> Window {
         self.window
     }
+
+    /// Puts the pill back above the other windows if the window manager let go of that.
+    pub fn keep_above(&self) {
+        let _ = ask_to_stay_above(&self.conn, self.root, self.window);
+    }
+}
+
+fn state_atom(conn: &RustConnection, name: &str) -> XResult<u32> {
+    Ok(conn.intern_atom(false, name.as_bytes())?.reply()?.atom)
+}
+
+fn window_states(conn: &RustConnection, window: Window) -> XResult<Vec<u32>> {
+    let states = state_atom(conn, "_NET_WM_STATE")?;
+    let reply = conn.get_property(false, window, states, AtomEnum::ATOM, 0, 64)?.reply()?;
+    Ok(reply.value32().into_iter().flatten().collect())
+}
+
+/// Before a hidden pill is shown again. Hiding makes the window manager forget that it belongs above
+/// the others, so the next program that opened covered it. It must not take the keyboard either.
+fn stay_above(conn: &RustConnection, window: Window, before: &[u32]) -> XResult<()> {
+    use x11rb::wrapper::ConnectionExt as _;
+    let (above, focused, hidden) = (
+        state_atom(conn, "_NET_WM_STATE_ABOVE")?,
+        state_atom(conn, "_NET_WM_STATE_FOCUSED")?,
+        state_atom(conn, "_NET_WM_STATE_HIDDEN")?,
+    );
+    let mut states = vec![above];
+    states.extend(before.iter().filter(|state| ![above, focused, hidden].contains(state)));
+    let property = state_atom(conn, "_NET_WM_STATE")?;
+    conn.change_property32(xproto::PropMode::REPLACE, window, property, AtomEnum::ATOM, &states)?.check()?;
+    if !before.contains(&focused) {
+        let time = state_atom(conn, "_NET_WM_USER_TIME")?;
+        conn.change_property32(xproto::PropMode::REPLACE, window, time, AtomEnum::CARDINAL, &[0])?.check()?;
+    }
+    Ok(())
+}
+
+fn ask_to_stay_above(conn: &RustConnection, root: Window, window: Window) -> XResult<()> {
+    const ADD: u32 = 1;
+    const PAGER: u32 = 2;
+    let above = state_atom(conn, "_NET_WM_STATE_ABOVE")?;
+    if window_states(conn, window)?.contains(&above) {
+        return Ok(());
+    }
+    let kind = state_atom(conn, "_NET_WM_STATE")?;
+    let ask = xproto::ClientMessageEvent::new(32, window, kind, [ADD, above, 0, PAGER, 0]);
+    let to = xproto::EventMask::SUBSTRUCTURE_REDIRECT | xproto::EventMask::SUBSTRUCTURE_NOTIFY;
+    conn.send_event(false, root, to, ask)?.check()?;
+    Ok(())
 }
 
 
@@ -361,6 +423,8 @@ pub struct X11Desktop {
     capture: Arc<Mutex<capture::Capture>>,
     /// Windows of the pill that let the mouse through while the model holds a button.
     let_through: Arc<Mutex<Vec<Window>>>,
+    /// Terminals that were open before this run.
+    terminals: Arc<[Window]>,
     capabilities: Capabilities,
 }
 
@@ -385,15 +449,20 @@ impl X11Desktop {
                 relinquishment_bound: std::time::Duration::from_millis(100),
             }),
         };
-        Ok(Self {
+        let mut desktop = Self {
             core: Arc::default(),
             conn,
             root,
             screen,
             capture: Arc::new(Mutex::new(capture)),
             let_through: Arc::default(),
+            terminals: Arc::from([]),
             capabilities,
-        })
+        };
+        if super::terminal::guarded() {
+            desktop.terminals = desktop.open_terminals();
+        }
+        Ok(desktop)
     }
 
     /// Reports the effective transport, including fallback after an SHM failure.
@@ -796,6 +865,25 @@ impl Driver for X11Desktop {
             .map_err(backend)
     }
     fn button(&self, button: MouseButton, pressed: bool) -> Result<(), DesktopError> {
+        if pressed && self.spared_at_pointer() {
+            return Err(self.refuse());
+        }
+        // One press at a time, and its release comes from the same click.
+        static DIRECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        use std::sync::atomic::Ordering::AcqRel;
+        if button == MouseButton::Left {
+            if !pressed && DIRECT.swap(false, AcqRel) {
+                return Ok(());
+            }
+            if pressed && let Some(id) = super::press::take() {
+                if names::press(id) {
+                    DIRECT.store(true, std::sync::atomic::Ordering::Release);
+                    crate::diary::note("Pressed directly, without the mouse, because the click before did not show.");
+                    return Ok(());
+                }
+                crate::diary::note("The program does not let this control be pressed directly. The mouse clicks it.");
+            }
+        }
         self.send_button(
             match button {
                 MouseButton::Left => 1,
@@ -810,10 +898,25 @@ impl Driver for X11Desktop {
         self.send_button(button, true)?;
         self.send_button(button, false)
     }
+    async fn before_key_down(
+        &self,
+        key: &str,
+        held: &[String],
+        _token: &CancellationToken,
+        _interrupted: &CancellationToken,
+    ) -> Result<(), DesktopError> {
+        if !super::terminal::passes_by(key, held) && self.spared_in_front() {
+            return Err(self.refuse());
+        }
+        Ok(())
+    }
     fn key(&self, key: &str, pressed: bool) -> Result<(), DesktopError> {
         keyboard::key(&self.conn, key, pressed)
     }
     async fn type_text(&self, text: &str) -> Result<(), DesktopError> {
+        if self.spared_in_front() {
+            return Err(self.refuse());
+        }
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         // Line breaks at the end are Enter, meant to send or confirm.
         let body = text.trim_end_matches('\n');
@@ -1106,6 +1209,7 @@ mod tests {
         let (app, cm) = redirected_app(&c, root)?;
         let desktop = X11Desktop::new()?;
         assert_eq!(desktop.uses_shm(), shm);
+        verify_external_pill(&c, &desktop, app)?;
         let overlay = X11Overlay::new()?;
         let first = watch_hud(&c, &desktop, &overlay).await?;
         overlay.hide_for_capture().await?;
@@ -1251,6 +1355,53 @@ mod tests {
         .check()?;
         c.clear_area(false, app, 0, 0, 0, 0)?.check()?;
         assert!(desktop.capture(BOUNDS)?.pixels().all(|p| p.0 == RED));
+        Ok(())
+    }
+
+    /// The pill of the Linux window on a desktop like Cinnamon: the right half is drawn by no
+    /// window, and the pill lies across the border. It must be gone from the picture, not hidden.
+    fn verify_external_pill(c: &RustConnection, desktop: &X11Desktop, app: Window) -> XResult<()> {
+        let root = desktop.root;
+        c.change_window_attributes(
+            root,
+            &ChangeWindowAttributesAux::new().background_pixel(0x0000ff),
+        )?
+        .check()?;
+        c.configure_window(app, &ConfigureWindowAux::new().width(300))?.check()?;
+        c.clear_area(false, root, 0, 0, 0, 0)?.check()?;
+        let clean = desktop.capture(BOUNDS)?;
+        let pill = c.generate_id()?;
+        c.create_window(
+            0, pill, root, 200, 30, 200, 40, 0, WindowClass::INPUT_OUTPUT, 0,
+            &CreateWindowAux::new()
+                .background_pixel(0xffffff)
+                .override_redirect(1)
+                .event_mask(EventMask::STRUCTURE_NOTIFY),
+        )?
+        .check()?;
+        c.map_window(pill)?.check()?;
+        let registered = ExternalPillRegistration::register(pill)?;
+        while c.poll_for_event()?.is_some() {}
+        let shown = x11rb::image::Image::get(c, root, 0, 0, 640, 240)?.0;
+        assert_eq!(shown.get_pixel(250, 50) & 0xffffff, 0xffffff, "the pill is on the screen");
+        for _ in 0..3 {
+            let picture = desktop.capture(BOUNDS)?;
+            for (x, y, p) in picture.enumerate_pixels() {
+                let in_pill = (200..400).contains(&x) && (30..70).contains(&y);
+                if in_pill && x >= 300 {
+                    assert_ne!(p.0, [255; 4], "pill at {x},{y}");
+                } else {
+                    assert_eq!(p, clean.get_pixel(x, y), "at {x},{y}");
+                }
+            }
+        }
+        while let Some(event) = c.poll_for_event()? {
+            assert!(!matches!(event, Event::UnmapNotify(_)), "the pill blinked");
+        }
+        drop(registered);
+        c.destroy_window(pill)?.check()?;
+        c.configure_window(app, &ConfigureWindowAux::new().width(640))?.check()?;
+        while c.poll_for_event()?.is_some() {}
         Ok(())
     }
 

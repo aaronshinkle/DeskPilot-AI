@@ -357,13 +357,13 @@ internal sealed partial class Program {
  void TeachWritten(Dictionary<string,object> r){
     if(closing||teach!=TeachState.Writing)return;
     if(!r.ContainsKey("text")){
-        Line("TEACH","The write-up failed: "+r["error"],"DANGER");
+        var why=r.ContainsKey("error")?""+r["error"]:"no answer";Line("TEACH","The write-up failed: "+why,"DANGER");
         FrontMain();
-        if(Ask("The AI could not write the steps.\n\n"+r["error"]+"\n\nThe model may not accept pictures; Gemini 3.8 Flash does. To change it, choose No, pick another model, and teach again.\n\nTry again with the same recording?",MessageBoxImage.Warning)){TeachWrite();return;}
+        if(Ask("The AI could not write the steps.\n\n"+why+"\n\nThe model may not accept pictures; Gemini 3.8 Flash does. To change it, choose No, pick another model, and teach again.\n\nTry again with the same recording?",MessageBoxImage.Warning)){TeachWrite();return;}
         teach=TeachState.Off;taught=null;TeachOver();return;
     }
     draft=Lesson.Read((string)r["text"]);teach=TeachState.Off;taught=null;
-    Line("TEACH","The steps are ready to check."+(r["micro_usd"]==null?"":" The write-up cost about $"+(Convert.ToDouble(r["micro_usd"])/1000000).ToString("0.000",CultureInfo.InvariantCulture)+"."),"OK");
+    Line("TEACH","The steps are ready to check."+(!r.ContainsKey("micro_usd")||r["micro_usd"]==null?"":" The write-up cost about $"+(Convert.ToDouble(r["micro_usd"])/1000000).ToString("0.000",CultureInfo.InvariantCulture)+"."),"OK");
     TeachOver();Alert();
     FrontMain();EditSkills();
  }

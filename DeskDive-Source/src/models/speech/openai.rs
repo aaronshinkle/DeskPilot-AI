@@ -3,7 +3,7 @@
 use std::{
     collections::VecDeque,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -33,6 +33,40 @@ pub(super) const MAX_SAMPLES: usize = RATE * 30;
 const SILENCE: usize = RATE * 2 / 5;
 const PREVIEW_CHARS: usize = 512;
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(100);
+
+static LOUDER: AtomicBool = AtomicBool::new(false);
+
+/// Raises quiet sound, at most ten times, before a recognizer on this computer gets it. Parakeet
+/// understands a quiet microphone better this way.
+pub fn raise_quiet(on: bool) {
+    LOUDER.store(on, Ordering::Relaxed);
+}
+
+fn louder(mut pcm: Pcm) -> Pcm {
+    let peak = pcm.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0).max(1);
+    let gain = (22_000.0 / f32::from(peak)).min(10.0);
+    if gain > 1.0 {
+        pcm.iter_mut().for_each(|s| *s = (f32::from(*s) * gain) as i16);
+    }
+    pcm
+}
+
+static NAMES: Mutex<Option<&'static str>> = Mutex::new(None);
+
+/// Names that a local recognizer should know, such as those of programs.
+///
+/// They are used for a second look at a short sentence, after the first one found words. Given them
+/// at once, Whisper makes requests out of plain noise.
+pub fn expect_names(names: Option<&'static str>) {
+    *NAMES.lock().unwrap_or_else(|p| p.into_inner()) = names;
+}
+
+/// A short request. In a long one the other words say what was meant.
+fn worth_a_second_look(text: &str) -> bool {
+    let text = text.trim();
+    let words = text.split_whitespace().filter(|word| word.contains(char::is_alphabetic)).count();
+    (2..=9).contains(&words) && !text.starts_with(['[', '('])
+}
 
 fn stream_rejected(message: &str) -> bool {
     let status = message
@@ -91,6 +125,31 @@ impl Transcriber {
         previews: Option<&Events<SpeechEvent>>,
         controlled: bool,
     ) -> Result<String, ModelError> {
+        let pcm = if self.local && LOUDER.load(Ordering::Relaxed) { louder(pcm) } else { pcm };
+        let names = NAMES.lock().unwrap_or_else(|p| p.into_inner()).filter(|_| self.local);
+        let Some(names) = names else {
+            return self.listen(ctx, pcm, previews, controlled, None).await;
+        };
+        let first = self.listen(ctx, pcm.clone(), previews, controlled, None).await?;
+        if !worth_a_second_look(&first) {
+            return Ok(first);
+        }
+        // The first one is good enough when this fails.
+        match self.listen(ctx, pcm, None, controlled, Some(names)).await {
+            Ok(second) if worth_a_second_look(&second) => Ok(second),
+            Err(error) if ctx.cancellation_token.is_cancelled() => Err(error),
+            _ => Ok(first),
+        }
+    }
+
+    async fn listen(
+        &self,
+        ctx: &Ctx,
+        pcm: Pcm,
+        previews: Option<&Events<SpeechEvent>>,
+        controlled: bool,
+        names: Option<&str>,
+    ) -> Result<String, ModelError> {
         let try_stream = self.streaming.load(Ordering::Relaxed);
         let language = super::transcription_language(&self.billing);
         let send = async |stream| {
@@ -106,6 +165,7 @@ impl Transcriber {
                     &boundary,
                     &self.model,
                     language,
+                    names,
                     &pcm,
                     stream,
                     self.private,
@@ -583,6 +643,7 @@ fn multipart(
     boundary: &str,
     model: &str,
     language: Option<&str>,
+    names: Option<&str>,
     pcm: &[i16],
     stream: bool,
     private: bool,
@@ -592,6 +653,9 @@ fn multipart(
     let mut bytes = format!("{}\r\n\r\n{model}\r\n", field("model")).into_bytes();
     if let Some(language) = language {
         bytes.extend(format!("{}\r\n\r\n{language}\r\n", field("language")).bytes());
+    }
+    if let Some(names) = names {
+        bytes.extend(format!("{}\r\n\r\n{names}\r\n", field("prompt")).bytes());
     }
     if stream {
         bytes.extend(format!("{}\r\n\r\ntrue\r\n", field("stream")).bytes());
@@ -633,8 +697,30 @@ fn multipart(
 
 #[cfg(test)]
 mod tests {
-    use super::{multipart, stream_rejected};
+    use super::{multipart, stream_rejected, worth_a_second_look};
     use futures::StreamExt;
+
+    #[test]
+    fn a_quiet_voice_is_raised_and_a_loud_one_is_left() {
+        assert_eq!(super::louder(vec![100, -200, 0]), [1000, -2000, 0]);
+        assert_eq!(super::louder(vec![11_000, -5_500]), [22_000, -11_000]);
+        assert_eq!(super::louder(vec![i16::MIN, 5]), [i16::MIN, 5]);
+        assert!(super::louder(vec![]).is_empty());
+    }
+
+    #[test]
+    fn only_a_short_request_is_looked_at_again_and_never_noise() {
+        for text in ["Open up the World Crown.", "Open 5X and search for pizza.", "Open calculator."] {
+            assert!(worth_a_second_look(text), "{text}");
+        }
+        let long = "Write a letter to my brother and tell him that we will arrive on Friday";
+        for text in ["", "[BLANK_AUDIO]", "(wind blowing)", "Stop.", "...", long] {
+            assert!(!worth_a_second_look(text), "{text}");
+        }
+        let body = |names| String::from_utf8_lossy(&multipart("b", "m", None, names, &[0; 4], false, false)).into_owned();
+        assert!(body(Some("Firefox")).contains("name=\"prompt\"\r\n\r\nFirefox\r\n--b"));
+        assert!(!body(None).contains("prompt"));
+    }
 
     /// What a live microphone task would upload: each part, and how much of the start is missing.
     async fn heard(pcm: Vec<i16>) -> Vec<Vec<i16>> {
@@ -731,7 +817,7 @@ mod tests {
                 .collect();
             println!("s{n}: {} parts, start after the first sound in ms: {starts:?}, lengths in ms {:?}", parts.len(), parts.iter().map(|p| p.len() / 16).collect::<Vec<_>>());
             if let Some(part) = parts.iter().max_by_key(|p| p.len()) {
-                let body = multipart("b", "m", None, part, false, false);
+                let body = multipart("b", "m", None, None, part, false, false);
                 let riff = body.windows(4).position(|w| w == b"RIFF").unwrap();
                 std::fs::write(out.join(format!("s{n}.wav")), &body[riff..body.len() - 9]).unwrap();
             }
@@ -741,7 +827,7 @@ mod tests {
     #[test]
     fn only_private_uploads_ask_for_no_retention() {
         let body = |private| {
-            String::from_utf8_lossy(&multipart("b", "m", None, &[0; 4], false, private))
+            String::from_utf8_lossy(&multipart("b", "m", None, None, &[0; 4], false, private))
                 .into_owned()
         };
         assert!(body(true).contains(

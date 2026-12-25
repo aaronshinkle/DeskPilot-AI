@@ -1,10 +1,10 @@
 //! One run, from its first request to its real end: the double-check, pause and resume, a changed
 //! task, and what the window is told meanwhile. The Windows window has the same loop in
 //! engine-dll/src/lib.rs. Change both.
-use crate::{engine::EngineEvent, voice::LiveVoiceOp};
+use crate::{engine::EngineEvent, hear::Cleaner, voice::LiveVoiceOp};
 use deskdive::{
     control::{ControlHandle, SessionEvent, SessionState},
-    desktop::{aim, mark},
+    desktop::{aim, mark, terminal},
     diary,
     ending::{Ending, More, whole_tasks},
     models::{Ctx, Input, Output, Pcm, Speech, SpeechEvent, motor},
@@ -84,6 +84,7 @@ pub async fn drive<E: Fn(EngineEvent)>(
     mut ops: UnboundedReceiver<LiveVoiceOp>,
     emit: &E,
 ) -> Result<(String, String), String> {
+    terminal::heard(&job.text);
     let voice = job.voice;
     let whole = job.continuous != Some(false);
     whole_tasks(whole);
@@ -240,6 +241,7 @@ pub async fn drive<E: Fn(EngineEvent)>(
                             emit(EngineEvent::Rejected("the new instruction"));
                             continue;
                         }
+                        terminal::heard(&text);
                         talk.fresh();
                         ending = Ending::of(&text);
                         // "Resume" for a spoken task: nobody asked that one for the closing words.
@@ -322,18 +324,45 @@ pub static HUSH: AtomicBool = AtomicBool::new(false);
 pub struct Listener {
     pub inner: Arc<dyn Speech>,
     pub heard: Arc<dyn Fn(String) + Send + Sync>,
+    /// For the log: why something that was picked up led to nothing.
+    pub note: Arc<dyn Fn(String) + Send + Sync>,
+    /// Names from the person's own list. What sounds much like one of them becomes it.
+    pub names: Vec<String>,
 }
 
 impl Speech for Listener {
     fn open(&self, ctx: Ctx, pcm: Input<Pcm>) -> Output<SpeechEvent> {
         let heard = self.heard.clone();
+        let note = self.note.clone();
+        let tell = self.note.clone();
+        let names = self.names.clone();
+        let mut cleaner = Cleaner::default();
+        let (mut frames, mut told) = (0u32, false);
+        let pcm = pcm
+            .map(move |frame| {
+                let frame = cleaner.clean(&frame);
+                frames += 1;
+                if !told && frames > 200 {
+                    told = true;
+                    tell(format!("Listening. Loudness of the microphone: {:.0}.", cleaner.raw()));
+                }
+                frame
+            })
+            .boxed();
         self.inner
             .open(ctx, pcm)
             .map(move |event| match event {
                 Ok(SpeechEvent::Final(text)) => {
                     if HUSH.load(Ordering::Acquire) || noise(&text) {
+                        note("A sound was picked up, but no words were understood in it.".into());
                         return Ok(SpeechEvent::Final(String::new()));
                     }
+                    let right = crate::names::fix(&text, &names);
+                    if right != text {
+                        note(format!("Sounded like \"{}\". A name from your list was put in.", text.trim()));
+                    }
+                    let text = right;
+                    terminal::heard(&text);
                     heard(text.trim().to_owned());
                     Ok(SpeechEvent::Final(text))
                 }
@@ -357,6 +386,7 @@ fn noise(text: &str) -> bool {
         || matches!(
             words.as_str(),
             "" | "you" | "thank you" | "thanks for watching" | "thank you for watching" | "bye"
+                | "uh" | "um" | "hmm" | "mhm" | "mm hmm"
         )
 }
 

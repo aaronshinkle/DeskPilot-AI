@@ -11,6 +11,10 @@ use tokio::sync::watch;
 static ANSWER: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 static CANCEL: Mutex<Option<watch::Sender<bool>>> = Mutex::new(None);
 
+fn say(value: Value) {
+    *ANSWER.lock().unwrap_or_else(|p| p.into_inner()) = value.to_string().into_bytes();
+}
+
 fn parts(json: &str) -> Option<Vec<DescribePart>> {
     let list: Value = serde_json::from_str(json).ok()?;
     list.as_array()?
@@ -58,12 +62,15 @@ pub unsafe extern "C" fn dp_describe(path: *const c_char, list: *const c_char) -
         let (Some(path), Some(list)) = (unsafe { crate::string(path) }, unsafe {
             crate::string(list)
         }) else {
+            say(json!({"error":"invalid request"}));
             return 0;
         };
         let (send, stop) = watch::channel(false);
         {
             let mut slot = CANCEL.lock().unwrap_or_else(|p| p.into_inner());
             if slot.is_some() {
+                // The answer to the other question comes later and takes the place of this.
+                say(json!({"error":"another question is still open"}));
                 return 0;
             }
             *slot = Some(send);
@@ -75,7 +82,7 @@ pub unsafe extern "C" fn dp_describe(path: *const c_char, list: *const c_char) -
         CANCEL.lock().unwrap_or_else(|p| p.into_inner()).take();
         let ok = result.is_ok();
         let value = result.unwrap_or_else(|error| json!({"error":error}));
-        *ANSWER.lock().unwrap_or_else(|p| p.into_inner()) = value.to_string().into_bytes();
+        say(value);
         i32::from(ok)
     })
 }
@@ -96,5 +103,26 @@ pub unsafe extern "C" fn dp_describe_text(buffer: *mut u8, size: i32) -> i32 {
 pub extern "C" fn dp_describe_cancel() {
     if let Some(stop) = CANCEL.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
         let _ = stop.send(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_question_never_shows_the_answer_before_it() {
+        let read = || String::from_utf8(ANSWER.lock().unwrap().clone()).unwrap();
+        say(json!({"text":"an old lesson"}));
+        assert_eq!(unsafe { dp_describe(std::ptr::null(), std::ptr::null()) }, 0);
+        assert!(read().contains("invalid request"), "{}", read());
+        say(json!({"text":"an old lesson"}));
+        assert_eq!(unsafe { dp_describe(c"nowhere".as_ptr(), c"no list".as_ptr()) }, 0);
+        assert!(read().contains("error") && !read().contains("lesson"), "{}", read());
+        // While another question is open.
+        *CANCEL.lock().unwrap() = Some(watch::channel(false).0);
+        assert_eq!(unsafe { dp_describe(c"nowhere".as_ptr(), c"[]".as_ptr()) }, 0);
+        CANCEL.lock().unwrap().take();
+        assert!(read().contains("still open"), "{}", read());
     }
 }

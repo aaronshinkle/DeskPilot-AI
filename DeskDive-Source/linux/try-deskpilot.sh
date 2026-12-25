@@ -22,8 +22,8 @@ say "Desktop:  ${XDG_CURRENT_DESKTOP:-unknown}, ${XDG_SESSION_TYPE:-unknown sess
 glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}')
 say "Machine:  $(uname -m), glibc ${glibc:-unknown}"
 if [ "$(uname -m)" != x86_64 ]; then say "PROBLEM: this build is for 64-bit Intel or AMD computers."; bad=1; fi
-if [ -z "$glibc" ] || [ "$(printf '2.35\n%s\n' "$glibc" | sort -V | head -1)" != 2.35 ]; then
-    say "PROBLEM: this Linux is too old. Linux Mint 21 or newer is needed."; bad=1
+if [ -z "$glibc" ] || [ "$(printf '2.39\n%s\n' "$glibc" | sort -V | head -1)" != 2.39 ]; then
+    say "PROBLEM: this Linux is too old. Linux Mint 22 or newer is needed."; bad=1
 fi
 if [ -z "${DISPLAY:-}" ]; then say "PROBLEM: no desktop found. Run this in a terminal on the desktop, not over SSH."; bad=1; fi
 if [ "${XDG_SESSION_TYPE:-}" = wayland ]; then

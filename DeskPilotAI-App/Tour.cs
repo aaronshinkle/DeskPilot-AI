@@ -102,11 +102,13 @@ Don't want the pill? Untick **Show HUD Pill** in the main window."},
 2. Wait until it says Listening. Then speak normally.
 3. Pause when you are finished. It starts after about a second and a half of silence.
 The voice shortcut starts a spoken task from any window. It is Ctrl+Alt+Space, or Ctrl+Alt+V if another program already uses that. The bottom right corner of the main window shows yours.
-# Three ways to understand you
-|Small|Runs on this PC. The fastest.|
-|Large|Runs on this PC. Better with names of people and websites, but takes a few seconds. Needs an extra file, so it may be greyed out.|
+# Four ways to understand you
+Choose one in the **Speech** list.
+|Parakeet|Runs on this PC. Fast and good with names. English only. Start with this one.|
+|Whisper Small|Runs on this PC. Fast, but often wrong with names.|
+|Whisper Large|Runs on this PC. Better with names, but takes a few seconds. Needs an extra file, so it may be greyed out.|
 |Online|Sends your voice to OpenRouter and costs a little. Needs an OpenRouter key.|
-With Small and Large, your voice never leaves this PC.
+With the first three, your voice never leaves this PC. If it keeps getting a name wrong, add it under Memory & Skills, **Names you say**.
 # Good to know
 * Switching to Voice Mode during a typed task stops that task and starts listening.
 * **Text Only** turns the microphone off right away.
@@ -148,7 +150,7 @@ Do the same task with two models, then open the **Scoreboard**. It shows how man
 |Fastest + fast lane|Also asks for the quickest server and the paid fast lane, where there is one. It can cost about double.|
 |Balanced|Thinks a little. Try it if a model makes careless mistakes.|
 |Careful|The model decides. The slowest.|
-With the two fastest settings, the AI may also send up to three steps at once, such as click a box, type, press Enter. DeskPilot still checks each step before it does the next one.
+With the two fastest settings, the AI may also send up to three steps at once (up to ten with **Quick clicks**), such as click a box, type, press Enter. DeskPilot still checks each step before it does the next one.
 # When it gets stuck
 Under **If stuck** you can choose a stronger model. It takes over after three steps without any effect and hands back when things work again. It uses the same service and key, and costs more for those steps.
 # What else helps

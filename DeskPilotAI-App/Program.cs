@@ -29,16 +29,28 @@ internal sealed partial class Program {
  [DllImport("user32",EntryPoint="GetWindowLongW")] static extern int WindowStyle(IntPtr h,int which);
  [DllImport("user32",EntryPoint="GetWindowThreadProcessId")] static extern uint OwnerOf(IntPtr h,out uint process);
  [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr h,int which,out int value,int size);
- static bool Ours(IntPtr h){uint p;OwnerOf(h,out p);return p==(uint)System.Diagnostics.Process.GetCurrentProcess().Id;}
- // The first ordinary window of another program, from the front to the back. The desktop is the last one.
+ static readonly uint Me=OwnProcess();
+ static uint OwnProcess(){using(var p=System.Diagnostics.Process.GetCurrentProcess())return (uint)p.Id;}
+ static bool Ours(IntPtr h){uint p;OwnerOf(h,out p);return p==Me;}
+ [DllImport("user32")] static extern IntPtr GetShellWindow();
+ // Which of these windows, listed from the front to the back, the person was working in: the first ordinary one. One that
+ // always stays on top, such as a small film or the Task Manager, says little about that: it only counts before the desktop.
+ internal enum Kind{Ordinary,OnTop,Desktop}
+ internal static int WorkedIn(IList<Kind> windows){
+    foreach(var k in new[]{Kind.Ordinary,Kind.OnTop,Kind.Desktop}){int i=windows.IndexOf(k);if(i>=0)return i;}
+    return -1;
+ }
+ // The window of another program that the person was working in.
  internal static IntPtr Behind(){
+    var found=new List<IntPtr>();var kinds=new List<Kind>();var desktop=GetShellWindow();
     for(var h=GetTopWindow(IntPtr.Zero);h!=IntPtr.Zero;h=GetWindow(h,2)){
         int hidden;if(!IsWindowVisible(h)||IsIconic(h)||GetWindowTextLength(h)==0||Ours(h))continue;
         // 0x80 and 0x08000000: helper windows and those that never take the keyboard. 14: on another desktop, or asleep.
         if((WindowStyle(h,-20)&0x08000080)!=0||DwmGetWindowAttribute(h,14,out hidden,4)==0&&hidden!=0)continue;
-        return h;
+        found.Add(h);kinds.Add(h==desktop?Kind.Desktop:(WindowStyle(h,-20)&8)!=0?Kind.OnTop:Kind.Ordinary);
+        if(kinds[kinds.Count-1]==Kind.Ordinary)break;
     }
-    return IntPtr.Zero;
+    int i=WorkedIn(kinds);return i<0?IntPtr.Zero:found[i];
  }
  [DllImport("user32")] static extern bool AllowSetForegroundWindow(int process);
  [DllImport("user32",CharSet=CharSet.Unicode)] static extern bool SetProp(IntPtr h,string name,IntPtr value);
@@ -133,18 +145,32 @@ internal sealed partial class Program {
     if(active){editing=false;Send(Engine.Op.Command,prompt);Line("TASK","New instruction: "+prompt,"CMD");Remember(prompt);Progress("New instruction: "+prompt);}
     else{
         next=null;spoke=false;pillOpen=true;Quiet();voice=listen;cardError="";HideCard();JournalRun(listen);rechecking=false;offline=0;if(toggle!=null)toggle.Renew();muted=false;relay.Muted=false;speechNow=speech;relay.Model=speech=="online"?"small":speech;relay.Names=Names.Split(saved.Get("names",""));hushed=false;Environment.SetEnvironmentVariable("DESKPILOT_SPEECH",speech);Environment.SetEnvironmentVariable("DESKPILOT_LEARNED",LearnedFile);Environment.SetEnvironmentVariable("DESKPILOT_CLICKCHECK",aim);Environment.SetEnvironmentVariable("DESKPILOT_READER",Check("ChkReadPages")?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_RING",saved.Get("clickRing",true)?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_LIST",saved.Get("clickList",true)?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_QUICK",Check("ChkQuick")?"1":"0");var effort=EffortNow();Environment.SetEnvironmentVariable("DESKPILOT_EFFORT",effort);Environment.SetEnvironmentVariable("DESKPILOT_STRONGER",StrongerFor(stronger,settings.Provider,settings.Model));Environment.SetEnvironmentVariable("DESKPILOT_ROUTE",pace=="turbo"?"throughput":"");Environment.SetEnvironmentVariable("DESKPILOT_STEPS",pace=="fastest"||pace=="turbo"?"1":"");front=listen||target==IntPtr.Zero?"":Lesson.Title(target);reply.Clear();active=true;cancel=false;continuing=false;state="";Line("TASK",listen?"Listening for a spoken task.":again?RoundName+": "+prompt:"Task: "+prompt,"CMD");between=again;if(!again){BeginRun(listen);if(effort.Length>0)Line("TASK","Thinking level: "+(effort=="none"?"off":effort)+" (Speed: "+Array.Find(PaceChoices,x=>x[0]==pace)[1]+").");}
-        ThreadPool.QueueUserWorkItem(delegate{Worker();});
+        placed=false;gone=DateTime.UtcNow;ThreadPool.QueueUserWorkItem(delegate{Worker();});
     }
-    status=listen?"Starting voice...":"Starting...";Draw();if(again)return;
+    status=listen?"Starting voice...":"Starting...";Draw();if(again){placed=true;return;}
 #if !FIXTURE
-    if(main.IsActive){minimised=true;main.WindowState=WindowState.Minimized;}
-    if(target==new WindowInteropHelper(main).Handle)target=IntPtr.Zero;
+    // Typed in the main window: the page is the window behind it, not the one that was in front when the pill was last clicked.
+    if(main.IsActive){target=IntPtr.Zero;minimised=true;main.WindowState=WindowState.Minimized;gone=DateTime.UtcNow.AddMilliseconds(300);}
+    if(Ours(target))target=IntPtr.Zero;
     // The pill can have the keyboard without a click on it, for example after a task. Then the AI would get
     // the buttons of the pill instead of the page.
     if(target==IntPtr.Zero||!IsWindow(target)){var at=GetForegroundWindow();target=at==IntPtr.Zero||Ours(at)?Behind():IntPtr.Zero;if(target!=IntPtr.Zero)Line("SYS","Gave the keyboard back to the window behind DeskPilot.");}
     if(target!=IntPtr.Zero)SetForegroundWindow(target);
-    target=IntPtr.Zero;StartReplay();
+    target=IntPtr.Zero;placed=true;StartReplay();
 #endif
+ }
+ // The engine takes its first picture almost at once. It must show the page, not this window on its way out, and the
+ // buttons it lists must not be those of the pill. Gives up after 0.6 seconds, because there may be no other window.
+ volatile bool placed;
+ DateTime gone;
+ internal static bool Clear(bool placed,DateTime gone,DateTime now,bool other){return placed&&now>=gone&&other;}
+ void WaitForPage(){
+    var clock=System.Diagnostics.Stopwatch.StartNew();bool clear=false;
+    while(!cancel&&clock.ElapsedMilliseconds<600){
+        var front=GetForegroundWindow();clear=Clear(placed,gone,DateTime.UtcNow,front!=IntPtr.Zero&&!Ours(front));
+        if(clear)break;Thread.Sleep(10);
+    }
+    Journal.Write("RUN",(clear?"The page was in front after ":"No other window came to the front within ")+clock.ElapsedMilliseconds+" ms.");
  }
  void Post(Action f){main.Dispatcher.BeginInvoke(f);}
  // DeskPilot was started a second time. During a task the window stays out of the AI's way.
@@ -171,6 +197,9 @@ internal sealed partial class Program {
                 Post(delegate{Line("VOICE","Speech recognition unavailable. "+relay.LastError+" Voice task not started. Retry or select Text Only.","WARN");if(run!=null)run.Error="Speech recognition unavailable.";});return;
             }
         }
+#endif
+#if !FIXTURE
+        if(!voice)WaitForPage();
 #endif
         if(cancel){final="stopped";return;}
         e=new Engine(config,RoundText(prompt),Notes(saved.Rules,Fitting(saved.Skills,front,prompt)),voice);
@@ -210,11 +239,18 @@ internal sealed partial class Program {
             // Stopped after the answer, while only our check was left: the task was done.
             if(final=="stopped"&&rechecking)final="completed";
             bool more=!speak&&Another(final,hit);
-            Journal.Write("RUN","---- run ends: "+final+(final=="stopped"?" ("+source+")":"")+" ----");
-            if(final=="stopped"||final=="ended")HideCard();else if(final=="failed"||!spoke)ReplyCard(final,reply.ToString());
-            Quiet();Flush();if(more)reply.Clear();else if(!spoke||final=="stopped")SpeakReply(final);if(next.HasValue)voice=next.Value;next=null;muted=false;SyncRelay();entry.Clear();engine=null;guard=bridge;active=paused=editing=continuing=false;
+            // Whatever goes wrong while the result is shown, the window must not stay in "running" for good.
+            Safely("Showing the result",()=>{
+#if FIXTURE
+                if(atEnd!=null)atEnd();
+#endif
+                Journal.Write("RUN","---- run ends: "+final+(final=="stopped"?" ("+source+")":"")+" ----");
+                if(final=="stopped"||final=="ended")HideCard();else if(final=="failed"||!spoke)ReplyCard(final,reply.ToString());
+                Quiet();Flush();if(more)reply.Clear();else if(!spoke||final=="stopped")SpeakReply(final);
+            });
+            if(next.HasValue)voice=next.Value;next=null;muted=false;SyncRelay();entry.Clear();engine=null;guard=bridge;active=paused=editing=continuing=false;
             status=final=="completed"?"Done":final=="needs_input"?"Needs you":final=="stopped"?"Stopped":final=="ended"?"Ready":"Failed";
-            Line("TASK",final=="ended"?"Voice session closed.":"Run ended: "+status+".");EndRun(final,source,more);
+            Safely("Saving the run",()=>{Line("TASK",final=="ended"?"Voice session closed.":"Run ended: "+status+".");EndRun(final,source,more);});
             if(more){round++;Run(prompt,false,true);return;}
             ThreadPool.QueueUserWorkItem(delegate{Thread.Sleep(600);if(!active)Saber.Rest();});
             guard=null;SeriesDone();RestoreMain();Draw();
@@ -313,7 +349,7 @@ internal sealed partial class Program {
     pill.LocationChanged+=(s,e)=>Publish();
     pill.LayoutUpdated+=(s,e)=>Publish();
     ((UIElement)pill.FindName("Grip")).MouseLeftButtonDown+=(s,e)=>{if(e.ButtonState==MouseButtonState.Pressed)pill.DragMove();};
-    pill.PreviewMouseDown+=(s,e)=>{var h=GetForegroundWindow();if(h!=handle && h!=new WindowInteropHelper(main).Handle)target=h;};
+    pill.PreviewMouseDown+=(s,e)=>{var h=GetForegroundWindow();if(h!=handle)target=Ours(h)?IntPtr.Zero:h;};
     entry.TextChanged+=(s,e)=>Show(pill,"Hint",entry.IsVisible&&entry.Text.Length==0);
     entry.PreviewKeyDown+=(s,e)=>{
         if(e.Key==Key.Return){e.Handled=true;Run(entry.Text);}

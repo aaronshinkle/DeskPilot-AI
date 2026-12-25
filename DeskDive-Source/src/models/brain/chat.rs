@@ -2,7 +2,7 @@
 use super::{
     ModelError, ProfileConfig, anthropic, deepseek,
     history::HttpEpoch,
-    media, ollama, openai_compat, trace,
+    loose, media, ollama, openai_compat, trace,
     transport::{AttemptError, Transport, disable_thinking, invalid_response},
 };
 use crate::{
@@ -72,6 +72,29 @@ struct Helper {
     turns: AtomicU8,
     on: AtomicBool,
     refused: AtomicBool,
+    /// How often its service was overloaded.
+    busy: AtomicU8,
+}
+
+/// Whether a step or a group of steps had an effect. None: that says nothing, or only a part did.
+fn worked(result: &ResultMsg) -> Option<bool> {
+    use crate::control::BlockOutcome;
+    match result {
+        ResultMsg::Verified(Evidence {
+            verdict: Verdict::Confirmed { .. },
+            ..
+        })
+        | ResultMsg::Executed { .. }
+        | ResultMsg::Block(BlockOutcome::Completed { .. }) => Some(true),
+        // A part of the group worked, so it did not stand still.
+        ResultMsg::Block(BlockOutcome::Aborted { completed_steps, .. }) if *completed_steps > 0 => None,
+        ResultMsg::Verified(_)
+        | ResultMsg::AppliedUnverified { .. }
+        | ResultMsg::Failed(_)
+        | ResultMsg::Nack { .. }
+        | ResultMsg::Block(BlockOutcome::Aborted { .. }) => Some(false),
+        _ => None,
+    }
 }
 
 impl Stronger {
@@ -93,25 +116,11 @@ impl Stronger {
     }
 
     fn note(&self, result: &ResultMsg) {
-        use crate::control::BlockOutcome;
         let Some(helper) = self.0.as_ref().filter(|h| !h.refused.load(Ordering::Relaxed)) else {
             return;
         };
-        let worked = match result {
-            ResultMsg::Verified(Evidence {
-                verdict: Verdict::Confirmed { .. },
-                ..
-            })
-            | ResultMsg::Executed { .. }
-            | ResultMsg::Block(BlockOutcome::Completed { .. }) => true,
-            // A part of the group worked, so it did not stand still.
-            ResultMsg::Block(BlockOutcome::Aborted { completed_steps, .. }) if *completed_steps > 0 => return,
-            ResultMsg::Verified(_)
-            | ResultMsg::AppliedUnverified { .. }
-            | ResultMsg::Failed(_)
-            | ResultMsg::Nack { .. }
-            | ResultMsg::Block(BlockOutcome::Aborted { .. }) => false,
-            _ => return,
+        let Some(worked) = worked(result) else {
+            return;
         };
         let (up, down) = if worked { (&helper.fruitful, &helper.fruitless) } else { (&helper.fruitless, &helper.fruitful) };
         down.store(0, Ordering::Relaxed);
@@ -121,9 +130,11 @@ impl Stronger {
         if !on && !worked && count >= Self::AFTER {
             helper.on.store(true, Ordering::Relaxed);
             helper.turns.fetch_add(1, Ordering::Relaxed);
+            loose::led_by(Some(&helper.model));
             crate::diary::note(format!("{count} steps without any effect. The stronger model {} takes over.", helper.model));
         } else if on && worked && count >= Self::LONG_ENOUGH && helper.turns.load(Ordering::Relaxed) < 2 {
             helper.on.store(false, Ordering::Relaxed);
+            loose::led_by(None);
             crate::diary::note("It goes on again. Back to the chosen model.");
         }
     }
@@ -133,12 +144,18 @@ impl Stronger {
         (helper.on.load(Ordering::Relaxed) && !helper.refused.load(Ordering::Relaxed)).then_some(&helper.model)
     }
 
+    /// Its service is overloaded. True the second time: the chosen model still works, so do not wait.
+    fn busy(&self) -> bool {
+        self.0.as_ref().filter(|_| self.now().is_some()).is_some_and(|helper| helper.busy.fetch_add(1, Ordering::Relaxed) > 0)
+    }
+
     /// The service does not have it, or it cannot take this conversation. The chosen model goes on.
     fn refuse(&self) -> bool {
         let Some(helper) = self.0.as_ref().filter(|_| self.now().is_some()) else {
             return false;
         };
         helper.refused.store(true, Ordering::Relaxed);
+        loose::led_by(None);
         crate::diary::note(format!("The stronger model {} did not accept the request. The chosen model goes on.", helper.model));
         true
     }
@@ -164,19 +181,15 @@ impl Effort {
 
     fn note(&self, result: &ResultMsg) {
         let Some(harder) = &self.harder else { return };
-        match result {
-            ResultMsg::Verified(Evidence {
-                verdict: Verdict::Confirmed { .. },
-                ..
-            }) => harder.fruitless.store(0, Ordering::Relaxed),
-            ResultMsg::Verified(_) | ResultMsg::AppliedUnverified { .. } | ResultMsg::Failed(_) => {
-                let count = harder.fruitless.load(Ordering::Relaxed);
-                harder
-                    .fruitless
-                    .store(count.saturating_add(1), Ordering::Relaxed);
-            }
-            _ => {}
-        }
+        let count = harder.fruitless.load(Ordering::Relaxed);
+        let next = match (result, worked(result)) {
+            // Waiting or moving the mouse proves nothing, but the step that was thought through is over.
+            (ResultMsg::Executed { .. }, _) => count.saturating_add(self.stuck().into()),
+            (ResultMsg::Block(_), None) | (_, Some(true)) => 0,
+            (_, Some(false)) => count.saturating_add(1),
+            (_, None) => count.saturating_add(self.stuck().into()),
+        };
+        harder.fruitless.store(next, Ordering::Relaxed);
     }
 
     /// After two fruitless actions one step is thought through, then again after every three more.
@@ -397,9 +410,16 @@ impl Codec for Protocol {
             stronger.note(result);
         }
     }
+    fn model(&self) -> Option<String> {
+        match self {
+            Self::OpenAI { stronger, .. } => stronger.now().map(str::to_owned),
+            _ => None,
+        }
+    }
     fn adapt(&self, error: &ModelError) -> bool {
         if let (Self::OpenAI { stronger, .. }, ModelError::Transport(reason)) = (self, error)
-            && ["HTTP 400", "HTTP 402", "HTTP 403", "HTTP 404", "HTTP 422"].iter().any(|code| reason.starts_with(code))
+            && (["HTTP 400", "HTTP 402", "HTTP 403", "HTTP 404", "HTTP 422"].iter().any(|code| reason.starts_with(code))
+                || ["HTTP 429", "HTTP 5"].iter().any(|code| reason.starts_with(code)) && stronger.busy())
             && stronger.refuse()
         {
             return true;
@@ -778,7 +798,8 @@ mod tests {
         // Stuck once more: it stays.
         assert_eq!(go(false, 3), big);
         assert_eq!(go(true, 20), big);
-        assert!(strong.refuse());
+        assert!(!strong.busy() && strong.busy(), "one overload may pass");
+        assert!(strong.refuse() && !strong.busy());
         assert!(strong.now().is_none() && !strong.refuse());
         (0..5).for_each(|_| strong.note(&result(false)));
         assert!(strong.now().is_none());
@@ -817,6 +838,11 @@ mod tests {
             levels,
             [none, none, medium, none, none, medium, none, none, medium]
         );
+        // A group of steps that worked ends it too. Before, every step after it stayed slow.
+        effort.note(&ResultMsg::Block(crate::control::BlockOutcome::Completed { completed_steps: 3 }));
+        assert_eq!(effort.now(), Some(none));
+        (0..2).for_each(|_| effort.note(&result(false)));
+        assert_eq!(effort.now(), Some(medium));
         // A model without that level keeps its own from then on.
         assert!(effort.refuse());
         assert_eq!(effort.now(), Some(none));

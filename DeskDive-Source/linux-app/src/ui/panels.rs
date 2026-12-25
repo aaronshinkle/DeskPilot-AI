@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     activity::{self, Tone},
-    model::CLICK_CHECKS,
+    model::{CLICK_CHECKS, STRONGER_MODELS, stronger_for},
     pill::tone_color,
     sound::Sound,
 };
@@ -88,7 +88,11 @@ impl DeskPilotApp {
                     let here = self.model.active_tab == tab;
                     let color = if here { p.text_primary } else { p.text_muted };
                     let text = RichText::new(label).size(11.0).strong().color(color);
-                    if ui.selectable_label(here, text).clicked() {
+                    let button = ui.selectable_label(here, text);
+                    if tab == BottomTab::History {
+                        self.spot("history", button.rect);
+                    }
+                    if button.clicked() {
                         self.model.active_tab = tab;
                         self.model.save_state();
                     }
@@ -97,6 +101,9 @@ impl DeskPilotApp {
                     if self.model.active_tab == BottomTab::Console {
                         if ui.button("Clear Log").clicked() {
                             self.model.logs.clear();
+                        }
+                        if ui.button("Save Log...").on_hover_text("Writes the console into a file in the folder with your settings").clicked() {
+                            self.save_log();
                         }
                         if ui.button("Copy Log").clicked() {
                             let lines: Vec<_> = self.model.logs.iter().map(|l| l.text.as_str()).collect();
@@ -110,7 +117,9 @@ impl DeskPilotApp {
                     {
                         self.save_debug_report();
                     }
-                    if ui.button("Doctor Check").on_hover_text("Tests the display, the key and the AI service").clicked() {
+                    let doctor = ui.button("Doctor Check").on_hover_text("Tests the display, the key and the AI service");
+                    self.spot("doctor", doctor.rect);
+                    if doctor.clicked() {
                         *recheck = true;
                     }
                     if ui.button("Files").on_hover_text("Opens the folder with your settings and logs").clicked() {
@@ -396,6 +405,7 @@ impl DeskPilotApp {
     pub(super) fn click_options(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let before = self.model.extras.clone();
         let x = &mut self.model.extras;
+        let mut stronger = None;
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Clicks:").size(11.5).color(p.text_muted));
             let now = CLICK_CHECKS.iter().find(|c| c.0 == x.click_check).unwrap_or(&CLICK_CHECKS[0]);
@@ -411,10 +421,37 @@ impl DeskPilotApp {
                 })
                 .response
                 .on_hover_text(now.2);
+            ui.label(RichText::new("If stuck:").size(11.5).color(p.text_muted));
+            let short = |slug: &str| slug.split_once('/').map_or("Keep my model", |(_, name)| name).to_owned();
+            let tip = "When three steps in a row have no effect, this model takes over until things work again. It uses the same service and key as your model, and costs more for those steps.";
+            egui::ComboBox::from_id_salt("stronger_combo")
+                .width(170.0)
+                .selected_text(short(&self.model.stronger))
+                .show_ui(ui, |ui| {
+                    for slug in std::iter::once("").chain(STRONGER_MODELS) {
+                        if ui.selectable_label(self.model.stronger == slug, short(slug)).clicked() {
+                            stronger = Some(slug);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(tip);
             ui.checkbox(&mut x.read_pages, "Look things up without the browser").on_hover_text("The AI may read public web pages as text. That takes about a second instead of many clicks. It is never signed in, and every page shows in the console.");
             ui.checkbox(&mut x.quick, "Quick clicks (Gemini Decision 2)").on_hover_text("The AI plans several clicks at once by name, and a small fast model from Google finds them. Needs your own Google Gemini key, and Google charges for each use. The names of buttons and links on the screen go to Google.");
         });
-        if *x == before {
+        if let Some(slug) = stronger.filter(|slug| *slug != self.model.stronger) {
+            self.model.stronger = slug.into();
+            self.model.save_state();
+            let (kind, text) = if slug.is_empty() {
+                (LogKind::Info, "If stuck: keep my model.".to_owned())
+            } else if stronger_for(slug, &self.model.provider_id, &self.model.model_slug).is_empty() {
+                (LogKind::Warn, format!("If stuck: {slug}. It is not used with your present model, because it needs the same service and must be a different model."))
+            } else {
+                (LogKind::Info, format!("If stuck: {slug} takes over after three steps without any effect, until things work again. It costs more per step."))
+            };
+            self.model.push_log(kind, text);
+        }
+        if self.model.extras == before {
             return;
         }
         let later = if self.model.is_running_or_waiting() { " Takes effect at the next task." } else { "" };
@@ -431,9 +468,12 @@ impl DeskPilotApp {
         let m = &mut self.model;
         let mut changed = false;
         let mut test = None;
+        let mut pill_at = None;
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("OPTIONS").size(10.5).strong().color(p.text_muted));
-            changed |= ui.checkbox(&mut m.show_hud, "Show Pill").on_hover_text("The small bar at the top of the screen. The AI never sees it").changed();
+            let pill = ui.checkbox(&mut m.show_hud, "Show Pill").on_hover_text("The small bar at the top of the screen. The AI never sees it");
+            pill_at = Some(pill.rect);
+            changed |= pill.changed();
             let card = ui.checkbox(&mut m.reply_card, "Reply card").on_hover_text("A small card at the pill with the last answer, or with the reason when a task pauses or fails");
             if card.changed() {
                 m.card = None;
@@ -441,7 +481,7 @@ impl DeskPilotApp {
             }
             changed |= ui.checkbox(&mut m.record_replays, "Record replays").on_hover_text("Saves a small picture of the screen every second while a task runs, to look at in the history. They stay on this computer. The newest 20 runs are kept").changed();
             changed |= ui.checkbox(&mut m.shift_space, "Shift+Space starts/stops").on_hover_text("In any window: stops a running task. Otherwise starts what you typed, or opens the box to type a task. In Voice Mode it starts listening. Typing capitals with Shift held does not count.").changed();
-            let speak = ui.checkbox(&mut m.speak_replies, "Speak replies").on_hover_text("After a task, read the answer aloud (needs spd-say or espeak-ng)");
+            let speak = ui.checkbox(&mut m.speak_replies, "Speak replies").on_hover_text("After a task, read the answer aloud. A natural voice came with DeskPilot");
             if speak.changed() {
                 changed = true;
                 if !m.speak_replies {
@@ -465,6 +505,9 @@ impl DeskPilotApp {
         });
         if changed {
             m.save_state();
+        }
+        if let Some(at) = pill_at {
+            self.spot("pill", at);
         }
         if let Some(sound) = test {
             self.sounds.play(sound);

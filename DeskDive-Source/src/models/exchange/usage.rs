@@ -48,6 +48,17 @@ impl Billing {
         billing
     }
 
+    /// Another model of the same service answers this one request, at its own price.
+    pub(in crate::models) fn for_model(&self, model: &str) -> Self {
+        let mut billing = self.clone();
+        if let Some(account) = &mut billing.0 {
+            let route = &mut Arc::make_mut(account).route;
+            route.model = Some(model.into());
+            route.tariff = crate::models::catalog::resolve_tariff(route.engine, Some(model), route.disclosure);
+        }
+        billing
+    }
+
     pub(in crate::models) fn reserve(&self) -> Result<(), ModelError> {
         if let Some(a) = &self.0 {
             a.meter.reserve(&a.route)?;

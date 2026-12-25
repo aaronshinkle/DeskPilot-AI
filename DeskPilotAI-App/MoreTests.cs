@@ -33,6 +33,10 @@ internal sealed partial class Program {
     var known=Names.Split("Drudge Report, Nauvoo\nBrigham Young; Albuquerque, Joseph Smith");
     Need(known.Length==5&&Names.Fix("Fredge Report and the City of Naboo.",known)=="Drudge Report and the City of Nauvoo."&&Names.Fix("weather in albacurkey",known)=="weather in Albuquerque","names put in");
     foreach(var x in new[]{"Open DrudgeReport.com","Open the credit report.","Joseph is with the smith.","Open the weather report.","Never mind."})Need(Names.Fix(x,known)==x,"no name in: "+x);
+    Kind page=Kind.Ordinary,top=Kind.OnTop,desk=Kind.Desktop;
+    Need(WorkedIn(new[]{top,page,page,desk})==1&&WorkedIn(new[]{page,top,desk})==0&&WorkedIn(new[]{top,top,desk})==0&&WorkedIn(new[]{desk})==0&&WorkedIn(new Kind[0])==-1,"which window the task starts in");
+    var t0=new DateTime(2026,1,1);Need(Clear(true,t0,t0,true)&&!Clear(false,t0,t0,true)&&!Clear(true,t0.AddMilliseconds(1),t0,true)&&!Clear(true,t0,t0,false),"when the first picture may be taken");
+    int closed=0;manual=true;RecorderDone(()=>closed++);Need(closed==0,"a new recording lost its recorder");manual=false;RecorderDone(()=>closed++);Need(closed==1,"recorder stays open");
     var behind=Behind();Need(behind!=IntPtr.Zero&&IsWindowVisible(behind)&&!Ours(behind),"window behind DeskPilot");
     foreach(var x in new[]{"Go to DrudgeReport.com","no no","open the report and report back"})Need(DeskPilotSpeech.SpeechHost.Once(x)==x,"said once: "+x);
     var clip=System.Text.Encoding.ASCII.GetBytes("--b\r\nrest"+new string('x',96000));
@@ -251,6 +255,9 @@ internal sealed partial class Program {
         s=State.Load();Need(s.Prompts.Count==1&&s.Note.Length==0,"briefly busy file");
         // A failed save must not lose the history.
         State.Own=Path.Combine(config,"x.json");int n=saved.Runs.Count;ClearRuns();Need(saved.Runs.Count==n,"history lost after failed save");
+        // A cleared history is also gone from the History tab.
+        State.Own=Path.Combine(dir,"clear.json");var kept=saved.Runs.ToArray();saved.Runs.Add(new RunEntry{Prompt="to be cleared",Result="Completed",Duration="0:01"});Tab("History");DrawPast();var past=(StackPanel)main.FindName("PnlPast");
+        Need(past.Children.Count==kept.Length+1,"history tab before clearing");ClearRuns();Need(saved.Runs.Count==0&&past.Children.Count==1&&past.Children[0] is TextBlock,"cleared history still listed");saved.Runs.AddRange(kept);DrawPast();Tab("Activity");
     }finally{State.Own=own;}
  }
  void PresetTest(){

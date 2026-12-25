@@ -34,7 +34,11 @@ pub fn without_signals(text: &str) -> String {
         while let Some(at) = text.find(word) {
             let mut end = at + word.len();
             end += usize::from(text[end..].starts_with([':', '.', '!']));
-            text.replace_range(at..end, "");
+            // Some models put them in bold.
+            let stars = |part: &str| part.chars().take(2).take_while(|c| *c == '*').count();
+            let before = text[..at].chars().rev().take(2).take_while(|c| *c == '*').count();
+            let after = if before > 0 { stars(&text[end..]) } else { 0 };
+            text.replace_range(at - before..end + after, "");
         }
     }
     text.trim().to_owned()
@@ -128,10 +132,10 @@ pub fn friendly(error: &str) -> String {
         return "The AI service did not accept the API key. Check it with the API Keys button.".into();
     }
     if has(&["HTTP 402"]) {
-        return "The AI service says there is no credit left on your account.".into();
+        return "The AI service says your account does not have enough credit for this model. Add credit there, or choose a cheaper model.".into();
     }
     if has(&["HTTP 429"]) {
-        return "The AI service is busy or your limit is reached. Wait a minute, then try again.".into();
+        return "The AI service kept saying \"too many requests\". It is busy, or your limit is reached. Wait a few minutes, then press Resume.".into();
     }
     if has(&["HTTP 50", "HTTP 52"]) {
         return "The AI service has a problem right now. Try again in a minute, or choose another model.".into();
@@ -266,6 +270,7 @@ mod tests {
     #[test]
     fn replies_are_spoken_briefly() {
         assert_eq!(spoken("TASK_COMPLETE", "completed", false), "Done.");
+        assert_eq!(without_signals("All **four** are done.\n**TASK_COMPLETE**"), "All **four** are done.");
         assert_eq!(spoken("", "failed", true), "The task did not finish.");
         assert_eq!(spoken("Which file? NEEDS_INPUT", "needs_input", true), "Which file?");
         assert_eq!(spoken("x", "stopped", true), "Stopped.");

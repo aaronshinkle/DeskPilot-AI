@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::{BrainEvent, Ctx, ModelError};
 use crate::{
-    control::{Action, ActionBlock, ControlError, ControlValidation, Envelope, Update},
+    control::{Action, ActionBlock, ActionBlockStep, ControlError, ControlValidation, Envelope, Update},
     desktop::{MouseButton, NormPoint, Rect, aim, listing},
     models::{Target, motor::quick},
     overlay::OverlayShape,
@@ -94,7 +94,7 @@ fn directed(name: &str, mut args: Value) -> Value {
     args
 }
 
-fn noted(mut args: Value) -> Value {
+pub(in crate::models) fn noted(mut args: Value) -> Value {
     if let Some(note) = args.as_object_mut().and_then(|fields| fields.remove("note"))
         && let Some(note) = note.as_str()
     {
@@ -149,7 +149,7 @@ fn numbered(name: &str, args: &Value, last: bool) -> Option<Result<Value, ModelE
     };
     match name {
         "click" | "move" | "scroll" | "inspect" => {
-            if args.get("item").is_some() && args.get("target").is_none() {
+            if args.get("item").is_some() && args.get("target").is_none_or(Value::is_null) {
                 let target = place(&args)?;
                 let fields = args.as_object_mut()?;
                 for key in ["item", "name", "point"] {
@@ -1076,6 +1076,29 @@ fn normalize_block_targets(steps: &mut Value, allow_strings: bool) -> Result<(),
     Ok(())
 }
 
+/// What is wrong with a group, so that the next try is better. Never repeats what the model wrote.
+fn wrong_step(steps: &Value) -> String {
+    const NAMES: [&str; 6] = ["click", "move", "scroll", "type_text", "press_key", "wait"];
+    let most = ActionBlock::most();
+    let Some(steps) = steps.as_array().filter(|steps| (1..=most).contains(&steps.len())) else {
+        return format!("Expected a few complete action steps, from 1 to {most}");
+    };
+    for (at, step) in steps.iter().enumerate() {
+        let name = step.as_object().filter(|step| step.len() == 1).and_then(|step| step.keys().next());
+        let Some(name) = NAMES.iter().find(|known| Some(**known) == name.map(String::as_str)) else {
+            return format!(
+                "Expected a few complete action steps. Step {} is none: each one is an object with exactly one of {}. Everything else is a tool of its own and goes outside the group",
+                at + 1,
+                NAMES.join(", ")
+            );
+        };
+        if serde_json::from_value::<ActionBlockStep>(step.clone()).is_err() {
+            return format!("Expected a few complete action steps. Step {}, {name}, lacks something or has a field too many", at + 1);
+        }
+    }
+    "Expected a few complete action steps".into()
+}
+
 fn parse(name: &str, args: &Value) -> Result<Update, ModelError> {
     if !args.is_object() {
         return Err(invalid("Tool arguments must be a JSON object"));
@@ -1090,9 +1113,10 @@ fn parse(name: &str, args: &Value) -> Result<Update, ModelError> {
         "action_block" => {
             let mut steps = args["steps"].clone();
             normalize_block_targets(&mut steps, true)?;
-            return serde_json::from_value(steps)
-                .map(Update::Block)
-                .map_err(|_| invalid("Expected a few complete action steps"));
+            return match serde_json::from_value(steps.clone()) {
+                Ok(block) => Ok(Update::Block(block)),
+                Err(_) => Err(invalid(wrong_step(&steps))),
+            };
         }
         "annotate" => {
             let shapes = match args.get("shapes") {
@@ -1508,6 +1532,18 @@ mod tests {
                 .is_target_mismatch()
         );
         assert!(matches!(update("action_block", args), Ok(Update::Block(_))));
+        // The answer says which step is wrong, and repeats nothing of what stands in it.
+        let wait = json!({"wait":{"ms":1}});
+        for (steps, wanted) in [
+            (json!([]), "from 1 to "),
+            (json!(vec![wait.clone(); 30]), "from 1 to "),
+            (json!([wait, {"open_url":{"url":"secret"}}]), "Step 2 is none"),
+            (json!([wait, {"click":{"target":{"point":{"x":0.5,"y":0.5}},"secret":1}}]), "Step 2, click, lacks"),
+            (json!([{"wait":{}}]), "Step 1, wait, lacks"),
+        ] {
+            let said = wrong_step(&steps);
+            assert!(said.contains(wanted) && !said.contains("secret") && !said.contains("open_url"), "{said}");
+        }
         assert!(update("action_block", json!({"steps":steps,"extra":1})).is_err());
         assert!(
             update(

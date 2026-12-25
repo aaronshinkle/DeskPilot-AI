@@ -437,7 +437,7 @@ internal sealed partial class Program {
     if(!Ask("Clear the run history and delete its replays?\n\nThis cannot be undone. Replays that DeskPilot did not finish itself are kept.",MessageBoxImage.Warning))return;
     var before=saved.Runs.ToArray();saved.Runs.Clear();
     if(!SaveState()){saved.Runs.AddRange(before);return;}
-    CleanReplays();LastRun();Line("SYS","Run history cleared.");
+    CleanReplays();LastRun();DrawPast();Line("SYS","Run history cleared.");
  }
  void ShowRuns(){ShowRuns(0);}
  void ShowRuns(int pick){

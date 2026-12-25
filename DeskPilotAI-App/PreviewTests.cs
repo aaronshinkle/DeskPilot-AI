@@ -134,8 +134,10 @@ internal sealed partial class Program {
         case 41:if(round<2||between||state!="running")return;Click("Repeat");if(rounds!=round)throw new Exception("last round");break;
         case 42:if(active)return;if(status!="Done"||!output.Text.Contains("that was the last round"))throw new Exception("repeat off: "+output.Text);
             Combo("CmbRepeat").Text="Until I stop it";entry.Text="Stop test";Click("Run");break;
-        case 43:if(state!="running"||guard==null)return;Click("Stop");break;
+        // An error while the result is shown must not leave the window in "running".
+        case 43:if(state!="running"||guard==null)return;atEnd=()=>{throw new InvalidOperationException("broken on purpose");};Click("Stop");break;
         case 44:if(active)return;if(status!="Stopped"||rounds!=0)throw new Exception("stop in a round");
+            if(!output.Text.Contains("Showing the result failed: broken on purpose"))throw new Exception("no error at the end: "+output.Text);atEnd=null;
             Combo("CmbRepeat").Text="Until I stop it";Combo("CmbRepeatWait").SelectedIndex=2;entry.Text="Test";Click("Run");break;
         case 45:if(!between)return;VoiceMode();break;
         case 46:if(!voice||state!="listening"||guard==null)return;if(rounds!=0)throw new Exception("repeat with voice");Click("Text");break;

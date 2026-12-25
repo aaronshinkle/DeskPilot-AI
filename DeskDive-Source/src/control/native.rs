@@ -164,7 +164,48 @@ pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlErro
     let found = installed(intent, target).await?;
     #[cfg(target_os = "linux")]
     let target = found.as_str();
-    let mut command = launcher(intent, target)?;
+    let command = launcher(intent, target)?;
+    #[cfg(target_os = "linux")]
+    if crate::desktop::aim::wanted()
+        && let Some(naming) = naming(intent, target).await
+        && finish(naming, intent).await.is_ok()
+    {
+        return Ok(());
+    }
+    finish(command, intent).await
+}
+
+/// Starts Chrome and its relatives so that they name what is on their pages. A browser that is
+/// open already just gets the address or a new window, as always.
+#[cfg(target_os = "linux")]
+async fn naming(intent: &str, target: &str) -> Option<Command> {
+    use crate::desktop::programs;
+    let (id, address) = match intent {
+        "launch_app" => (target.to_owned(), None),
+        "open_url" => {
+            let asked = Command::new("xdg-settings")
+                .args(["get", "default-web-browser"])
+                .stdin(Stdio::null())
+                .kill_on_drop(true)
+                .output();
+            let answer = tokio::time::timeout(Duration::from_secs(2), asked).await.ok()?.ok()?;
+            let id = String::from_utf8_lossy(&answer.stdout).trim().trim_end_matches(".desktop").to_owned();
+            (id, Some(target.to_owned()))
+        }
+        _ => return None,
+    };
+    let line = tokio::task::spawn_blocking(move || {
+        programs::installed().iter().find(|program| program.id == id)?.naming()
+    })
+    .await
+    .ok()??;
+    // The browser must outlive this program, as with `gtk-launch`.
+    let mut command = Command::new("setsid");
+    command.arg("--fork").args(line).args(address);
+    Some(command)
+}
+
+async fn finish(mut command: Command, intent: &str) -> Result<(), ControlError> {
     let status = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())

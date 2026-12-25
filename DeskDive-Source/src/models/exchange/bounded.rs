@@ -164,6 +164,11 @@ pub(in crate::models) trait Codec: Clone + Send + Sync + 'static {
         false
     }
 
+    /// The model that answers now, when it is not the chosen one.
+    fn model(&self) -> Option<String> {
+        None
+    }
+
     fn user(&self, text: &str) -> Value;
     fn attach_image(
         &self,
@@ -375,9 +380,10 @@ impl<C: Codec> Client<C> {
             tools::allow_finish_on_success(&mut tools);
         }
 
+        let other = self.codec.model().map(|model| cfg.billing.for_model(&model));
         let mut wire = BoundedWire::start(
             ctx,
-            &cfg.billing,
+            other.as_ref().unwrap_or(&cfg.billing),
             cfg.timeout_secs,
             Reports::Cumulative(Some(&cfg.usage)),
             || {

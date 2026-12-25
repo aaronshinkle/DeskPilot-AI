@@ -16,6 +16,8 @@ use std::{
 pub mod credentials;
 pub mod legacy;
 pub mod memory;
+#[cfg(windows)]
+mod rights;
 pub mod migrate;
 pub mod persist;
 

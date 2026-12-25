@@ -2,6 +2,8 @@
 //! windows. Naming never redirects another client's window. Names are valid
 //! for one frame only, since a resize or remap replaces the backing storage.
 
+use std::time::{Duration, Instant};
+
 use tiny_skia::IntRect;
 use x11rb::protocol::{
     composite::ConnectionExt as _,
@@ -21,8 +23,15 @@ pub(super) struct CompositeCapture {
     opacity: Atom,
     root_format: Pictformat,
     argb: Vec<(Visualid, Pictformat)>,
+    /// Opaque visuals with the same pixels as the root. Windows drawn with OpenGL often have one.
+    opaque: Vec<Visualid>,
     scratch: Option<Scratch>,
+    /// Where the pill was in the last pictures. The screen can show it there a moment longer.
+    recent: Vec<(IntRect, Instant)>,
 }
+
+/// How long the compositor may still show a window at its old place.
+const LINGER: Duration = Duration::from_millis(250);
 
 #[derive(PartialEq)]
 struct Plan {
@@ -74,6 +83,7 @@ impl CompositeCapture {
         let formats = c.render_query_pict_formats()?.reply()?;
         let mut root_format = None;
         let mut argb = Vec::new();
+        let mut plain = Vec::new();
         for v in formats.screens[screen]
             .depths
             .iter()
@@ -87,6 +97,10 @@ impl CompositeCapture {
                 continue;
             };
             let d = f.direct;
+            if f.depth == root.root_depth && d.alpha_mask == 0 {
+                let places = [d.red_shift, d.green_shift, d.blue_shift];
+                plain.push((v.visual, (places, [d.red_mask, d.green_mask, d.blue_mask])));
+            }
             if v.visual == root.root_visual && f.depth == root.root_depth && d.alpha_mask == 0 {
                 root_format = Some(f.id);
             } else if f.depth == 32
@@ -96,6 +110,8 @@ impl CompositeCapture {
                 argb.push((v.visual, f.id));
             }
         }
+        let like = plain.iter().find(|(v, _)| *v == root.root_visual).map(|(_, d)| *d);
+        let opaque = plain.iter().filter(|(_, d)| Some(*d) == like).map(|(v, _)| *v).collect();
         let atom = |name: &[u8]| -> XResult<Atom> { Ok(c.intern_atom(false, name)?.reply()?.atom) };
         Ok(Self {
             screen,
@@ -103,7 +119,9 @@ impl CompositeCapture {
             opacity: atom(b"_NET_WM_WINDOW_OPACITY")?,
             root_format: root_format.ok_or("opaque XRender root visual")?,
             argb,
+            opaque,
             scratch: None,
+            recent: Vec::new(),
         })
     }
 
@@ -116,10 +134,70 @@ impl CompositeCapture {
     ) -> XResult<RgbaImage> {
         let region = IntRect::from_xywh(bounds.x, bounds.y, bounds.width, bounds.height)
             .ok_or("capture bounds")?;
-        let plan = self.scan(c, huds, region)?;
+        self.rebuild(c, readback, huds, bounds, region, None)
+    }
+
+    /// Cinnamon and others draw the wallpaper and the panel themselves, so no window holds them and
+    /// the whole screen cannot be rebuilt. The screen as it is shown has them. Only the place of the
+    /// pill is rebuilt, from the windows below it, so that the pill never has to blink.
+    pub(super) fn patched(
+        &mut self,
+        c: &Arc<RustConnection>,
+        readback: &mut Readback,
+        huds: &[HudWindows],
+        bounds: Rect,
+    ) -> XResult<RgbaImage> {
+        let region = IntRect::from_xywh(bounds.x, bounds.y, bounds.width, bounds.height)
+            .ok_or("capture bounds")?;
+        let places = Self::places(c, huds)?;
+        let now = Instant::now();
+        self.recent.retain(|(place, at)| now - *at < LINGER && !places.contains(place));
+        let root = c.setup().roots[self.screen].root;
+        let mut image = readback.read_drawable(c, root, bounds)?;
+        let holes: Vec<_> = places.iter().chain(self.recent.iter().map(|(place, _)| place))
+            .filter_map(|place| place.intersect(&region))
+            .collect();
+        for hole in holes {
+            let (x, y) = ((hole.x() - region.x()) as u32, (hole.y() - region.y()) as u32);
+            // Nothing but wallpaper may be there. The colour next to it stands in for that.
+            let near = if x > 0 { x - 1 } else { (x + hole.width()).min(bounds.width - 1) };
+            let [r, g, b, _] = image.get_pixel(near, y).0;
+            let area = Rect { x: hole.x(), y: hole.y(), width: hole.width(), height: hole.height() };
+            let part = self.rebuild(c, readback, huds, area, hole, Some([r, g, b]))?;
+            image::imageops::replace(&mut image, &part, x.into(), y.into());
+        }
+        if Self::places(c, huds)? != places {
+            return Err("the pill moved during capture".into());
+        }
+        self.recent.extend(places.into_iter().map(|place| (place, now)));
+        Ok(image)
+    }
+
+    fn places(c: &RustConnection, huds: &[HudWindows]) -> XResult<Vec<IntRect>> {
+        let mut places = Vec::new();
+        for window in huds.iter().flat_map(HudWindows::surfaces) {
+            if c.get_window_attributes(window)?.reply()?.map_state == MapState::VIEWABLE {
+                places.push(window_area(&c.get_geometry(window)?.reply()?)?);
+            }
+        }
+        Ok(places)
+    }
+
+    /// Without `base` every pixel must be proven. With it, that colour fills what no window covers.
+    fn rebuild(
+        &mut self,
+        c: &Arc<RustConnection>,
+        readback: &mut Readback,
+        huds: &[HudWindows],
+        bounds: Rect,
+        region: IntRect,
+        base: Option<[u8; 3]>,
+    ) -> XResult<RgbaImage> {
+        let plan = self.scan(c, huds, region, base.is_none())?;
         let root = &c.setup().roots[self.screen];
         let image = if let [layer] = plan.layers.as_slice()
             && layer.argb.is_none()
+            && base.is_none()
         {
             let named = layer.name(c, root.root)?;
             let local = Rect {
@@ -137,6 +215,9 @@ impl CompositeCapture {
                 self.scratch = Some(Scratch::new(c, root, self.root_format, region)?);
             }
             let scratch = self.scratch.as_ref().unwrap();
+            if let Some(color) = base {
+                scratch.fill(c, region, color)?;
+            }
             for layer in plan.layers.iter().rev() {
                 let named = layer.name(c, root.root)?;
                 scratch.paint(c, region, layer, named.pixmap())?;
@@ -153,13 +234,13 @@ impl CompositeCapture {
         };
         // A retained name can outlive its original window. Recheck the
         // contributing stack and owner without grabbing/freezing the server.
-        if self.scan(c, huds, region)? != plan {
+        if self.scan(c, huds, region, base.is_none())? != plan {
             return Err("composited desktop changed during capture".into());
         }
         Ok(image)
     }
 
-    fn scan(&self, c: &RustConnection, huds: &[HudWindows], region: IntRect) -> XResult<Plan> {
+    fn scan(&self, c: &RustConnection, huds: &[HudWindows], region: IntRect, whole: bool) -> XResult<Plan> {
         let root = &c.setup().roots[self.screen];
         let owner = c.get_selection_owner(self.manager)?;
         let geometry = c.get_geometry(root.root)?;
@@ -185,7 +266,7 @@ impl CompositeCapture {
             children.remove(index);
         }
 
-        let layers = self.visible_layers(c, region, children)?;
+        let layers = self.visible_layers(c, region, children, whole)?;
         Ok(Plan {
             owner,
             desktop,
@@ -198,6 +279,7 @@ impl CompositeCapture {
         c: &RustConnection,
         region: IntRect,
         children: Vec<Window>,
+        whole: bool,
     ) -> XResult<Vec<Layer>> {
         let root = &c.setup().roots[self.screen];
         // Pipeline attributes and geometry, including override-redirect popups.
@@ -222,7 +304,7 @@ impl CompositeCapture {
             if shape.is_empty() {
                 continue;
             }
-            let argb = if attrs.visual == root.root_visual && g.depth == root.root_depth {
+            let argb = if self.opaque.contains(&attrs.visual) && g.depth == root.root_depth {
                 for rect in &shape {
                     subtract(&mut gaps, *rect);
                 }
@@ -249,6 +331,9 @@ impl CompositeCapture {
             }
         }
 
+        if !whole {
+            return Ok(layers);
+        }
         // Advertised wallpaper pixmaps do not prove what the root displays.
         Err("incomplete opaque client coverage".into())
     }
@@ -383,6 +468,16 @@ impl Scratch {
             gc,
             picture,
         })
+    }
+
+    fn fill(&self, c: &RustConnection, region: IntRect, color: [u8; 3]) -> XResult<()> {
+        let target = self.picture.picture();
+        let all = local(region, region)?;
+        let [red, green, blue] = color.map(|v| u16::from(v) * 257);
+        c.render_set_picture_clip_rectangles(target, 0, 0, &[all])?.check()?;
+        let color = render::Color { red, green, blue, alpha: u16::MAX };
+        c.render_fill_rectangles(PictOp::SRC, target, color, &[all])?.check()?;
+        Ok(())
     }
 
     fn paint(
