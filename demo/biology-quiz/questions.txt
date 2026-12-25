@@ -1,0 +1,41 @@
+# kind | question | answers. C = one choice (the right one first), M = several (right ones begin with +), N = a number.
+C|A competitive inhibitor is present at three times its Ki. By what factor does the apparent Km of the enzyme change?|It rises 4-fold|It rises 3-fold|It falls 4-fold|It does not change; only Vmax falls
+C|Two loci lie 20 cM apart. An AB/ab individual is testcrossed. What fraction of the offspring is expected to be Ab/ab?|10%|20%|40%|5%
+C|An X-linked recessive trait affects 1 in 100 males of a population in Hardy-Weinberg equilibrium. About how many females are carriers?|1 in 50|1 in 100|1 in 10,000|1 in 25
+C|Tunicamycin causes ER stress. Which step does it block?|Transfer of GlcNAc-1-phosphate to dolichol phosphate|Trimming of the last glucose by glucosidase II|Transfer of the glycan to asparagine by oligosaccharyltransferase|Attachment of GalNAc to serine or threonine
+N|A protein binds its ligand with a Hill coefficient of exactly 2. By what factor must the free ligand rise to go from 10% to 90% saturation?|9
+C|Which modification lets a bacterial tRNA with the anticodon CAU read the isoleucine codon AUA instead of AUG?|Lysidine at position 34|Inosine at position 34|Pseudouridine at position 55|Queuosine at position 34
+C|Coupled mitochondria are respiring with ADP. Oligomycin is added, then the uncoupler FCCP. What happens to oxygen consumption?|It falls, then rises|It rises, then falls|It falls and stays low|It does not change, then falls
+C|Acetyl-CoA labelled with 14C only at its carbonyl carbon enters the citric acid cycle. When is the label released as CO2?|None in the first turn, all of it in the second|All of it in the first turn|Half in the first turn, half in the second|None in the first two turns, half in the third
+M|Which of these enzymes need thiamine pyrophosphate? Select all that apply.|+Pyruvate dehydrogenase|Transaldolase|+Transketolase|Pyruvate carboxylase|+Alpha-ketoglutarate dehydrogenase
+C|The two tryptophan codons in the trp leader peptide are replaced by alanine codons. What does attenuation respond to now?|The supply of charged tRNA-Ala|The supply of charged tRNA-Trp|Free tryptophan bound to the repressor|Nothing; the terminator always forms
+C|A partial diploid E. coli has the genotype I(s) O+ Z+ / I+ O(c) Z-. When does it make active beta-galactosidase?|Never|Always|Only with lactose|Only without lactose
+C|Diphtheria toxin stops protein synthesis. How?|It ADP-ribosylates a diphthamide on eEF2|It removes an adenine from 28S rRNA|It cleaves the initiation factor eIF4G|It phosphorylates eIF2-alpha
+C|PCR starts from one long double-stranded template. In which cycle does the first double-stranded product of exactly the target length appear?|Cycle 3|Cycle 1|Cycle 2|Cycle 4
+N|Using 2.5 ATP per NADH and 1.5 ATP per FADH2, what is the net ATP yield of the complete oxidation of one free palmitate (C16:0)?|106
+C|Which pair of histone marks defines the bivalent promoters of embryonic stem cells?|H3K4me3 and H3K27me3|H3K9me3 and H3K27ac|H3K36me3 and H3K4me1|H4K20me3 and H3K9ac
+C|What protects centromeric cohesin from separase during meiosis I?|Shugoshin together with PP2A|Securin together with Cdk1|Aurora B together with INCENP|Condensin together with Plk1
+C|Which protein does the mitotic checkpoint complex hold back, so that the APC/C cannot act on securin?|Cdc20|Cdh1|Separase|Cyclin A
+C|At 37 degrees C, a neuron has 4 mM potassium outside and 140 mM inside. What is the equilibrium potential of potassium?|About -95 mV|About -61 mV|About +95 mV|About -75 mV
+M|Which of these arise from the neural crest? Select all that apply.|+Melanocytes|Adrenal cortex|+Chromaffin cells of the adrenal medulla|+Schwann cells|Neural retina
+C|The diameter of an unmyelinated axon doubles and nothing else changes. By about what factor does conduction speed up?|1.4|2|4|1.2
+N|PAH is 12 mg/mL in urine and 0.02 mg/mL in plasma. Urine flow is 1 mL/min and the hematocrit is 0.40. Assuming complete extraction, what is the renal blood flow in mL/min?|1000
+C|Selfing a dihybrid gives a 9:3:4 ratio. What ratio does the same dihybrid give in a testcross to the double recessive?|1:1:2|1:1:1:1|3:1|1:2:1
+C|What is the inbreeding coefficient of a child whose parents are half siblings, with no other inbreeding?|1/8|1/4|1/16|1/32
+C|In honeybees, what is the relatedness of a worker to her brother, a drone of the same queen?|1/4|1/2|3/4|1/8
+N|A herd has 10 breeding males and 90 breeding females. What is its effective population size?|36
+C|The effective size of a population doubles for good. What happens to the long-term substitution rate at strictly neutral sites?|It stays the same|It doubles|It halves|It rises by the square root of 2
+C|What do the bundle sheath chloroplasts of NADP-ME type C4 plants such as maize largely lack?|Photosystem II activity|Rubisco|Photosystem I|The Calvin cycle
+C|How does gibberellin relieve growth repression in Arabidopsis?|GID1 binds DELLA proteins, which are then ubiquitinated and degraded|It inhibits the kinase CTR1|TIR1 marks Aux/IAA proteins for destruction|It dephosphorylates phytochrome B
+M|Which amino acids are purely ketogenic in humans? Select all that apply.|+Leucine|Isoleucine|Phenylalanine|+Lysine|Tryptophan
+C|A patient has no functional AID (activation-induced deaminase). Which process still works normally?|V(D)J recombination|Somatic hypermutation|Switching from IgM to IgG|Affinity maturation
+C|How does the herpes simplex protein ICP47 hide infected cells from CD8 T cells?|It blocks peptide binding to TAP from the cytosol|It sends MHC class I heavy chains to the proteasome|It blocks TAP from inside the ER lumen|It keeps MHC class I in the cis-Golgi
+C|SpCas9 with the D10A mutation still cuts one strand. Which one?|The strand that pairs with the guide RNA|The strand that carries the PAM sequence NGG|Either strand at random|Neither; it only binds
+N|Under ideal conditions, how many ATP does nitrogenase hydrolyse to reduce one N2 to two NH3, including the H2 that is always formed?|16
+C|A Drosophila male without any functional bicoid mates with a female heterozygous for the same null allele. Which embryos lack head and thorax?|None|All|Half|A quarter
+C|How do Chordin and Noggin from the Spemann organizer induce neural tissue?|They bind BMPs outside the cell and keep them from their receptors|They activate the BMP receptor directly|They phosphorylate SMAD1 in the nucleus|They bind Frizzled and activate Wnt signalling
+C|What do C. elegans larvae with a loss of lin-4 do?|They repeat L1 fates, because LIN-14 stays high|They skip L1 fates, because LIN-14 is lost|They arrest as embryos|They become adults one stage early
+M|Which motors walk toward the minus ends of microtubules? Select all that apply.|+Cytoplasmic dynein|Kinesin-1|+Kinesin-14 (Ncd)|Kinesin-5 (Eg5)|Myosin VI
+C|A protein has a cleavable N-terminal signal sequence and one internal stop-transfer sequence. How does it sit in the ER membrane?|N-terminus in the lumen, C-terminus in the cytosol|N-terminus in the cytosol, C-terminus in the lumen|Both ends in the cytosol|Both ends in the lumen
+C|Why does the KDEL receptor pick up escaped ER proteins in the Golgi and let them go in the ER?|It binds better at the lower pH of the Golgi|It binds better at the higher calcium level of the ER|It is phosphorylated in the Golgi|It needs GTP that is found only in the Golgi
+C|What does the ATP analogue AMP-PNP do to conventional kinesin?|It locks it tightly onto the microtubule|It releases it from the microtubule|It reverses its direction|It makes it walk faster

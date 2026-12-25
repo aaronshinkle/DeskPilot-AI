@@ -13,7 +13,7 @@
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 [![No admin](https://img.shields.io/badge/install-no%20admin%20required-success)](#quick-start)
 
-**[⬇ Download the latest release](https://github.com/aaronshinkle/DeskPilot-AI/releases/latest)** · [Quick Start](#quick-start) · [What it can do](#what-it-can-do) · [Features](#features) · [Where we are](WHERE-WE-ARE.md) · [Developer handoff](HANDOFF.md)
+**[⬇ Download the latest release](https://github.com/aaronshinkle/DeskPilot-AI/releases/latest)** · [Watch the video](#watch-it-take-a-40-question-biology-quiz) · [Quick Start](#quick-start) · [What it can do](#what-it-can-do) · [Features](#features) · [Where we are](WHERE-WE-ARE.md) · [Developer handoff](HANDOFF.md)
 
 </div>
 
@@ -31,11 +31,18 @@ It is an open-source alternative to **OpenAI Skydive**, with one big difference:
 
 > **Preview software.** It works, but it is still being tested. Watch it while it works, and do not leave it alone with anything important.
 
+## Watch it take a 40-question biology quiz
+
+[![Video: DeskPilot AI answers 40 of 40 biology questions](assets/biology-quiz-video.png)](demo/DeskPilot-Biology-Quiz.mp4)
+
+**40 of 40 in 1 minute 25 seconds.** One real run, not cut and not sped up: DeskPilot AI for Windows 0.7.0.47 with Claude Opus 5.6 reads each page, picks the answers, types the numbers and presses Next. It is a practice quiz made for this demo; [see how it was made](demo/README.md).
+
 ## What it can do
 
 Everyday jobs you can hand over by typing or speaking:
 
 - **Fill things in.** Work through a multi-page web form or an online course, clicking Next and choosing answers as it goes.
+- **Help you take quizzes and tests.** It reads the questions on the screen, picks or types the answers and goes on to the next page: single choice, select all that apply, and number questions. Results depend on the AI model, so check the answers, and use it only where help is allowed.
 - **Tidy your files.** Open File Explorer, find files, rename them, or open programs and desktop icons (desktop icons and files are double-clicked so they open).
 - **Use websites and apps for you.** Open a website directly, scroll a long list or table to find something, flip switches on or off, and answer questions about what is on the page.
 - **Do small chores fast.** "scroll down", "next tab", "go back", "refresh", "open https://..." or "press ctrl+t", typed or spoken on their own, happen at once without calling the AI, so they cost nothing.

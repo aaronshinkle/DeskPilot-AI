@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>The Biology Gauntlet</title><meta name="viewport" content="width=device-width">
+<style>
+*{box-sizing:border-box}body{margin:0;font:19px/1.38 "Segoe UI",system-ui,sans-serif;background:#0d1b1e;color:#e8f1f0;min-height:100vh;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:22px;padding:12px 32px;background:#12262a;border-bottom:1px solid #21403f}
+h1{font-size:20px;margin:0;font-weight:650}h1 b{color:#5fe0b7}.bar{flex:1;height:8px;border-radius:4px;background:#21403f;overflow:hidden}.bar i{display:block;height:100%;background:#5fe0b7;transition:width .3s}
+.n{color:#a5c4c0;font-variant-numeric:tabular-nums;min-width:150px;text-align:right}main{flex:1;padding:22px 40px;display:grid;grid-template-columns:1fr 1fr;gap:20px;align-content:start}
+fieldset{border:1px solid #21403f;border-radius:12px;background:#12262a;margin:0;padding:12px 16px 10px;min-width:0}
+.q{font-weight:600;margin:0 0 8px}.q em{color:#5fe0b7;font-style:normal;margin-right:6px}
+label{display:flex;gap:10px;align-items:center;padding:6px 12px;border-radius:8px;cursor:pointer}label:hover{background:#1b3639}label:has(:checked){background:#1d4a45}
+input[type=radio],input[type=checkbox]{width:20px;height:20px;accent-color:#5fe0b7;flex:none}input[type=text]{font:inherit;font-size:18px;width:200px;padding:8px 12px;border-radius:8px;border:1px solid #3d6b68;background:#0d1b1e;color:#fff}
+footer{padding:10px 32px 14px;display:flex;justify-content:space-between;align-items:center;color:#a5c4c0}button{font:inherit;font-weight:650;padding:11px 34px;border:0;border-radius:10px;background:#5fe0b7;color:#08211b;cursor:pointer}button:hover{background:#86f0cd}button.b{background:#21403f;color:#e8f1f0}
+.big{grid-column:1/-1;text-align:center;padding:26px 0 8px}.big strong{display:block;font-size:120px;line-height:1.05;color:#5fe0b7}.grid{grid-column:1/-1;display:grid;grid-template-columns:repeat(20,1fr);gap:8px}.grid span{padding:10px 0;text-align:center;border-radius:8px;background:#1d4a45;font-weight:650}.grid .w{background:#6b2b32}
+.intro{grid-column:1/-1;max-width:760px;margin:9vh auto;text-align:center}.intro h2{font-size:44px;margin:0 0 12px}.intro p{font-size:19px;color:#c3dad7}
+</style></head><body><header><h1>The <b>Biology</b> Gauntlet</h1><div class="bar"><i id="bar" style="width:0"></i></div><div class="n" id="count"></div></header><main id="m"></main><footer id="f"></footer>
+<script>
+const Q=__DATA__,PER=4,PAGES=Math.ceil(Q.length/PER),A=Q.map(()=>[]);let page=-1,began=0;const $=i=>document.getElementById(i);
+const hash=s=>{let x=2166136261;for(const c of new TextEncoder().encode("dp-bio|"+s)){x^=c;x=Math.imul(x,16777619)>>>0}return x.toString(16).padStart(8,"0")};
+const right=i=>hash(i+"|"+(Q[i].k=="N"?String(A[i][0]||"").replace(/[^\d.\-]/g,""):[...A[i]].sort((a,b)=>a<b?-1:a>b?1:0).join("|")))==Q[i].a;
+const el=(t,p={},...k)=>{const e=Object.assign(document.createElement(t),p);e.append(...k);return e};
+const status=()=>{const d=A.filter(a=>a.length&&a[0]!=="").length;$("bar").style.width=d/Q.length*100+"%";$("count").textContent=d+" of "+Q.length+" answered"};
+function show(){const m=$("m"),f=$("f");m.replaceChildren();f.replaceChildren();scrollTo(0,0);status();
+ if(page<0){m.append(el("div",{className:"intro"},el("h2",{textContent:"40 questions. Graduate level."}),el("p",{textContent:"Biochemistry, genetics, cell biology, physiology, development, evolution. Some questions have one answer, some have several, and some want a number."}),el("p",{},el("button",{textContent:"Start",onclick:()=>{page=0;began=Date.now();show()}}))));return}
+ if(page>=PAGES){const ok=Q.map((_,i)=>right(i)),s=ok.filter(Boolean).length,t=Math.round((Date.now()-began)/1000);$("count").textContent="Finished";
+  m.append(el("div",{className:"big"},"Your score",el("strong",{textContent:s+" / "+Q.length}),Math.round(s/Q.length*100)+"% correct in "+Math.floor(t/60)+" min "+t%60+" s"),el("div",{className:"grid"},...ok.map((o,i)=>el("span",{className:o?"":"w",textContent:i+1,title:o?"correct":"wrong"}))));return}
+ for(let i=page*PER;i<Math.min(Q.length,(page+1)*PER);i++){const q=Q[i],b=el("fieldset",{},el("p",{className:"q"},el("em",{textContent:i+1+"."}),q.t));
+  if(q.k=="N")b.append(el("input",{type:"text",ariaLabel:"Answer to question "+(i+1),placeholder:"Number",value:A[i][0]||"",oninput:e=>{A[i]=[e.target.value.trim()];status()}}));
+  else for(const o of q.o){const c=el("input",{type:q.k=="C"?"radio":"checkbox",name:"q"+i,checked:A[i].includes(o),onchange:()=>{A[i]=q.k=="C"?[o]:c.checked?[...A[i],o]:A[i].filter(x=>x!=o);status()}});b.append(el("label",{},c,o))}
+  m.append(b)}
+ f.append(page?el("button",{className:"b",textContent:"Back",onclick:()=>{page--;show()}}):el("span"),el("span",{textContent:"Page "+(page+1)+" of "+PAGES}),el("button",{textContent:page<PAGES-1?"Next":"Finish",onclick:()=>{page++;show()}}))}
+show();
+</script></body></html>
