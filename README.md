@@ -1,3 +1,6 @@
+
+
+
 <div align="center">
 
 <img src="assets/deskpilot-ai.png" alt="DeskPilot AI logo" width="120" />
@@ -33,7 +36,7 @@ It is an open-source alternative to **OpenAI Skydive**, with one big difference:
 
 ## Watch it take a 40-question biology quiz
 
-[![Video: DeskPilot AI answers 40 of 40 biology questions](assets/biology-quiz-video.png)](demo/DeskPilot-Biology-Quiz.mp4)
+https://github.com/user-attachments/assets/27899ccf-26c9-40cf-bca0-aa1dda1d06b3
 
 **40 of 40 in 1 minute 25 seconds.** One real run, not cut and not sped up: DeskPilot AI for Windows 0.7.0.47 with Claude Opus 5.6 reads each page, picks the answers, types the numbers and presses Next. It is a practice quiz made for this demo; [see how it was made](demo/README.md).
 
