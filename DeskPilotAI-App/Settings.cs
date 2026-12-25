@@ -197,7 +197,7 @@ internal sealed partial class Program {
     settings=Config.Read(config);var c=settings;var provider=Combo("CmbProvider");var model=Combo("CmbModel");
     quiet=true;
     try{
-        provider.Items.Clear();foreach(var p in c.Providers)provider.Items.Add(p);provider.SelectedItem=c.Provider;
+        provider.Items.Clear();foreach(var p in c.Providers)provider.Items.Add(p);if(!c.Providers.Contains(Codex.Service)&&Codex.Find().Length>0)provider.Items.Add(Codex.Service);provider.SelectedItem=c.Provider;
         FillModels();
         if(!keepText){
             if(c.Model.Length>0)model.Text=c.Model;
@@ -221,7 +221,7 @@ internal sealed partial class Program {
         };
         var vendor=service==null||service.Vendor==null?null:service.Vendor+"/";
         if(service!=null)foreach(var m in service.Models)add(m.Slug,m.Note);
-        foreach(var m in Catalog.Models)if(vendor==null||m.Slug.StartsWith(vendor,StringComparison.Ordinal))add(m.Slug,m.Note);
+        if(service==null||service.KeyEnv!=null)foreach(var m in Catalog.Models)if(vendor==null||m.Slug.StartsWith(vendor,StringComparison.Ordinal))add(m.Slug,m.Note);
         foreach(var s in saved.Models)if(Fits(s,service))add(s,"custom");
         box.Text=text;
     }finally{quiet=before;}
@@ -247,7 +247,8 @@ internal sealed partial class Program {
     var id=ProviderShown;var service=Catalog.Find(id);var box=Combo("CmbModel");
     FillModels();quiet=true;
     try{if(id==settings.Provider)box.Text=settings.Model;else if(service!=null)box.Text=service.Default;}finally{quiet=false;}
-    if(service!=null)WithKeys(names=>{if(!HasKey(service,names))Line("KEYS",service.Label+" has no API key yet. Add one with the API Keys button, then Apply Model.","WARN");});
+    if(id==Codex.Service)Line("MODEL",Codex.Find().Length>0?"This uses your ChatGPT plan through the ChatGPT app, without an API key. Pick a model and click Apply Model.":NoCodex,Codex.Find().Length>0?"INFO":"WARN");
+    else if(service!=null)WithKeys(names=>{if(!HasKey(service,names))Line("KEYS",service.Label+" has no API key yet. Add one with the API Keys button, then Apply Model.","WARN");});
  }
  static readonly string[][] QuickModels={
     new[]{"BtnQuickTerra","openai/gpt-6.1-terra"},new[]{"BtnQuickKimi","moonshotai/kimi-k3.1-pro"},new[]{"BtnQuickDeepSeek","deepseek/deepseek-v4.1-flash-1214"},new[]{"BtnQuickGemini","google/gemini-3.8-flash"},
@@ -276,6 +277,7 @@ internal sealed partial class Program {
         model=slug.Substring(slash+1);if(provider=="anthropic")model=model.Replace('.','-');
         Line("MODEL","Direct service '"+provider+"': using model name '"+model+"'.");
     }else if(provider=="openrouter"&&slash<0&&!Ask("'"+slug+"' has no vendor prefix. OpenRouter names look like vendor/model.\n\nApply it anyway?")){Line("MODEL","Apply Model cancelled.");return;}
+    if(provider==Codex.Service&&!CodexReady()){Line("MODEL","Apply Model cancelled.");return;}
     bool create=false;
     if(!File.Exists(config)){
         if(!Ask("The settings file was not found at:\n"+config+"\n\nCreate it with only the model settings?")){Line("MODEL","Apply Model cancelled.");return;}
@@ -365,7 +367,18 @@ internal sealed partial class Program {
 #endif
  }
  void WithKeys(Action<string[]> then){ThreadPool.QueueUserWorkItem(delegate{var names=KeyNames();Post(()=>{if(!closing)Safely("API keys",()=>then(names));});});}
- static bool HasKey(Service s,string[] names){return !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(s.KeyEnv))||names!=null&&names.Contains(s.Id);}
+ const string NoCodex="The ChatGPT app for Windows was not found on this PC. Install it from chatgpt.com/download, open it and sign in. Then try again.";
+ // Asked once, when it is chosen for the first time.
+ bool CodexReady(){
+    if(Codex.Find().Length==0){Line("MODEL",NoCodex,"WARN");return false;}
+    if(settings.Providers.Contains(Codex.Service))return true;
+    return Ask("Use your ChatGPT plan for DeskPilot?\n\nDeskPilot starts the Codex program of your ChatGPT app, which is signed in to your account. DeskPilot does not see the sign-in.\n\nPictures of your screen go to OpenAI under your ChatGPT account. Tasks count towards the same limit as your work in Codex, so a long task can use it up.")&&AddService(Catalog.Find(Codex.Service));
+ }
+ void UseCodex(){
+    if(!CodexReady())return;var s=Catalog.Find(Codex.Service);
+    LoadConfig(false,true);Combo("CmbProvider").SelectedItem=s.Id;Combo("CmbModel").Text=s.Models[0].Slug;ApplyModel();
+ }
+ static bool HasKey(Service s,string[] names){if(s.KeyEnv==null)return true;return !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(s.KeyEnv))||names!=null&&names.Contains(s.Id);}
  static bool SaveKey(string name,string key){var r=Tool.Run(10000,key,"credential","set","--stdin",name,"--json");return r.Ok&&Regex.IsMatch(r.Out,"\"stored\"\\s*:\\s*true");}
  static bool RemoveKey(string name){
     if(!Tool.Run(10000,null,"credential","remove",name,"--json").Ok)return false;
@@ -374,13 +387,16 @@ internal sealed partial class Program {
  bool AddService(Service s){
     try{if(TomlEditor.Parse(TextFileCodec.Read(config).Text).GetProviderNames().Contains(s.Id))return true;}catch(IOException){}
     try{Config.Backup(config,".pre-add-"+s.Id);}catch(IOException){}
-    var r=Tool.Run(15000,null,"provider","add",s.Id,"--kind",s.Kind,"--endpoint",s.Endpoint,"--model",s.Default,"--api-key-env",s.KeyEnv,"--credential-name",s.Id,"--json","--config",config);
+    var words=new List<string>{"provider","add",s.Id,"--kind",s.Kind,"--endpoint",s.Endpoint,"--model",s.Default};
+    if(s.KeyEnv!=null)words.AddRange(new[]{"--api-key-env",s.KeyEnv,"--credential-name",s.Id});
+    words.AddRange(new[]{"--json","--config",config});
+    var r=Tool.Run(15000,null,words.ToArray());
     Line("KEYS",r.Ok?"Added "+s.Label+" to the settings.":"Could not add "+s.Label+" to the settings: "+r.All+r.Error,r.Ok?"OK":"WARN");
     return r.Ok;
  }
  void ShowKey(Service only,bool first){
     var d=Dialog("ApiKey");var box=(PasswordBox)d.FindName("PwdApiKey");var note=(TextBlock)d.FindName("LblApiKeyStatus");var list=(ComboBox)d.FindName("CmbKeyProvider");
-    foreach(var s in Catalog.Services)list.Items.Add(s.Label);
+    foreach(var s in Catalog.Services)if(s.KeyEnv!=null)list.Items.Add(s.Label);
     Service now=null;
     Action pick=()=>{now=Catalog.Services[Math.Max(0,list.SelectedIndex)];((TextBlock)d.FindName("LblKeyHelp")).Text="Create a key at "+now.KeyUrl+" and paste it below. It is stored privately on this PC and never shown again.";note.Text="";};
     list.SelectionChanged+=(s,e)=>pick();
@@ -413,13 +429,18 @@ internal sealed partial class Program {
         rows.Children.Clear();var names=KeyNames();
         if(names==null)rows.Children.Add(Words(("The saved key list could not be read, so every service shows \"No key\". "+keyTrouble).Trim(),"#FBBF24",12,null,"0,0,0,8"));
         foreach(var service in Catalog.Services){
-            var x=service;bool has=HasKey(x,names);var g=new Grid{Margin=new Thickness(0,0,0,8)};
+            var x=service;bool plan=x.KeyEnv==null,has=plan?Codex.Find().Length>0:HasKey(x,names);var g=new Grid{Margin=new Thickness(0,0,0,8)};
             for(int i=0;i<4;i++)g.ColumnDefinitions.Add(new ColumnDefinition{Width=i==0?new GridLength(1,GridUnitType.Star):GridLength.Auto});
-            var t=new StackPanel();t.Children.Add(Words(x.Label,"#F4F4F5",13.5,"SemiBold"));t.Children.Add(Words(has?"Key saved":"No key",has?"#34D399":"#71717A",11.5));g.Children.Add(t);
+            var t=new StackPanel();t.Children.Add(Words(x.Label,"#F4F4F5",13.5,"SemiBold"));t.Children.Add(Words(plan?(has?settings.Provider==x.Id?"In use, no key needed":"Found on this PC, no key needed":"The ChatGPT app was not found"):has?"Key saved":"No key",has?"#34D399":"#71717A",11.5));g.Children.Add(t);
             Action<int,string,string,bool,Action> button=(col,text,tip,on,act)=>{
                 var b=new Button{Content=text,Style=ghost,ToolTip=tip,IsEnabled=on,Margin=new Thickness(0,0,col<3?8:0,0)};Grid.SetColumn(b,col);
                 b.Click+=(s,e)=>Safely("API keys",act);g.Children.Add(b);
             };
+            if(plan){
+                button(1,"Get the app",x.KeyUrl,!has,()=>Tool.Open(x.KeyUrl));
+                button(2,"Use it","Tasks then run on your ChatGPT plan",has&&settings.Provider!=x.Id,()=>{UseCodex();fill();});
+                rows.Children.Add(g);continue;
+            }
             button(1,"Get a key",x.KeyUrl,true,()=>Tool.Open(x.KeyUrl));
             button(2,has?"Replace key":"Add key",null,true,()=>{ShowKey(x,false);fill();});
             button(3,"Remove",null,names!=null&&names.Contains(x.Id),()=>{

@@ -60,6 +60,7 @@ internal sealed partial class Program {
  internal static string Friendly(string error){
     if(Regex.IsMatch(error,@"HTTP request failed|HTTP stream interrupted|Cannot reach|DNS lookup"))return "The connection to the AI failed for 5 minutes. Check the internet connection, then press Resume or run the task again.";
     if(Regex.IsMatch(error,@"HTTP (401|403)\b"))return "The AI service did not accept the API key. Check it with the API Keys button.";
+    var plan=Regex.Match(error,@"The Codex limit of your ChatGPT plan.*|Codex is not signed in to ChatGPT.*|Your ChatGPT plan does not offer.*");if(plan.Success)return plan.Value;
     if(Regex.IsMatch(error,@"HTTP 402\b"))return "The AI service says your account does not have enough credit for this model. Add credit there, or choose a cheaper model.";
     if(Regex.IsMatch(error,@"HTTP 429\b"))return "The AI service kept saying \"too many requests\". It is busy, or your limit is reached. Wait a few minutes, then press Resume.";
     if(Regex.IsMatch(error,@"HTTP 5\d\d\b"))return "The AI service has a problem right now. Try again in a minute, or choose another model.";
@@ -113,6 +114,12 @@ internal sealed partial class Program {
     bool follow=view.VerticalOffset>=view.ScrollableHeight-40;
     list.Children.Add(row);while(list.Children.Count>MostRows)list.Children.RemoveAt(0);
     if(follow)view.ScrollToEnd();heard=null;return body;
+ }
+ // Heard, but taken for talk in the room. Without this it looks as if DeskPilot had not listened.
+ void PassedOver(string note){
+    const string start="Not acted on, as it was not a clear instruction: ";if(!note.StartsWith(start))return;
+    var s="Ignored: "+Hide(note.Substring(start.Length))+". Start with what to do, like \"click\", \"search for\" or \"take off\".";
+    if(heard!=null){heard.Text=s;heard.Foreground=Paint("#FBBF24");heard=null;}else ActivityRow("#FBBF24",s,"#FBBF24");
  }
  // The console lines a person cares about: the task, what the AI says, what was heard, and every problem.
  void ActivityLine(string tag,string s,string kind){

@@ -71,15 +71,16 @@ internal sealed class RunStats {
  }
  // The engine's own cost when it knows the price; otherwise tokens times the public list price.
  public static double? Cost(string telemetry,DateTime from,DateTime to,double[] price,string only=null){
-    double total=0,input=0,output=0;bool found=false;string session=null;
+    double total=0,input=0,output=0,again=0;bool found=false;string session=null;
     foreach(var u in Rows(telemetry,"usage-*.jsonl",from,to)){
         var id=Str(u,"session_id");
         // The engine writes no session number into these rows. A row without one counts by its time alone.
         if(id.Length>0){if(only!=null&&id!=only)continue;if(session!=null&&session!=id)return null;session=id;}
         if(Str(u,"micro_usd").Length>0){total+=Num(u,"micro_usd")/1000000;found=true;}
-        else{input+=Num(u,"input_tokens");output+=Num(u,"output_tokens");}
+        else{input+=Num(u,"input_tokens");output+=Num(u,"output_tokens");again+=Math.Min(Num(u,"cached_tokens"),Num(u,"input_tokens"));}
     }
-    if(input+output>0){if(price==null)return null;total+=input*price[0]+output*price[1];found=true;}
+    // What the service still knew from the step before has a price of its own, usually a tenth.
+    if(input+output>0){if(price==null)return null;total+=(input-again)*price[0]+again*(price.Length>2?price[2]:price[0])+output*price[1];found=true;}
     return found?Math.Round(total,5):(double?)null;
  }
 }
@@ -298,17 +299,18 @@ internal sealed partial class Program {
     return Effort(pace,found,settings.Provider);
  }
  int fetching;
+ bool repeatPrices; // A list saved before 0.7.0.46 lacks them and is fetched anew.
  double[] Price(string slug){
     var path=Path.Combine(Path.GetDirectoryName(config),"model-prices.json");
 #if !FIXTURE
     LoadPrices(path);
-    if((thinkLevels.Count==0||!File.Exists(path)||File.GetLastWriteTime(path)<DateTime.Now.AddDays(-7))&&Interlocked.Exchange(ref fetching,1)==0)ThreadPool.QueueUserWorkItem(delegate{
+    if((thinkLevels.Count==0||!repeatPrices||!File.Exists(path)||File.GetLastWriteTime(path)<DateTime.Now.AddDays(-7))&&Interlocked.Exchange(ref fetching,1)==0)ThreadPool.QueueUserWorkItem(delegate{
         try{
             ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;var json=new JavaScriptSerializer{MaxJsonLength=64<<20};
             using(var web=new WebClient{Encoding=Encoding.UTF8}){
                 var list=(object[])((Dictionary<string,object>)json.DeserializeObject(web.DownloadString("https://openrouter.ai/api/v1/models")))["data"];
                 var slim=new List<object>();
-                foreach(Dictionary<string,object> m in list){object v;var p=m.TryGetValue("pricing",out v)?v as Dictionary<string,object>:null;if(p!=null)slim.Add(new Dictionary<string,object>{{"id",m["id"]},{"p",RunStats.Num(p,"prompt")},{"c",RunStats.Num(p,"completion")},{"e",Levels(m)}});}
+                foreach(Dictionary<string,object> m in list){object v;var p=m.TryGetValue("pricing",out v)?v as Dictionary<string,object>:null;if(p!=null)slim.Add(new Dictionary<string,object>{{"id",m["id"]},{"p",RunStats.Num(p,"prompt")},{"c",RunStats.Num(p,"completion")},{"r",p.ContainsKey("input_cache_read")?RunStats.Num(p,"input_cache_read"):RunStats.Num(p,"prompt")},{"e",Levels(m)}});}
                 if(slim.Count>0){AtomicFile.WriteAllBytes(path,new UTF8Encoding(false).GetBytes(json.Serialize(slim)));Post(()=>{prices=null;});}
             }
         }catch(Exception){}finally{Interlocked.Exchange(ref fetching,0);}
@@ -319,17 +321,17 @@ internal sealed partial class Program {
  }
  void LoadPrices(string path){
     if(prices!=null)return;
-    prices=new Dictionary<string,double[]>();thinkLevels.Clear();
+    prices=new Dictionary<string,double[]>();thinkLevels.Clear();repeatPrices=false;
     try{foreach(var o in (object[])new JavaScriptSerializer{MaxJsonLength=64<<20}.DeserializeObject(File.ReadAllText(path))){
         var d=o as Dictionary<string,object>;if(d==null)continue;
-        var id=RunStats.Str(d,"id");prices[id]=new[]{RunStats.Num(d,"p"),RunStats.Num(d,"c")};
+        var id=RunStats.Str(d,"id");prices[id]=new[]{RunStats.Num(d,"p"),RunStats.Num(d,"c"),RunStats.Num(d,d.ContainsKey("r")?"r":"p")};repeatPrices|=d.ContainsKey("r");
         if(d.ContainsKey("e"))thinkLevels[id]=RunStats.Str(d,"e");
     }}
     catch(Exception){}
  }
  string PriceSlug(){
     var m=settings.Model;if(m.Length==0||settings.Provider=="openrouter")return m;
-    var s=Catalog.Find(settings.Provider);if(s==null||s.Vendor==null)return "";
+    var s=Catalog.Find(settings.Provider);if(s==null||s.Vendor==null||s.KeyEnv==null)return ""; // A plan has no price per task.
     if(s.Id=="anthropic")m=Regex.Replace(m,@"(\d)-(\d)$","$1.$2");
     if(s.Id=="deepseek"&&new[]{"deepseek-flash","deepseek-v4-flash","deepseek-v4-flash-vision-exp"}.Contains(m.ToLowerInvariant()))return "deepseek/deepseek-v4.1-flash-1214";
     return s.Vendor+"/"+m;

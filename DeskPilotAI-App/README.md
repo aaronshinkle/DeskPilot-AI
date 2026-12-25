@@ -2,7 +2,7 @@
 
 A Windows control center for an AI desktop agent. Describe a task in plain English, typed or spoken, and DeskPilot AI moves the mouse and types to get it done in any app on your PC.
 
-**This is a preview (0.7.0.42).** It works, but it is still being tested. Do not leave it alone with anything important.
+**This is a preview (0.7.0.47).** It works, but it is still being tested. Do not leave it alone with anything important.
 
 ## What is new in 0.7.0
 
@@ -14,6 +14,9 @@ A Windows control center for an AI desktop agent. Describe a task in plain Engli
 - **Chat programs:** a message with several lines is sent as one message.
 - **Short commands:** "scroll down", "page up", "next tab", "new tab", "go back", "refresh", "zoom in", "open https://..." or "press ctrl+t", typed or spoken on their own, are done at once without the AI and cost nothing. The browser ones need a browser in front. "again" repeats your last typed task.
 - **Teach:** click Teach a Skill, do a task once yourself, and the AI writes the steps for you to check and save as a skill. It takes a picture of the screen at each click and shortcut and sends them to the AI service you chose when you click Done. The pictures are never saved to disk. The keys you type are not recorded, but typed text can show in the pictures, so use Pause before anything private.
+- **ChatGPT plan instead of a key:** With the ChatGPT app for Windows installed and signed in, open API Keys and click Use it next to ChatGPT plan. Tasks count towards the same limit as Codex.
+- **Talk in the room:** A spoken session acts only on clear instructions, such as "open", "go to", "find" or "write", on answers to its own questions, and on whatever begins with "DeskPilot".
+- **Spoken repeat:** Say 'Repeat' while listening to request the previous spoken task once. Use 'keep going' to continue unfinished work. A new, self-contained instruction such as 'open Notepad' starts fresh. Repeating an action can have real effects.
 - **Repeat:** do a typed task a set number of times or until you stop it. The Repeat button on the pill also works while a task is running, and Stop, Escape or the emergency hotkey ends all of it. Every round is billed like a run.
 - **Memory & Skills:** standing instructions the AI always gets, and named skills you can ask for by typing or speaking. They are stored on your PC and sent to the AI service you chose with every task, so never put passwords in them. A skill can be limited to certain apps; it then goes along only when a typed task starts in that app or mentions it. Names that speech recognition gets wrong can be listed there too; that list stays on your PC.
 - **One program, one pill.** The window, the pill and the engine used to be separate programs. Now they are one. Voice Mode adds only a small speech helper.
@@ -38,7 +41,7 @@ A Windows control center for an AI desktop agent. Describe a task in plain Engli
 
 ## Install
 
-1. Download `DeskPilotAI-0.7.0.42-win-x64.zip` from Releases and extract it to a folder of your own, such as `Documents\DeskPilotAI`. No admin rights are needed.
+1. Download `DeskPilotAI-0.7.0.47-win-x64.zip` from Releases and extract it to a folder of your own, such as `Documents\DeskPilotAI`. No admin rights are needed.
 2. Run `DeskPilotAI.exe`. Windows may warn you because the program is not signed.
 3. Click **API Keys** and add a key. One OpenRouter key covers most models.
 
@@ -62,7 +65,7 @@ Press Shift+Space, or use the Stop button, Escape, or Ctrl+Alt+Shift+Escape. Shi
 - For long texts DeskPilot uses the clipboard and puts your copied text back afterwards.
 - With Parakeet or Whisper speech, your voice stays on your PC. With Online speech, it is sent to OpenRouter.
 - Replays (small screenshots of each run), your history and the debug log are kept on your PC only. The log has your tasks and the AI's answers, but no keys and no typed text.
-- DeskPilot AI runs with few confirmations by default (`shell_confirm = "never"`). Watch it while it works.
+- DeskPilot AI runs with few confirmations by default (`shell_confirm = "never"`). Buttons that buy, pay, order, send or delete ask first, by their name. A button without a name, or with an unusual one, does not. Watch it while it works.
 
 ## Build from source
 

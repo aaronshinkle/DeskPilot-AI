@@ -161,20 +161,28 @@ impl Work {
             return Ok(Place::Unknown);
         };
         self.desktop.look_at_controls();
+        self.whereabouts(id, name, planned).await
+    }
+
+    /// The same by the reading that was asked for last.
+    async fn whereabouts(&self, id: u64, name: Option<&str>, planned: (i32, i32)) -> Result<Place, ControlError> {
         self.wait(async { Ok::<_, ModelError>(listing::whereabouts(id, name, planned).await) }).await
     }
 
-    /// Puts `target` where the click has to go now. The result is why it must not be made.
+    /// Puts `target` where the click has to go now. The result is why it must not be made. Before
+    /// the mouse sets out a look at the picture is enough. Only once it has `arrived` Windows is
+    /// asked as well, as that takes time and counts for the click itself.
     pub(super) async fn follow_target(
         &mut self,
         before: &mut Observation,
         target: &mut Target,
         id: &mut Option<u64>,
+        arrived: bool,
     ) -> Result<Option<ResultMsg>, ControlError> {
         let Target::Point(point) = *target else {
             return Ok(None);
         };
-        match self.follow(before, point, id).await? {
+        match self.follow(before, point, id, arrived).await? {
             Aim::AsPlanned => Ok(None),
             Aim::Moved(there) => {
                 if let Some(name) = aim::named(point) {
@@ -199,6 +207,7 @@ impl Work {
         before: &mut Observation,
         point: NormPoint,
         id: &mut Option<u64>,
+        arrived: bool,
     ) -> Result<Aim, ControlError> {
         /// Rounding, not movement.
         const HERE: i32 = 3;
@@ -206,6 +215,10 @@ impl Work {
             return Ok(Aim::AsPlanned);
         }
         let seen = self.planned_on.take().unwrap_or_else(|| before.clone());
+        // Windows reads the names while the picture is taken.
+        if arrived && id.is_some() {
+            self.desktop.look_at_controls();
+        }
         let mut now = self.look().await?;
         self.looks.push(now.clone());
         let frames = |o: &Observation| (o.frame.dimensions(), (o.bounds.width, o.bounds.height));
@@ -244,7 +257,7 @@ impl Work {
         let slid = moved(&seen, &now) >= SLID;
         // Browsers tell Windows about a scroll a moment late, so the list can be older than its
         // picture. By now it is right.
-        if !slid && let Some(to) = elsewhere(self.current(id, name, (x, y)).await?) {
+        if !slid && arrived && let Some(id) = id && let Some(to) = elsewhere(self.whereabouts(id, name, (x, y)).await?) {
             WITHHELD.store(false, Ordering::Relaxed);
             crate::diary::note("The chosen control is not where the list said. The click goes to its place now.");
             return Ok(Aim::Moved(NormPoint::from_pixel(before.bounds, to.0, to.1)?));

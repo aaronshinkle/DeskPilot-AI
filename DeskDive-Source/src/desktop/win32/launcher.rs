@@ -54,6 +54,24 @@ impl Launcher {
         }
     }
 
+    /// The quick half of `launch`: without the list of Start entries.
+    fn file(&self, name: &str) -> Option<PathBuf> {
+        let roots = [
+            "LOCALAPPDATA",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramW6432",
+        ]
+        .into_iter()
+        .filter_map(env::var_os)
+        .map(PathBuf::from);
+        executable(name, &self.search, app_path).or_else(|| installed_browser(name, roots))
+    }
+
+    pub(super) fn finds(&self, name: &str) -> bool {
+        self.file(name).is_some()
+    }
+
     pub(super) async fn launch(&self, target: &str) -> Result<(), DesktopError> {
         let missing =
             || DesktopError::Unavailable(format!("Cannot resolve application {target:?}"));
@@ -65,18 +83,9 @@ impl Launcher {
                     }
                     Destination::File(path.into())
                 }
+                AppTarget::Place(place) => Destination::Start(place.into()),
                 AppTarget::Name(name) => {
-                    let roots = [
-                        "LOCALAPPDATA",
-                        "ProgramFiles",
-                        "ProgramFiles(x86)",
-                        "ProgramW6432",
-                    ]
-                    .into_iter()
-                    .filter_map(env::var_os)
-                    .map(PathBuf::from);
-                    let file = executable(name, &self.search, app_path)
-                        .or_else(|| installed_browser(name, roots));
+                    let file = self.file(name);
                     // A bare Copilot request can also name a packaged app or Edge
                     // shortcut even when a standalone executable is installed.
                     let start = if file.is_none() || name.eq_ignore_ascii_case("copilot") {
@@ -133,6 +142,8 @@ ConvertTo-Json -Compress -InputObject @(Get-StartApps | Select-Object Name,AppID
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true)
+        // Without a black window that flashes up and takes the keyboard.
+        .creation_flags(0x0800_0000)
         .output()
         .await
         .map_err(|error| DesktopError::Backend(format!("Get-StartApps: {error}")))?;

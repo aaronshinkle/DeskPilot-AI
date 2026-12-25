@@ -4,6 +4,7 @@
 #[path = "../../src/main.rs"]
 mod commands;
 
+mod codex;
 mod speech;
 mod teach;
 
@@ -234,6 +235,9 @@ async fn session(
     }
     let quick_clicks = std::env::var("DESKPILOT_QUICK").is_ok_and(|on| on == "1");
     motor::quick::set_on(quick_clicks);
+    // "Open Paint" and "open Downloads" need no model. The practice engine opens nothing.
+    deskdive::control::opening::set_on(!cfg!(feature = "fixture"));
+    deskdive::control::heard::forget();
     if quick_clicks {
         app.control.action_block_enabled = true;
     }
@@ -268,6 +272,8 @@ async fn session(
     }
     let root = path.parent().ok_or("config directory")?;
     let _claim = DesktopClaim::try_acquire(&root.join("run")).map_err(|_| "desktop in use")?;
+    // ChatGPT through the Codex program. It lives as long as this session.
+    let _codex = codex::wire(&mut app, root).await?;
     let ledger = Arc::new(JsonlLedger::new(root.join("telemetry")).map_err(|_| "telemetry")?);
     let store = EnvFileStore::new(root.join("env"));
     let costs = deskdive::telemetry::usage::auxiliary_usage_sink(ledger.clone());
@@ -390,6 +396,7 @@ async fn session(
             std::thread::park();
         }
     }
+    deskdive::ending::halted();
     let whole = app.control.continuous_mode != Some(false);
     deskdive::ending::whole_tasks(whole);
     let mut clock = tokio::time::interval(Duration::from_millis(80));
@@ -436,11 +443,21 @@ async fn session(
         if r.voice{answer.clear();ending=Ending::default();}
         },
         SessionState::Terminated=>break,
+        // Told to stop: the task is over, whatever is left of it, and nobody asks the AI about that.
+        SessionState::Ready|SessionState::Listening if running && deskdive::ending::halted()=>{
+        while let Some(step)=deskdive::steps::take(){r.emit(json!({"event":"step","step":step}));}
+        held=None;
+        r.emit(json!({"event":"answer","text":"\nStopped, as you said. I am still listening."}));
+        r.emit(json!({"event":"turn","result":"completed"}));
+        running=false;answer.clear();typed=false;ending=Ending::default();mark::forget();
+        }
         SessionState::Ready|SessionState::Listening if running=>{
         // Steps come on their own channel and may still be waiting there.
         while let Some(step)=deskdive::steps::take(){ending.step();r.emit(json!({"event":"step","step":step}));}
         let acted=ending.acted();
         let more=if (typed||r.voice) && whole && !quick && outcome!="failed"{ending.next(&answer,!typed)}else{None};
+        // "Close the pop-up" is one thing. Asked whether all of it is done, the AI finds more to close.
+        let more=more.filter(|more|typed || *more!=More::Check || !deskdive::control::heard::small());
         if let Some(text)=held.take() && (acted || !text.contains("TASK_COMPLETE")){r.emit(json!({"event":"answer","text":format!("\n{text}")}));}
         // When it cannot be asked, for example because the user just began to speak, the task is over.
         if let Some(more)=more && ctl.command(more.text().into()).await.is_ok(){
@@ -452,6 +469,8 @@ async fn session(
         let result=if outcome=="failed"{"failed"}else if answer.contains("NEEDS_INPUT"){"needs_input"}else{"completed"};
         if quick && result=="completed" && answer.is_empty(){r.emit(json!({"event":"answer","text":"Done."}));}
         r.emit(json!({"event":"turn","result":result}));
+        // The next words may answer it.
+        deskdive::control::heard::answered(&answer);
         if !r.voice || text_only{outcome=result;break}
         running=false;answer.clear();typed=false;ending=Ending::default();mark::forget();
         }

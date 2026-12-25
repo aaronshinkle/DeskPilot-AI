@@ -243,11 +243,27 @@ pub fn activation_result(
     Ok(true)
 }
 
+/// The only names of the shell that may be opened. The user says "open Downloads".
+pub const PLACES: [&str; 11] = [
+    "shell:Downloads",
+    "shell:Personal",
+    "shell:My Pictures",
+    "shell:My Music",
+    "shell:My Video",
+    "shell:Desktop",
+    "shell:RecycleBinFolder",
+    "shell:MyComputerFolder",
+    "shell:ControlPanelFolder",
+    r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+    r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+];
+
 /// A single installed application or a local executable, never a command line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppTarget<'a> {
     Name(&'a str),
     Executable(&'a str),
+    Place(&'static str),
 }
 
 pub fn app_target(input: &str) -> Result<AppTarget<'_>, DesktopError> {
@@ -263,6 +279,9 @@ pub fn app_target(input: &str) -> Result<AppTarget<'_>, DesktopError> {
         || value.contains(['"', '*', '?', '|', '<', '>'])
     {
         return Err(invalid());
+    }
+    if let Some(place) = PLACES.iter().find(|place| **place == value) {
+        return Ok(AppTarget::Place(place));
     }
     // Get-StartApps can return a known-folder GUID plus a relative suffix.
     // This is an opaque registered ID, never a path to search on disk.
@@ -371,6 +390,8 @@ pub fn launch_windows<'a>(
     let exe = match app_target(target)? {
         AppTarget::Executable(path) => executable_basename(path),
         AppTarget::Name(name) => executable_name(name),
+        // Its window belongs to a program that shows many others.
+        AppTarget::Place(_) => None,
     };
     let Some(exe) = exe else {
         return Ok(vec![]);
@@ -628,6 +649,8 @@ mod tests {
             r"C:\test.cmd",
             r"C:\app.exe -arg",
             r"C:\app:other.exe",
+            "shell:Startup",
+            r"shell:AppsFolder\other!App",
         ] {
             assert!(app_target(invalid).is_err(), "{invalid:?}");
         }

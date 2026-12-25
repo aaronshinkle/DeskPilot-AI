@@ -60,6 +60,8 @@ internal static class EmergencyTests {
         return 0;
     }
     if(args.Length==2 && args[0]=="--stall"){
+        // Windows uses process numbers again: an earlier run may have left a report with this one.
+        File.Delete(Report(Id));
         Exercise(int.Parse(args[1]),true);
         return 99;
     }
@@ -73,7 +75,7 @@ internal static class EmergencyTests {
             if(!SpinWait.SpinUntil(()=>{
                 try{
                     Thread.Sleep(20);report=Lines(log);
-                    return report.Length>=3 && report[2]==Emergency.RecoveryMessage;
+                    return report.Length>=3 && report[2].Contains("Source: "+Emergency.Name(Way(i))+".") && report[2].Contains("250 ms stop deadline");
                 }catch(IOException){return false;} // Recovery child is still writing.
             },6000))throw new Exception("No restart");
             if(report.Length!=3|| !report[0].StartsWith("released ")||!report[1].StartsWith("deadline "))throw new Exception("Missing release or deadline");

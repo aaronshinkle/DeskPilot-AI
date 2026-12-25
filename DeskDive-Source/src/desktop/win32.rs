@@ -103,6 +103,10 @@ impl Win32Desktop {
 
 static APP_LAUNCHER: OnceLock<launcher::Launcher> = OnceLock::new();
 
+pub(crate) fn program_found(exe: &str) -> bool {
+    APP_LAUNCHER.get_or_init(launcher::Launcher::discover).finds(exe)
+}
+
 /// Start one local application on Windows using cached discovery and `ShellExecuteExW`.
 pub async fn launch_app(target: &str) -> Result<(), DesktopError> {
     APP_LAUNCHER

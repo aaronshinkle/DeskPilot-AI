@@ -4,6 +4,35 @@ using System.Collections.Generic;
 namespace DeskPilot {
 internal sealed class Model { public string Slug,Note; public Model(string s,string n){Slug=s;Note=n;} }
 internal sealed class Service { public string Id,Label,Kind,Endpoint,KeyEnv,KeyUrl,Vendor,Default; public Model[] Models=new Model[0]; }
+// ChatGPT through the Codex program that comes with the ChatGPT app. DeskPilot starts that program and never reads its sign-in.
+internal static class Codex {
+ public const string Service="chatgpt";
+ internal static string Test; // Stands in for the program in our own tests.
+ // Looked up each time: the folder has the version of the app in its name.
+ public static string Find(){
+    if(Test!=null)return Test;
+#if FIXTURE
+    return "";
+#else
+    try{
+        using(var all=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages")){
+            if(all!=null)foreach(var name in all.GetSubKeyNames()){
+                if(!name.StartsWith("OpenAI.Codex_",StringComparison.OrdinalIgnoreCase))continue;
+                using(var one=all.OpenSubKey(name)){
+                    var root=one==null?null:one.GetValue("PackageRootFolder") as string;if(string.IsNullOrEmpty(root))continue;
+                    var exe=System.IO.Path.Combine(root,@"app\resources\codex.exe");if(System.IO.File.Exists(exe))return exe;
+                }
+            }
+        }
+        foreach(var dir in (Environment.GetEnvironmentVariable("PATH")??"").Split(';')){
+            if(dir.Length<3||dir.IndexOfAny(System.IO.Path.GetInvalidPathChars())>=0||!System.IO.Path.IsPathRooted(dir))continue;
+            var exe=System.IO.Path.Combine(dir,"codex.exe");if(System.IO.File.Exists(exe))return exe;
+        }
+    }catch(Exception){}
+    return "";
+#endif
+ }
+}
 internal static class Catalog {
  public static readonly Model[] Models={
     new Model("google/gemini-3.8-flash","Default - tested, clicks well ($0.82/$4.12)"),
@@ -46,11 +75,22 @@ internal static class Catalog {
         new Model("deepseek/deepseek-flash","DeepSeek direct API name; reads screenshots (vision)"),
         new Model("deepseek/deepseek-v4-pro","DeepSeek direct API name; text only, cannot read screenshots")}},
     new Service{Id="mistral",Label="Mistral",Kind="openai-compat",Endpoint="https://api.mistral.ai/v1",KeyEnv="MISTRAL_API_KEY",KeyUrl="https://console.mistral.ai/api-keys",Vendor="mistralai",Default="mistral-5-flash"},
+    // Last, and without a key: the lists of keys leave it out. The engine puts the real address in when a task starts.
+    new Service{Id=Codex.Service,Label="ChatGPT plan (through Codex)",Kind="openai-compat",Endpoint="http://127.0.0.1:1/v1",KeyEnv=null,KeyUrl="https://chatgpt.com/download",Vendor="openai",Default="gpt-6.1-terra",Models=new[]{
+        new Model("openai/gpt-6.1-terra","ChatGPT plan; quick"),
+        new Model("openai/gpt-6-luna","ChatGPT plan; smallest, spares the limit"),
+        new Model("openai/gpt-5.6-luna","ChatGPT plan; small, older"),
+        new Model("openai/gpt-6.1-sol","ChatGPT plan; mid-range"),
+        new Model("openai/gpt-6.2-sol","ChatGPT plan; mid-range, newer"),
+        new Model("openai/gpt-6-sol","ChatGPT plan; mid-range, older"),
+        new Model("openai/gpt-6-astra","ChatGPT plan; top, older"),
+        new Model("openai/gpt-6.2-astra","ChatGPT plan; top"),
+        new Model("openai/gpt-6.3-astra","ChatGPT plan; newest top model, uses the limit fastest")}},
  };
  public static Service Find(string id){foreach(var s in Services)if(s.Id==id)return s;return null;}
  // Vendor prefix expected for each direct service, including older section names.
  public static readonly Dictionary<string,string> Vendors=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase){
-    {"gemini","google"},{"google","google"},{"anthropic","anthropic"},{"claude","anthropic"},{"openai","openai"},{"qwen","qwen"},{"dashscope","qwen"},
+    {"gemini","google"},{"google","google"},{"anthropic","anthropic"},{"claude","anthropic"},{"openai","openai"},{"chatgpt","openai"},{"qwen","qwen"},{"dashscope","qwen"},
     {"xai","x-ai"},{"grok","x-ai"},{"deepseek","deepseek"},{"mistral","mistralai"}};
  public static readonly string[][] Presets={
     new[]{"Describe screen","Take a screenshot and describe what is currently on my screen."},

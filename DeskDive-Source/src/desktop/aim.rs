@@ -344,6 +344,11 @@ fn fraction((x, y): (i32, i32), bounds: Rect) -> String {
 }
 
 /// The text field a click at `point` went into. A button inside the field is not the field.
+pub fn on_top(point: (i32, i32), controls: &[Control]) -> Option<&Control> {
+    controls.iter().filter(|c| contains(&c.bounds, point) && !c.name.is_empty()).min_by_key(|c| area(c))
+}
+
+/// The text field a click at `point` went into. A button inside the field is not the field.
 pub fn text_field(point: (i32, i32), controls: &[Control]) -> Option<Rect> {
     controls
         .iter()

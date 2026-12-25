@@ -16,6 +16,9 @@ pub(super) fn parse(text: &str) -> Option<Update> {
     {
         return None;
     }
+    if let Some(update) = super::opening::parse(text) {
+        return Some(update);
+    }
     if lower.starts_with("open ") {
         return open_url(text["open ".len()..].trim());
     }

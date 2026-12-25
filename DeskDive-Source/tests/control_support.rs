@@ -457,6 +457,7 @@ impl Speech for Harness {
                     [1] => SpeechEvent::SpeechStarted,
                     [2] => SpeechEvent::Partial("dra".into()),
                     [3] => SpeechEvent::Final("draft".into()),
+                    [4, ..] => SpeechEvent::Final(samples[1..].iter().map(|&c| c as u8 as char).collect()),
                     _ => SpeechEvent::Audio(samples),
                 })
             })

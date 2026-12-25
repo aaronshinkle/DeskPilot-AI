@@ -420,7 +420,8 @@ impl<D: Driver> Action<'_, D> {
         let duration_ms = (90.0 + 0.20 * dx.hypot(dy)).clamp(90.0, 220.0).round() as u64;
         let duration_ms = match self.pacing {
             ActionPacing::Calm => duration_ms * 3 / 2,
-            ActionPacing::Standard => duration_ms,
+            // Slow enough to follow with the eyes.
+            ActionPacing::Standard => duration_ms * 2 / 3,
             ActionPacing::Fast => duration_ms / 3,
         };
         let steps = (duration_ms * 60).div_ceil(1000).max(1);
@@ -500,7 +501,7 @@ impl<D: Driver> Action<'_, D> {
                 tokio::task::yield_now().await;
                 let (hover, hold) = match self.pacing {
                     ActionPacing::Calm => (300, 32),
-                    ActionPacing::Standard => (24, 16),
+                    ActionPacing::Standard => (10, 16),
                     ActionPacing::Fast => (4, 4),
                 };
                 let mut next_press = Instant::now() + Duration::from_millis(hover);

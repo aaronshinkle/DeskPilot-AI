@@ -35,7 +35,7 @@ fn ask(
     mut stop: watch::Receiver<bool>,
 ) -> crate::Result<Value> {
     let source = std::fs::read_to_string(&path).map_err(|_| "config unavailable")?;
-    let app = AppConfig::from_toml_str(&source).map_err(|_| "invalid config")?;
+    let mut app = AppConfig::from_toml_str(&source).map_err(|_| "invalid config")?;
     let root = path.parent().ok_or("config directory")?;
     let ledger =
         std::sync::Arc::new(JsonlLedger::new(root.join("telemetry")).map_err(|_| "telemetry")?);
@@ -47,8 +47,11 @@ fn ask(
     rt.block_on(async {
         tokio::select! {
             _ = stop.changed() => Err("cancelled".into()),
-            r = deskdive::embedded::describe(&app, &store, ledger, parts) => {
-                let (text, cost) = r.map_err(|e| e.to_string())?;
+            r = async {
+                let _codex = crate::codex::wire(&mut app, root).await?;
+                deskdive::embedded::describe(&app, &store, ledger, parts).await.map_err(|e| e.to_string())
+            } => {
+                let (text, cost) = r?;
                 Ok(json!({"text":text,"micro_usd":cost}))
             }
         }

@@ -410,6 +410,25 @@ impl Work {
         gate::recheck(before, &fresh, pin).map_err(ControlError::ReviewRejected)
     }
 
+    /// Whether a click presses something final by the name that Windows gives it, whatever the model
+    /// called it.
+    pub(super) fn final_under(&self, update: &Update) -> bool {
+        let Update::Ready(Action::Click { target: Target::Point(point), button: MouseButton::Left, .. }) = update else {
+            return false;
+        };
+        let Some(bounds) = self.last.as_ref().map(|seen| seen.bounds) else {
+            return false;
+        };
+        let Ok(at) = point.to_pixel(bounds) else {
+            return false;
+        };
+        // Such a click is not made at all.
+        if aim::mode() == aim::Mode::Stop && self.misses(*point, bounds) {
+            return false;
+        }
+        aim::on_top(at, &self.desktop.controls()).is_some_and(|control| gate::final_click(&control.name))
+    }
+
     /// Whether the control that the model named is known to be somewhere else.
     fn misses(&self, point: NormPoint, bounds: Rect) -> bool {
         aim::named(point).zip(point.to_pixel(bounds).ok()).is_some_and(|(wanted, at)| {
@@ -715,6 +734,8 @@ impl Work {
         let mut aimed = None;
         let mut scrolled = false;
         let mut listed = false;
+        let mut field = false;
+        let mut single = false;
         // What a click that does nothing was on.
         let mut nearby = None;
         // One click on an icon: it is highlighted and nothing more.
@@ -841,7 +862,8 @@ impl Work {
                             || self.desktop.capabilities().intervention.is_some_and(|cap| {
                                 cap.source == InterventionSource::Win32LowLevelHook
                             });
-                        if name == "launch_app" && win32 {
+                        // A folder opens in a window that looks like many others: nothing to wait for.
+                        if name == "launch_app" && win32 && !target.starts_with("shell:") {
                             let result = native::reconcile_foreground(self, &target, receipt).await;
                             // Without a picture the model could not go on from here.
                             if result.is_err() && !self.ctx.cancellation_token.is_cancelled() {
@@ -893,13 +915,26 @@ impl Work {
             ),
             Update::Ready(mut action) => {
                 let mut id = None;
+                single = matches!(action, Action::Click { count: 1, button: MouseButton::Left, .. });
+                // A quick click finds its place first. Then it gets the same care as every other click.
+                if let Action::Click { target, .. } = &mut action
+                    && let Target::Query(name) = &*target
+                    && pin.is_none()
+                    && crate::models::motor::quick::on()
+                {
+                    let name = name.clone();
+                    let (point, _) = self.endpoint(&before, target).await?;
+                    let there = point.to_pixel(before.bounds)?;
+                    let own = aim::on_top(there, &self.desktop.controls()).map(|control| control.name.clone());
+                    *target = crate::models::motor::quick::named_point(point, &own.unwrap_or(name));
+                }
                 if let Action::Click { target, .. } = &mut action
                     && let Target::Point(point) = *target
                     && pin.is_none()
                 {
                     id = crate::desktop::listing::chosen(point);
                     listed = id.is_some();
-                    if let Some(gone) = self.follow_target(&mut before, target, &mut id).await? {
+                    if let Some(gone) = self.follow_target(&mut before, target, &mut id, false).await? {
                         return Ok(gone);
                     }
                 }
@@ -920,6 +955,7 @@ impl Work {
                     && self.desktop.in_front_at(at)
                 {
                     let controls = self.desktop.controls();
+                    field = aim::text_field(at, &controls).is_some();
                     if pin.is_none()
                         && let Some(better) = crate::models::motor::quick::mend(point, &controls, before.bounds)
                     {
@@ -942,6 +978,18 @@ impl Work {
                         crate::desktop::mark::forget();
                         return Ok(ResultMsg::Failed(done.into()));
                     }
+                    if single
+                        && let Ok(at) = point.to_pixel(before.bounds)
+                        && let Some(enough) = super::ready::again(aim::named(point).as_deref(), at, &before)
+                    {
+                        crate::diary::note(if enough == super::ready::FIELD {
+                            "This text field has the cursor already. Told the AI to type instead of clicking again."
+                        } else {
+                            "Play was pressed a moment ago. Not pressed again, as that would pause it."
+                        });
+                        crate::desktop::mark::forget();
+                        return Ok(ResultMsg::Failed(enough.into()));
+                    }
                     // Before the mouse sets out: it must not rest on a wrong control and open its menu.
                     if let Some(text) = self.wrong_aim(point, before.bounds) {
                         // The ring would show where an earlier click landed, not this one.
@@ -951,7 +999,7 @@ impl Work {
                     // Once more when it has arrived, as a page can start to slide in between.
                     if self.settle.is_some() {
                         self.apply(&before, Primitive::Move { point }).await?;
-                        if let Some(gone) = self.follow_target(&mut before, target, &mut id).await? {
+                        if let Some(gone) = self.follow_target(&mut before, target, &mut id, true).await? {
                             return Ok(gone);
                         }
                     }
@@ -1018,6 +1066,9 @@ impl Work {
             }
             _ => return Ok(ResultMsg::Failed("Unsupported action".into())),
         };
+        if clicked.is_none() && !scrolled {
+            super::ready::typed();
+        }
         if instant || effect.is_empty() || self.post_action == PostAction::ClientManaged {
             // Typing, a key or a step of a quick group: the next click on the same thing is meant.
             if !passive {
@@ -1039,6 +1090,13 @@ impl Work {
         let observation_id = after.observation_id;
         if clicked.is_some() {
             self.looks.insert(0, before.clone());
+            if let Some(at) = clicked
+                && single
+            {
+                super::ready::clicked(aimed.as_deref(), at, field, &after);
+            } else {
+                super::ready::typed();
+            }
             crate::desktop::listing::turned();
             if let Some(name) = &aimed {
                 let now = self.wait(async { Ok::<_, ModelError>(crate::desktop::listing::words().await) }).await?;
@@ -1064,6 +1122,7 @@ impl Work {
             crate::desktop::seen::scrolled(&words, &now);
         }
         let line = clicked.map(|at| (before.clone(), after.clone(), at));
+        let looked = (before.clone(), after.clone());
         let check = Check {
             target_roi,
             before,
@@ -1129,9 +1188,16 @@ impl Work {
             const AGAIN: &str = "If this is the right control and it should have reacted, choose the same number again: it is then pressed directly, without the mouse";
             nearby = Some(nearby.map_or(AGAIN.into(), |nearby| format!("{nearby} {AGAIN}")));
         }
+        let still = clicked.is_some() && super::settle::moved(&looked.0, &looked.1) < 0.001;
+
         let verdict = match (verdict, nearby) {
+            // Where else it could click is no help here: it is ready.
+            (Verdict::Uncertain { .. } | Verdict::Contradicted { .. }, _) if field && single && still => {
+                crate::diary::note("The click was on a text field and nothing looks different. Told the AI to type next.");
+                Verdict::Uncertain { reason: super::ready::TYPE_NOW.into() }
+            }
             (Verdict::Uncertain { reason }, Some(nearby)) => {
-                let effect = if reason.starts_with("No visible change") {
+                let effect = if still || reason.starts_with("No visible change") {
                     "No effect"
                 } else {
                     "The screen changed, but not where the click was"
@@ -1145,10 +1211,18 @@ impl Work {
         };
         let verdict = match verdict {
             Verdict::Confirmed { reason } if let Some(circle) = &circle => {
-                crate::diary::note("The last four clicks went in a circle. Told the AI so.");
-                // Two tabs of one name are no matter of the website.
-                if circle.0 != circle.1 {
-                    crate::desktop::site::keep(&super::circle::lesson(circle));
+                match circle {
+                    super::circle::Loop::Stuck(_) => {
+                        crate::diary::note("Three clicks on the same control made no clear progress. Asked the AI to check the page and tabs.");
+                    }
+                    super::circle::Loop::SameName(_) => {
+                        // Two tabs of one name are no matter of the website.
+                        crate::diary::note("The last four clicks went in a circle. Told the AI so.");
+                    }
+                    super::circle::Loop::Two(a, b) => {
+                        crate::diary::note("The last four clicks went in a circle. Told the AI so.");
+                        crate::desktop::site::keep(&super::circle::lesson((a, b)));
+                    }
                 }
                 Verdict::Confirmed { reason: format!("{reason}. {}", super::circle::warning(circle)) }
             }

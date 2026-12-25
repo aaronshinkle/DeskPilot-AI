@@ -1,6 +1,6 @@
 # DeskPilot AI: where we are, and how it compares with Hover
 
-Version 0.7.0.42, 24 December 2026. The short sheet. How everything works is in `HANDOFF.md`, finding a fault is in `DEBUGGING.md`.
+Version 0.7.0.47, 25 December 2026. The short sheet. How everything works is in `HANDOFF.md`, finding a fault is in `DEBUGGING.md`.
 
 ## In short
 
@@ -75,6 +75,16 @@ The owner then ran 0.7.0.30 on the course website that had given the most troubl
 0.7.0.40: a task typed right after another one starts in the page and not in the pill. The AI is told when it only scrolls back and forth or presses two buttons in a circle. DeskPilot keeps short notes for each website about how to get on there. You can list names that speech recognition gets wrong (section 5aa).
 
 0.7.0.41: a search through the whole program for faults. About 15 small ones are fixed, none was serious (section 5ab).
+
+0.7.0.43: clearer voice task boundaries, spoken repeat, same-control click warnings and stop diagnostics.
+
+0.7.0.47: listens while it works, no needless second clicks, does only what was asked (section 5ag).
+
+0.7.0.46: buttons that buy, pay, order, send or delete ask first again, and each click takes less of DeskPilot's own time (section 5af).
+
+0.7.0.45: ChatGPT plan as a choice of AI, talk in the room is ignored, two more things ask first, programs and folders open without the AI (section 5ae).
+
+0.7.0.44: stopping a spoken task no longer restarts the program, and "stop what you're doing" stops it by voice (section 5ad).
 
 0.7.0.42: a task starts up to about 0.4 seconds sooner, and its first picture is taken only when the page is in front (section 5ac).
 

@@ -245,7 +245,7 @@ internal sealed partial class Program {
                 if(args.Prompt==talking){talking=null;SyncRelay();}
             });
         }
-        Quiet();relay.Muted=true;talking=speaker.SpeakAsync(s);
+        Quiet();relay.Muted=true;talking=speaker.SpeakAsync(s);SyncRelay();
     }catch(Exception){talking=null;SyncRelay();Line("VOICE","Could not read the reply aloud.");}
 #endif
  }

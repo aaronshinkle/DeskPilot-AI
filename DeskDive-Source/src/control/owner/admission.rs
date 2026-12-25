@@ -122,7 +122,7 @@ impl SafetyAdmission {
         } else if gate::single_backspace(update) {
             !gate::editable(&work.capture(work.capture_request.clone()).await?)
         } else {
-            gate::requires_review(update)
+            (gate::requires_review(update) || work.final_under(update))
                 && !(work.enter_without_review && gate::runs_without_review(update))
         };
         if !floor && work.enter_without_review && gate::long_writing(update) {

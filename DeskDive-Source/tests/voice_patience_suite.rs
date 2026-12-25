@@ -88,11 +88,17 @@ fn only_clear_instructions_change_a_running_voice_task() {
                 recorder.recognition.push(Ok(Final(text.into())));
                 recorder.recognition.push(Ok(SpeechEnded));
             };
-            // Any words start a task while idle.
+            // Talk in the room starts nothing while idle, and neither does its answer.
+            say("you want another apple or not");
+            say("okay and mine");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(io.brain_inputs.lock().unwrap().is_empty());
+            assert_eq!(control.status().await.unwrap().state, SessionState::Listening);
+            // A clear request does.
             recorder.recognition.push(Ok(SpeechStarted));
             recorder
                 .recognition
-                .push(Ok(Final("what is on my screen".into())));
+                .push(Ok(Final("tell me what is on my screen".into())));
             until_inputs(&io, 1).await;
             until_state(&control, SessionState::Running).await;
             // More words right away belong to the same request: nothing is lost.
@@ -100,7 +106,7 @@ fn only_clear_instructions_change_a_running_voice_task() {
             timeout(Duration::from_secs(2), async {
                 while !io.brain_inputs.lock().unwrap().iter().any(|input| {
                     matches!(input, deskdive::models::BrainInput::Text(text)
-                        if text.starts_with("what is on my screen in the browser\n"))
+                        if text.starts_with("tell me what is on my screen in the browser\n"))
                 }) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
@@ -127,10 +133,21 @@ fn only_clear_instructions_change_a_running_voice_task() {
             .await
             .expect("a clear instruction replaces the task");
             until_state(&control, SessionState::Running).await;
-            // The new conversation knows what was going on.
+            // An independent spoken command must not carry the earlier unfinished job.
             let told = until_text(&io, "open notepad\n").await;
-            assert!(told.contains("1. what is on my screen in the browser\n"), "{told}");
-            assert!(told.contains("This is not finished.") && told.contains("Heard by speech"));
+            assert!(!told.contains("what is on my screen") && !told.contains("This is not finished."), "{told}");
+            assert!(told.contains("Heard by speech"));
+
+            // Replay after the controller returns to listening. Only the last command goes back.
+            control.pause().await.unwrap();
+            recorder.recognition.reopen();
+            control.resume().await.unwrap();
+            until_state(&control, SessionState::Listening).await;
+            io.brain_inputs.lock().unwrap().clear();
+            say("Repeat.");
+            let repeated = until_text(&io, "open notepad\n").await;
+            assert!(!repeated.contains("what is on my screen") && !repeated.contains("Repeat."));
+            until_state(&control, SessionState::Running).await;
             // Pause and Resume, as the window does it: the task is named again.
             control.pause().await.unwrap();
             recorder.recognition.reopen();
@@ -139,8 +156,22 @@ fn only_clear_instructions_change_a_running_voice_task() {
             let go_on = "Continue the same task from where you paused. Stop if complete or blocked.";
             control.command(go_on.into()).await.unwrap();
             let told = until_text(&io, go_on).await;
-            assert!(told.contains("2. open notepad\n   This is not finished."), "{told}");
+            assert!(told.contains("1. open notepad\n   This is not finished."), "{told}");
             until_state(&control, SessionState::Running).await;
+            // "Stop what you are doing" ends the task and goes on listening, also with something else to do.
+            say("Stop what you're doing now.");
+            until_state(&control, SessionState::Listening).await;
+            assert!(deskdive::ending::halted() && !deskdive::ending::halted());
+            say("open the calculator");
+            let told = until_text(&io, "open the calculator\n").await;
+            assert!(!told.contains("open notepad"), "{told}");
+            until_state(&control, SessionState::Running).await;
+            tokio::time::sleep(Duration::from_millis(4100)).await;
+            say("Stop what you're doing now and navigate to example.com.");
+            let told = until_text(&io, "navigate to example.com\n").await;
+            assert!(!told.contains("calculator"), "{told}");
+            until_state(&control, SessionState::Running).await;
+            assert!(!deskdive::ending::halted());
             // Muting keeps the task. After unmuting, "stop" is heard while it still works.
             control.set_muted(true).await.unwrap();
             assert_eq!(control.status().await.unwrap().state, SessionState::Running);

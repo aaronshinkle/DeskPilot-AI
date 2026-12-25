@@ -245,7 +245,7 @@ impl Work {
         Ok(HudTarget { point, bounds })
     }
 
-    async fn endpoint(
+    pub(super) async fn endpoint(
         &self,
         before: &Observation,
         target: &Target,

@@ -6,9 +6,9 @@ using System.Runtime.InteropServices;
 using System.Threading;
 namespace DeskPilot {
 internal sealed class Emergency : IDisposable {
-    public enum Source { Button=1, Escape, Chord, Space }
+    public enum Source { Button=1, Escape, Chord, Space, Closing, Worker, Hook, Internal }
     // What the person sees in the console and the history.
-    public static string Name(Source s){return s==Source.Button?"Stop button":s==Source.Escape?"Escape key":s==Source.Space?"Shift+Space":"emergency hotkey";}
+    public static string Name(Source s){if(s==Source.Closing)return "window close";if(s==Source.Worker)return "engine worker failure";if(s==Source.Hook)return "input hook failure";if(s==Source.Internal)return "session cleanup";return s==Source.Button?"Stop button":s==Source.Escape?"Escape key":s==Source.Space?"Shift+Space":"emergency hotkey";}
     readonly Engine engine;
     readonly Thread pump,guard,cancel;
     readonly ManualResetEvent ready=new ManualResetEvent(false),wake=new ManualResetEvent(false),
@@ -18,7 +18,7 @@ internal sealed class Emergency : IDisposable {
     uint threadId;
     long start;
     public long Elapsed {get;private set;}
-    public const string RecoveryMessage="The last run was force-stopped.";
+    public static string RecoveryMessage="The last run was force-stopped.";
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string name);
@@ -69,7 +69,7 @@ internal sealed class Emergency : IDisposable {
                 var m=(Mouse)Marshal.PtrToStructure(data,typeof(Mouse));
                 MouseDown(m,WindowFromPoint(m.pt));
             }
-        }catch(Exception){Signal(Source.Button);}
+        }catch(Exception){Signal(Source.Hook);}
         return CallNextHookEx(IntPtr.Zero,code,msg,data);
     }
     IntPtr EscapeHook(int code,IntPtr msg,IntPtr data){
@@ -77,7 +77,7 @@ internal sealed class Emergency : IDisposable {
             if(code>=0 && (msg.ToInt64()==0x100 || msg.ToInt64()==0x104) && (Marshal.ReadInt32(data)==27||Extra(Marshal.ReadInt32(data)))){
                 Escape((Key)Marshal.PtrToStructure(data,typeof(Key)),Marshal.ReadInt32(data)!=27||GetAsyncKeyState(16)<0 && GetAsyncKeyState(17)<0 && GetAsyncKeyState(18)<0);
             }
-        }catch(Exception){Signal(Source.Escape);}
+        }catch(Exception){Signal(Source.Hook);}
         return CallNextHookEx(IntPtr.Zero,code,msg,data);
     }
     readonly Hook mouse,key;
@@ -111,7 +111,7 @@ internal sealed class Emergency : IDisposable {
             if(kh!=IntPtr.Zero)UnhookWindowsHookEx(kh);
         }
     }
-    public void Stop(){Signal(Source.Button);}
+    public void Stop(Source source=Source.Button){Signal(source);}
     public void StopByKey(){Signal(Source.Space);}
     public Source Trigger {get{return (Source)Volatile.Read(ref requested);}}
 #if FIXTURE
@@ -136,7 +136,7 @@ internal sealed class Emergency : IDisposable {
         wake.WaitOne();
         if(Volatile.Read(ref requested)==0){send.Set();return;}
         send.Set();
-        returned.WaitOne(250);
+        bool returnedInTime=returned.WaitOne(250);
         Elapsed=(Stopwatch.GetTimestamp()-start)*1000/Stopwatch.Frequency;
         if(clean)return;
 #if FIXTURE
@@ -145,7 +145,7 @@ internal sealed class Emergency : IDisposable {
         int id=Process.GetCurrentProcess().Id;
         try {
             var exe=System.Reflection.Assembly.GetEntryAssembly().Location;
-            Process.Start(new ProcessStartInfo(exe,"--force-stopped "+id){UseShellExecute=false,CreateNoWindow=true});
+            Process.Start(new ProcessStartInfo(exe,"--force-stopped "+id+" "+(int)Trigger+" "+Elapsed+" "+(returnedInTime?1:0)){UseShellExecute=false,CreateNoWindow=true});
         } finally {
             // Never target any other instance or process.
             if(!TerminateProcess(GetCurrentProcess(),70))Environment.FailFast("Emergency shutdown");
@@ -153,7 +153,15 @@ internal sealed class Emergency : IDisposable {
     }
     public static bool Recover(string[] args){
         int old;
-        if(args.Length!=2 || args[0]!="--force-stopped" || !int.TryParse(args[1],out old))return false;
+        if((args.Length!=2 && args.Length!=5) || args[0]!="--force-stopped" || !int.TryParse(args[1],out old)||old<=0)return false;
+        if(args.Length==5){
+            int trigger;long elapsed;
+            if(!int.TryParse(args[2],out trigger)||!Enum.IsDefined(typeof(Source),trigger)||
+               !long.TryParse(args[3],out elapsed)||elapsed<0||(args[4]!="0"&&args[4]!="1"))return false;
+            RecoveryMessage="The last run was force-stopped. Source: "+Name((Source)trigger)+
+                ". "+(args[4]=="1"?"Cancellation failed":"Engine missed the 250 ms stop deadline")+
+                " after "+elapsed+" ms. DeskPilot restarted.";
+        }
         try {using(var p=Process.GetProcessById(old)){p.WaitForExit(3000);}}catch(ArgumentException){}
         return true;
     }
@@ -162,10 +170,10 @@ internal sealed class Emergency : IDisposable {
         engine=run; mouse=MouseHook; key=EscapeHook;
         guard=Worker(Watch,"Stop deadline");cancel=Worker(Cancel,"Release held inputs");pump=Worker(Pump,"Emergency input");
         guard.Start();cancel.Start();pump.Start();
-        if(!ready.WaitOne(3000)||!hooksReady){Stop();throw new InvalidOperationException("Emergency input unavailable");}
+        if(!ready.WaitOne(3000)||!hooksReady){Stop(Source.Hook);throw new InvalidOperationException("Emergency input unavailable");}
     }
     public void Dispose(){
-        if(engine!=null&&!engine.Done)Stop();
+        if(engine!=null&&!engine.Done)Stop(Source.Internal);
         if(Interlocked.Exchange(ref closing,1)!=0)return;
         PostThreadMessage(threadId,WM_QUIT,IntPtr.Zero,IntPtr.Zero);
         pump.Join();

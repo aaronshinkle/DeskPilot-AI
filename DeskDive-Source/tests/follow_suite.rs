@@ -84,7 +84,9 @@ const BUTTON: NormPoint = NormPoint { x: 0.452, y: 0.507 };
 async fn start() -> (Arc<Harness>, ControlHandle) {
     let io = Arc::new(Harness::default());
     show(&io, 0);
-    let config = ControlConfig { settle: true, action_block_enabled: true, ..config() };
+    let mut config = ControlConfig { settle: true, action_block_enabled: true, ..config() };
+    // The strict limits of the other suites would pause after three clicks without a result.
+    config.limits[..3].fill(9);
     let control = io.start_with_config(config).await;
     control.command("open the middle one".into()).await.unwrap();
     soon("asked the brain", || io.brain_inputs.lock().unwrap().len() >= 2).await;
@@ -301,6 +303,41 @@ async fn a_click_that_is_held_back_does_not_move_the_mouse_either() {
     aim::set_mode(aim::Mode::Off);
     assert!(io.applied.lock().unwrap().is_empty(), "the mouse stayed where it was");
     control.stop().await.unwrap();
+}
+
+/// Clicks by number or place went without a card until 0.7.0.45, whatever they pressed.
+#[tokio::test]
+async fn a_click_that_buys_or_deletes_waits_for_the_user() {
+    // What the model calls it, and what Windows calls it.
+    for (said, real, asks) in [("Place order", "", true), ("", "Delete", true), ("Next", "Next", false)] {
+        let (io, control) = start().await;
+        // The names are one per program, and the tests beside this one click on BUTTON.
+        let point = NormPoint { x: BUTTON.x + 0.002, y: BUTTON.y };
+        let (x, y) = point.to_pixel(page(0).bounds).unwrap();
+        *io.controls.lock().unwrap() = vec![Control {
+            name: real.into(),
+            bounds: Rect { x: x - 40, y: y - 10, width: 80, height: 20 },
+            text: false,
+            opens: false,
+        }];
+        aim::name(point, said);
+        let action = Action::Click { target: Target::Point(point), button: MouseButton::Left, count: 1 };
+        send(&io, &control, Update::Ready(action)).await;
+        if asks {
+            timeout(Duration::from_secs(4), async {
+                while control.status().await.unwrap().state != SessionState::Reviewing {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("no card for {said}{real}"));
+            assert!(io.applied.lock().unwrap().is_empty(), "nothing before the answer");
+        } else {
+            soon("clicked", || clicks(&io).len() == 1).await;
+        }
+        aim::name(point, "");
+        control.stop().await.unwrap();
+    }
 }
 
 /// A tick is the whole effect of the click, so the rest of the wait is saved.

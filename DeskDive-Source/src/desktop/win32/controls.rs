@@ -18,7 +18,7 @@ use windows::{
 };
 
 use super::{Rect, gdi::PhysicalPixels};
-use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
+use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowTextW};
 use crate::desktop::{aim::{self, Control}, listing};
 
 /// More than this is a huge page. Its first controls are enough, and the rest counts as unknown.
@@ -195,6 +195,10 @@ fn class(window: HWND) -> String {
 struct Reader {
     automation: IUIAutomation,
     cache: IUIAutomationCacheRequest,
+    /// Also what fields contain. A browser then hands over the address of every link, which takes time.
+    addresses: IUIAutomationCacheRequest,
+    /// The window and title at the last look at the address, and when that was.
+    looked: std::cell::RefCell<Option<(isize, String, std::time::Instant)>>,
     filter: IUIAutomationCondition,
 }
 
@@ -207,19 +211,22 @@ impl Reader {
                 let _ = newer.SetConnectionTimeout(PATIENCE_MS);
                 let _ = newer.SetTransactionTimeout(PATIENCE_MS);
             }
-            let cache = automation.CreateCacheRequest()?;
-            cache.AddProperty(UIA_NamePropertyId)?;
-            cache.AddProperty(UIA_RuntimeIdPropertyId)?;
-            cache.AddProperty(UIA_BoundingRectanglePropertyId)?;
-            cache.AddProperty(UIA_ControlTypePropertyId)?;
-            cache.AddProperty(UIA_ToggleToggleStatePropertyId)?;
-            // Only read for the address of a browser.
-            cache.AddProperty(UIA_ValueValuePropertyId)?;
-            cache.AddProperty(UIA_SelectionItemIsSelectedPropertyId)?;
-            cache.SetAutomationElementMode(AutomationElementMode_None)?;
-            cache.AddProperty(UIA_ScrollVerticallyScrollablePropertyId)?;
-            cache.AddProperty(UIA_ScrollVerticalScrollPercentPropertyId)?;
-            cache.AddProperty(UIA_ScrollVerticalViewSizePropertyId)?;
+            let request = || -> Result<IUIAutomationCacheRequest> {
+                let cache = automation.CreateCacheRequest()?;
+                cache.AddProperty(UIA_NamePropertyId)?;
+                cache.AddProperty(UIA_RuntimeIdPropertyId)?;
+                cache.AddProperty(UIA_BoundingRectanglePropertyId)?;
+                cache.AddProperty(UIA_ControlTypePropertyId)?;
+                cache.AddProperty(UIA_ToggleToggleStatePropertyId)?;
+                cache.AddProperty(UIA_SelectionItemIsSelectedPropertyId)?;
+                cache.SetAutomationElementMode(AutomationElementMode_None)?;
+                cache.AddProperty(UIA_ScrollVerticallyScrollablePropertyId)?;
+                cache.AddProperty(UIA_ScrollVerticalScrollPercentPropertyId)?;
+                cache.AddProperty(UIA_ScrollVerticalViewSizePropertyId)?;
+                Ok(cache)
+            };
+            let (cache, addresses) = (request()?, request()?);
+            addresses.AddProperty(UIA_ValueValuePropertyId)?;
             let mut kinds: Vec<_> = CLICKED
                 .iter()
                 .chain([&UIA_TextControlTypeId])
@@ -240,18 +247,37 @@ impl Reader {
             Ok(Self {
                 automation,
                 cache,
+                addresses,
+                looked: Default::default(),
                 filter,
             })
         }
+    }
+
+    /// Another page has another title nearly always. The rest is found a little later.
+    fn address_is_due(&self, window: HWND) -> bool {
+        const AGAIN: Duration = Duration::from_secs(3);
+        let mut title = [0u16; 256];
+        let length = unsafe { GetWindowTextW(window, &mut title) }.max(0) as usize;
+        let title = String::from_utf16_lossy(&title[..length]);
+        let mut looked = self.looked.borrow_mut();
+        let same = looked.as_ref().is_some_and(|(at, old, when)| {
+            *at == window.0 as isize && *old == title && when.elapsed() < AGAIN
+        });
+        if !same {
+            *looked = Some((window.0 as isize, title, std::time::Instant::now()));
+        }
+        !same
     }
 
     /// The controls, and for each a number that stays the same when it moves.
     fn read(&self, window: HWND) -> Result<Found> {
         unsafe {
             let top = self.automation.ElementFromHandle(window)?;
-            let found = top.FindAllBuildCache(TreeScope_Descendants, &self.filter, &self.cache)?;
             let files = holds_files(window);
-            let browser = wakes_late(window);
+            let browser = wakes_late(window) && self.address_is_due(window);
+            let cache = if browser { &self.addresses } else { &self.cache };
+            let found = top.FindAllBuildCache(TreeScope_Descendants, &self.filter, cache)?;
             let edge = top.CurrentBoundingRectangle().map(|r| r.top).unwrap_or_default();
             let mut site = None;
             // Start and Search count as switches to Windows. "Start [off]" would only confuse.
@@ -315,7 +341,13 @@ impl Reader {
                     },
                 });
             }
-            crate::desktop::site::at(site);
+            if browser && site.is_none() {
+                // Not there yet: look again with the next list.
+                *self.looked.borrow_mut() = None;
+            }
+            if browser || !wakes_late(window) {
+                crate::desktop::site::at(site);
+            }
             Ok((controls, ids, states, texts, page))
         }
     }

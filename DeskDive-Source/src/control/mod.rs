@@ -14,12 +14,15 @@ mod canvas;
 pub mod claim;
 mod circle;
 mod flip;
+mod ready;
 mod follow;
 mod gate;
+pub mod heard;
 pub(crate) use gate::needs_card;
 mod instant;
 mod motion;
 mod native;
+pub mod opening;
 mod owner;
 mod settle;
 mod swing;
@@ -31,6 +34,7 @@ mod work;
 pub fn forget_clicks() {
     flip::forget();
     circle::forget();
+    ready::forget();
     swing::step(None);
     follow::forget();
 }

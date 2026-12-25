@@ -300,3 +300,31 @@ fn native_playback_maps_each_24k_sample_to_two_48k_frames() {
     }
     assert_eq!(samples, [-1.0, -1.0, 0.0, 0.0, 0.75, 0.75]);
 }
+
+/// How long a stop waits for the sound devices. Opens the real microphone and keeps nothing.
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "opens the microphone"]
+fn time_to_close_the_microphone() {
+    use futures::StreamExt;
+    for round in 0..6 {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let start = std::time::Instant::now();
+        let audio = rt.block_on(async {
+            let audio = super::platform_audio().unwrap();
+            let mut sound = audio.capture_16k();
+            for _ in 0..20 {
+                sound.next().await.unwrap().unwrap();
+            }
+            tokio::spawn(async move { while sound.next().await.is_some() {} });
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            audio
+        });
+        let opened = start.elapsed();
+        let start = std::time::Instant::now();
+        drop(audio);
+        let device = start.elapsed();
+        drop(rt);
+        eprintln!("round {round}: open {opened:?}, audio dropped {device:?}, everything {:?}", start.elapsed());
+    }
+}

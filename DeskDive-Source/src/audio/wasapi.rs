@@ -14,6 +14,39 @@ use super::{
 
 type Frames = mpsc::Sender<Result<Pcm, AudioError>>;
 
+/// Runs on a thread that nobody waits for. Windows takes half a second to open or close a sound
+/// device, and a stop that waited for it came too late: the window then ended the whole program.
+async fn apart<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Error> {
+    let failed = |e: &dyn ToString| Error::with_message(ErrorKind::Other, e.to_string());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("DeskPilot sound".into())
+        .spawn(move || {
+            let _ = tx.send(work());
+        })
+        .map_err(|e| failed(&e))?;
+    rx.await.map_err(|e| failed(&e))
+}
+
+/// Closes what it holds on a thread of its own.
+pub(super) struct Closing<T: Send + 'static>(Option<T>);
+
+impl<T: Send + 'static> Closing<T> {
+    pub(super) fn new(device: T) -> Self {
+        Self(Some(device))
+    }
+}
+
+impl<T: Send + 'static> Drop for Closing<T> {
+    fn drop(&mut self) {
+        let device = self.0.take();
+        // Without a thread the closure is dropped right here, which closes the device as before.
+        let _ = std::thread::Builder::new()
+            .name("DeskPilot sound".into())
+            .spawn(move || drop(device));
+    }
+}
+
 pub(super) async fn capture(
     tx: Frames,
     tap: Option<Arc<AudioTap>>,
@@ -25,9 +58,7 @@ pub(super) async fn capture(
             let tx = tx.clone();
             let tap = tap.clone();
             async move {
-                tokio::task::spawn_blocking(move || microphone(tx, events, tap, stalled))
-                    .await
-                    .map_err(|e| Error::with_message(ErrorKind::Other, e.to_string()))?
+                apart(move || microphone(tx, events, tap, stalled).map(Closing::new)).await?
             }
         },
         move |next| {
@@ -163,6 +194,34 @@ pub(super) fn negotiate<S, I: IntoIterator<Item = SupportedStreamConfigRange>>(
 mod tests {
     use super::*;
     use cpal::SampleFormat;
+
+    struct Slow(std::sync::mpsc::Sender<()>);
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(400));
+            let _ = self.0.send(());
+        }
+    }
+
+    #[test]
+    fn a_stop_does_not_wait_for_a_sound_device() {
+        let (closed, wait) = std::sync::mpsc::channel();
+        let device = Closing::new(Slow(closed.clone()));
+        let start = std::time::Instant::now();
+        drop(device);
+        // Still opening when the run ends: closed as soon as it is there.
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
+        rt.spawn(apart(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            Closing::new(Slow(closed))
+        }));
+        std::thread::sleep(Duration::from_millis(50));
+        drop(rt);
+        assert!(start.elapsed() < Duration::from_millis(300), "{:?}", start.elapsed());
+        for _ in 0..2 {
+            wait.recv_timeout(Duration::from_secs(5)).expect("both are closed in the end");
+        }
+    }
     use std::future::ready;
 
     #[tokio::test(start_paused = true)]

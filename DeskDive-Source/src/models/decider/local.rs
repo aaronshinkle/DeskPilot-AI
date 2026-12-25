@@ -150,6 +150,12 @@ fn instruction(phrase: &str) -> bool {
         "minimize",
         "maximize",
         "focus",
+        "navigate",
+        "visit",
+        "search",
+        "write",
+        "draw",
+        "read",
         "нажми",
         "кликни",
         "открой",
@@ -173,6 +179,11 @@ fn instruction(phrase: &str) -> bool {
         || [
             "double click ",
             "right click ",
+            "go to ",
+            "go back",
+            "take me to ",
+            "look up ",
+            "show me ",
             "点击",
             "打开",
             "关闭",
@@ -398,6 +409,30 @@ fn risky(input: &RiskInput) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What was said during tasks on 2026-12-24: instructions, and talk in the room.
+    #[test]
+    fn instructions_are_told_from_talk_in_the_room() {
+        let local = LocalDecider::default();
+        for text in [
+            "Navigate to RealClearpolitics dot com",
+            "Go to the article Advances",
+            "Can you read this article out loud to me?",
+            "Write six paragraphs about gun control.",
+        ] {
+            assert_eq!(local.classify(text, &[]), AddressabilityVerdict::Command, "{text}");
+        }
+        for text in [
+            "It says want to speed things up, connect both devices using each other.",
+            "You were the most interesting child.",
+            "Just a water.",
+            "How did you go again?",
+            "Alright.",
+            "Yeah.",
+        ] {
+            assert_ne!(local.classify(text, &[]), AddressabilityVerdict::Command, "{text}");
+        }
+    }
 
     /// The engine asks here after `gate::requires_review`, so both have to agree about Submit.
     #[test]

@@ -40,6 +40,8 @@ internal static class TourText {
 2. Sign up there, add a little credit and create a key.
 3. Paste the key into the API Keys window and save it.
 One OpenRouter key works for every model in the list. You can also use keys from OpenAI, Anthropic, Google, xAI, DeepSeek or Mistral.
+# With a ChatGPT plan instead
+If the ChatGPT app for Windows is installed and signed in, open **API Keys** and click **Use it** next to ChatGPT plan. No key is needed. Tasks then count towards the same limit as your work in Codex.
 # Good to know
 * You pay the AI company for what you use. DeskPilot itself charges nothing.
 * Set a spending limit on the company's website. It protects you if a task runs longer than you expected.
@@ -98,7 +100,7 @@ You can move or click the mouse while a task runs and it carries on. But you sha
 # In Voice Mode
 The moving bars show how loud it hears you. The microphone turns listening off and on: with a **slash and the word MUTED**, it does not listen.
 Don't want the pill? Untick **Show HUD Pill** in the main window."},
-  new TourPage{Group="EVERY DAY",Title="Voice Mode",Where="RdoVoiceMode",Text=@"1. Click **Voice Mode**, or the microphone on the pill.
+  new TourPage{Group="EVERY DAY",Title="Voice Mode",Where="RdoVoiceMode",Text=@"1. Click **Voice Mode**, or the microphone on the pill. Begin with what to do: open, go to, find, search for, click, write, show me. Other talk in the room is ignored. To ask anything else, say ""DeskPilot"" first.
 2. Wait until it says Listening. Then speak normally.
 3. Pause when you are finished. It starts after about a second and a half of silence.
 The voice shortcut starts a spoken task from any window. It is Ctrl+Alt+Space, or Ctrl+Alt+V if another program already uses that. The bottom right corner of the main window shows yours.
@@ -256,7 +258,7 @@ It compares your models: finished tasks, clicks that landed, seconds per step an
   new TourPage{Group="STAY SAFE",Title="What it does without asking",Text=@"DeskPilot is set up to work without interrupting you, so it asks very little.
 |It does not ask|Clicking, typing, pressing Enter, opening programs and websites|
 |It usually asks|Delete, Ctrl+Enter, Alt+F4, typed system commands, and buttons such as Send or Buy|
-When it asks, a card with **Confirm** and **Cancel** appears. You have 60 seconds. After that, the step is not done.
+It asks before it presses a button that buys, pays, orders, sends or deletes. Then a card with **Confirm** and **Cancel** appears. You have 60 seconds. After that, the step is not done.
 ! Enter can send a message or a form, and DeskPilot does not ask first. If something must not be sent, say so: ""type the reply but do not send it"".
 # Use your own judgment for
 * Money, orders and bank accounts.

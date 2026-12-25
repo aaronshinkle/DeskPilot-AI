@@ -26,6 +26,9 @@ internal sealed partial class Program {
     Need(((ComboBoxItem)c.Items[2]).IsEnabled==relay.HasLarge,"large needs its file");
     c.SelectedIndex=3;Need(speech=="online"&&(string)State.Load().Data["speech"]=="online"&&((TextBlock)main.FindName("LblFooterLeft")).Text.Contains("Online speech"),"online saved");
     Hear("Open Notepad");Need(output.Text.Contains("Heard: \"Open Notepad\""),"heard line");
+    var rows=((StackPanel)main.FindName("PnlActivity")).Children;int count=rows.Count;
+    PassedOver("Not acted on, as it was not a clear instruction: \"Open Notepad\"");Need(rows.Count==count&&((TextBlock)((Grid)rows[count-1]).Children[2]).Text.StartsWith("Ignored: \"Open Notepad\"")&&heard==null,"ignored words are shown");
+    PassedOver("Something else");Need(rows.Count==count,"only ignored words");
     c.SelectedIndex=1;Need(speech=="small","back to small");
     Need(DeskPilotSpeech.SpeechHost.Once(" Drudge Report. Drudge Report. ")=="Drudge Report","said twice");
     Need(DeskPilotSpeech.SpeechHost.Once(" Open the calculator.  Open the calculator.  Open the calculator.  Open the cal ")=="Open the calculator","looped");
@@ -61,7 +64,7 @@ internal sealed partial class Program {
     // The list on disk is what a run uses.
     var path=Path.Combine(Path.GetDirectoryName(config),"model-prices.json");
     File.WriteAllText(path,"[{\"id\":\"a/b\",\"p\":1,\"c\":2,\"e\":\"none,low\"},{\"id\":\"old\",\"p\":1,\"c\":2}]");prices=null;
-    var p1=Price("a/b");Need(p1!=null&&p1[1]==2&&thinkLevels["a/b"]=="none,low"&&!thinkLevels.ContainsKey("old"),"saved list");File.Delete(path);prices=null;
+    var p1=Price("a/b");Need(p1!=null&&p1[1]==2&&thinkLevels["a/b"]=="none,low"&&!thinkLevels.ContainsKey("old")&&p1[2]==1&&!repeatPrices,"saved list");File.WriteAllText(path,"[{\"id\":\"a/b\",\"p\":1,\"c\":2,\"r\":0.1,\"e\":\"none\"}]");prices=null;Need(Price("a/b")[2]==0.1&&repeatPrices,"repeat price");File.Delete(path);prices=null;
  }
  [DllImport("user32")] static extern IntPtr WindowFromPoint(PointI p);
  [StructLayout(LayoutKind.Sequential)] struct PointI{public int x,y;}
@@ -223,7 +226,22 @@ internal sealed partial class Program {
         var s=new Service{Id=id,Vendor=id=="openrouter"?null:id};
         foreach(var slug in new[]{"plain","deepseek/custom","openai/custom"})Need(Fits(slug,s)==(id=="openrouter"?slug.Contains("/"):slug=="plain"||slug.StartsWith(id+"/")),"model filter");
     }
-    Need(Catalog.Models.Length>=20&&Catalog.Services.Length==7&&Catalog.Models.All(m=>Slug(m.Slug)),"catalog");
+    Need(Catalog.Models.Length>=20&&Catalog.Services.Length==8&&Catalog.Models.All(m=>Slug(m.Slug)),"catalog");ChatGptTest();
+ }
+ // The settings end as they began.
+ void ChatGptTest(){
+    var before=File.ReadAllBytes(config);LoadConfig(false,false);var box=Combo("CmbProvider");Need(!box.Items.Contains("chatgpt"),"ChatGPT is offered without the app");
+    try{
+        Codex.Test=@"C:\test\codex.exe";LoadConfig(false,false);Need(box.Items.Contains("chatgpt"),"ChatGPT is not offered");
+        box.SelectedItem="chatgpt";Need(Combo("CmbModel").Text=="gpt-6.1-terra"&&Combo("CmbModel").Items.Count==9+saved.Models.Count(x=>Fits(x,Catalog.Find("chatgpt"))),"models of the plan "+Combo("CmbModel").Text+Combo("CmbModel").Items.Count);
+        asked.Clear();Combo("CmbModel").Text="openai/gpt-6-luna";Press(main,"BtnApplyModel");var c=Config.Read(config);
+        Need(asked.Count==1&&asked[0].Contains("same limit")&&c.Provider=="chatgpt"&&c.Model=="gpt-6-luna","ChatGPT is not chosen "+asked.Count+c.Provider+c.Model);
+        var text=File.ReadAllText(config);var at=text.IndexOf("[providers.chatgpt]");Need(at>=0,"section");var part=text.Substring(at+1);part=part.IndexOf("\n[")<0?part:part.Substring(0,part.IndexOf("\n["));
+        Need(part.Contains("127.0.0.1")&&!part.Contains("api_key")&&!part.Contains("credential"),"a key is asked for ChatGPT");
+        Need(PriceSlug()==""&&EffortNow()==""&&StrongerFor("openai/gpt-6.3-astra","chatgpt","gpt-6-luna")=="","price of a plan");
+        asked.Clear();Combo("CmbModel").Text="gpt-6.1-terra";Press(main,"BtnApplyModel");Need(asked.Count==0&&Config.Read(config).Model=="gpt-6.1-terra","asked a second time");
+        Need(Friendly("Transport error: HTTP 402: The Codex limit of your ChatGPT plan is used up. It is back in about 4 hours.").StartsWith("The Codex limit"),"used up");
+    }finally{Codex.Test=null;File.WriteAllBytes(config,before);LoadConfig(false,false);}
  }
  void CoverTest(){
     foreach(var n in new[]{"KeePassXC","1Password","Proton Pass"})Need(Private.Is(n),n);foreach(var n in new[]{"chrome","notepad","DeskPilotAI"})Need(!Private.Is(n),n);
@@ -358,6 +376,8 @@ internal sealed partial class Program {
     Need(RunStats.Cost(t,from,to,new[]{0.0001,0.0002},"a")==0.0051,"rows without a session");
     File.WriteAllText(usage,"{\"session_id\":\"a\",\"timestamp_ms\":"+ms+",\"input_tokens\":10,\"output_tokens\":20}\n");
     Need(RunStats.Cost(t,from,to,new[]{0.0001,0.0002})==0.005&&RunStats.Cost(t,from,to,null)==null,"token price");
+    File.WriteAllText(usage,"{\"timestamp_ms\":"+ms+",\"input_tokens\":100,\"cached_tokens\":60,\"output_tokens\":10}\n");
+    Need(RunStats.Cost(t,from,to,new[]{0.001,0.002,0.0001})==0.066&&RunStats.Cost(t,from,to,new[]{0.001,0.002})==0.12,"price of repeated words");
     Func<string,string> steps=id=>"{\"timestamp_ms\":"+ms+",\"session_id\":\""+id+"\",\"steps\":[{\"action\":\"click\",\"disposition\":\"verified\",\"descriptor\":{\"point\":[0.1,0.5]}},{\"action\":\"text\",\"disposition\":\"executed\",\"descriptor\":\"private words\"},{\"action\":\"click\",\"disposition\":\"failed\",\"descriptor\":\"private words\"}]}\nnot json\n";
     File.WriteAllText(log,steps("a"));var s=RunStats.Read(t,from,to);
     Need(s.Session=="a"&&s.Steps==3&&s.Clicks==2&&s.Landed==1&&s.Keys==1&&s.Failed==1&&s.NamedMissed==1&&!string.Join("",s.Lines).Contains("private"),"step log");

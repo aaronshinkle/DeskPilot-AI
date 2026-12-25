@@ -16,6 +16,18 @@ pub(crate) fn one_action_may_end_it() -> bool {
     !WHOLE_TASKS.load(Ordering::Relaxed)
 }
 
+static HALTED: AtomicBool = AtomicBool::new(false);
+
+/// The user said to stop what is being done, but not to stop listening.
+pub(crate) fn halt() {
+    HALTED.store(true, Ordering::Release);
+}
+
+/// Whether that is why the model stopped. Asked once for each time.
+pub fn halted() -> bool {
+    HALTED.swap(false, Ordering::AcqRel)
+}
+
 const GO_ON: &str =
     "Continue the same unfinished task from the current screen. Stop if complete or blocked.";
 // Both begin with words that `pace::carries_on` knows, so neither counts as a new request.

@@ -42,6 +42,17 @@ pub mod win32_plan;
 #[cfg(target_os = "linux")]
 pub mod x11;
 
+/// Whether Windows finds this program without searching the Start menu.
+pub(crate) fn program_found(exe: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    return win32::program_found(exe);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = exe;
+        false
+    }
+}
+
 pub use driver::FRAME_HISTORY_BYTES;
 use driver::{DesktopCore, Driver};
 pub use fake::FakeDesktop;

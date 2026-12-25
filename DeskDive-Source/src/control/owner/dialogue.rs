@@ -641,6 +641,106 @@ fn notes_follow_the_request() {
     assert!(spoken.starts_with("Go\n(Heard by") && spoken.ends_with("\n(Rule)"));
 }
 
+// Only a complete utterance can replay a task. Never interpret dictated text as a shortcut.
+fn repeat_speech(text: &str) -> bool {
+    matches!(text.trim().trim_end_matches(['.', '!']).trim().to_ascii_lowercase().as_str(),
+        "repeat" | "repeat it" | "repeat that" | "again" | "do it again" | "do that again" | "do this again")
+}
+
+fn independent_speech(text: &str) -> bool {
+    let lower = text.trim().to_ascii_lowercase();
+    let s = lower.strip_prefix("please ").unwrap_or(&lower);
+    if crate::pace::carries_on(s) { return false; }
+    if ["stop what", "forget that", "new task", "instead ", "start over", "never mind", "nevermind"]
+        .iter().any(|prefix| s.starts_with(prefix)) { return true; }
+    // A named target can contain pronouns inside its title. Only inspect the
+    // referring part of a command, not a quoted search or a title's body.
+    if ["go to the article ", "open the article ", "find the article ", "search for ", "navigate to ", "browse to "]
+        .iter().any(|prefix| s.strip_prefix(prefix).is_some_and(|name| {
+            let name = name.trim().trim_end_matches(['.', '!', '?']);
+            !name.is_empty() && !matches!(name, "it" | "this" | "that" | "the same one" | "that one" | "them" | "the first one")
+        })) {
+        return true;
+    }
+    let mut words = s.split_whitespace();
+    let verb = words.next().unwrap_or("");
+    // References like "open it" and "click the first one" need the preceding turn. A click is a step
+    // of the task that is going on, not a task of its own, so "click next" must not end a quiz.
+    // Further on such a word is usually part of a title.
+    if words.take(4).any(|word| matches!(word.trim_end_matches(['.',',','!','?']),
+        "it" | "that" | "this" | "those" | "these" | "them" | "same" | "one" | "there" | "again")) {
+        return false;
+    }
+    matches!(verb, "open" | "launch" | "browse" | "start" | "navigate" | "go" | "visit" | "find" | "search"
+        | "write" | "draw" | "make" | "create" | "show" | "switch" | "read")
+}
+
+#[test]
+fn voice_boundaries_and_exact_repeat() {
+    for s in ["Browse to KSL Classifieds in Salt Lake City.", "Please open Chrome", "Stop what you're doing now and navigate to another page",
+              "Go to the article Vance's AI Vision Is Less Radical Than It Sounds"] {
+        assert!(independent_speech(s));
+    }
+    for s in ["keep going", "open it", "navigate to it", "search for that", "click the first one", "click next", "close the advert", "the blue button", "and then type more", "Read this article out loud", "make a picture of that"] {
+        assert!(!independent_speech(s));
+    }
+    for s in ["Repeat.", "again!", "DO THAT AGAIN"] { assert!(repeat_speech(s)); }
+    for s in ["repeat after me", "type repeat", "try again", "repeat that twice"] { assert!(!repeat_speech(s)); }
+}
+
+/// "Stop what you're doing", said while a task runs. Some with what to do instead, which may be
+/// nothing. The single word "stop" is not meant: it also ends the listening.
+fn halt(text: &str) -> Option<&str> {
+    const HEADS: [&str; 14] = [
+        "stop what you're doing", "stop what you\u{2019}re doing", "stop what you are doing",
+        "stop whatever you're doing", "stop whatever you are doing", "stop doing that", "stop doing this",
+        "stop everything", "stop the task", "stop this task", "stop right there", "stop that", "stop it", "stop",
+    ];
+    const FILLERS: [&str; 7] = ["right now", "now", "please", "immediately", "and then", "and", "then"];
+    fn after<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+        let rest = text.get(word.len()..)?;
+        (text[..word.len()].eq_ignore_ascii_case(word) && !rest.starts_with(|c: char| c.is_alphanumeric() || c == '\''))
+            .then_some(rest)
+    }
+    const SPACE: [char; 7] = [' ', ',', '.', '!', '?', ';', ':'];
+    let mut text = text.trim_matches(SPACE);
+    for word in ["okay", "ok", "no", "hey", "please"] {
+        text = after(text, word).unwrap_or(text).trim_start_matches(SPACE);
+    }
+    let (head, mut rest) = HEADS.iter().find_map(|head| Some((*head, after(text, head)?)))?;
+    let mut joined = rest.starts_with([',', '.', '!', ';']);
+    loop {
+        rest = rest.trim_start_matches(SPACE);
+        let Some((word, more)) = FILLERS.iter().find_map(|word| Some((*word, after(rest, word)?))) else {
+            break;
+        };
+        joined |= word != "please";
+        rest = more;
+    }
+    // "Stop the music" is a request of its own, and "stop" alone is handled before this.
+    if rest.is_empty() { (head != "stop" || joined).then_some("") } else { joined.then_some(rest) }
+}
+
+#[test]
+fn a_spoken_stop_in_a_whole_sentence() {
+    for (text, instead) in [
+        ("Stop what you're doing now.", Some("")),
+        ("Stop what you're doing now and navigate to realclearpolitics.com.", Some("navigate to realclearpolitics.com")),
+        ("Okay, stop what you\u{2019}re doing. Open Word", Some("Open Word")),
+        ("Please stop that!", Some("")),
+        ("Stop now", Some("")),
+        ("stop and go to drudgereport.com", Some("go to drudgereport.com")),
+        ("Stop the music", None),
+        ("Stop it from starting with Windows", None),
+        ("Stopwatch", None),
+        ("Stop", None),
+        ("Open the page and stop the video", None),
+        ("\u{505c}\u{6b62}", None),
+    ] {
+        assert_eq!(halt(text), instead, "{text}");
+    }
+}
+
 fn addressed<'a>(config: &ControlConfig, text: &'a str) -> Option<&'a str> {
     if !config.wake_enabled {
         return Some(text);
@@ -925,6 +1025,12 @@ impl Owner {
 
     pub(super) fn prepare_brain(&mut self, input: BrainInput, reply: Option<Reply<()>>) {
         if let BrainInput::Text(text) = &input {
+            if self.command_origin == Some(CommandOrigin::CommittedSpeech)
+                && crate::overlay::meter::voice() && independent_speech(text)
+            {
+                self.earlier.clear();
+                if self.conversation_goes_on() { self.dialogue = None; }
+            }
             if self.earlier.ask(text) {
                 crate::ledger::start();
                 crate::desktop::icons::task(text.trim());
@@ -1065,6 +1171,8 @@ impl Owner {
             && self.command_origin == Some(CommandOrigin::CommittedSpeech)
             && !self.command_acted
             && !text.trim().is_empty()
+            && !repeat_speech(text)
+            && !independent_speech(text)
             && at.elapsed() <= CONTINUED_SPEECH)
             .then(|| format!("{} {}", before.trim(), text.trim()))
     }
@@ -1791,6 +1899,30 @@ impl Owner {
         }
     }
 
+    /// Ends the task but not the listening. What was asked before is over with it.
+    async fn halt_task(&mut self, instead: String) {
+        self.earlier.clear();
+        if self.status.state == Reviewing || instead.is_empty() {
+            crate::ending::halt();
+            let microphone = self.speech.take();
+            let stopped = self.interrupt(Listening).await;
+            self.release_voice_grant();
+            self.speech = microphone;
+            if stopped.is_err() {
+                return;
+            }
+        }
+        if let Some(mic) = &mut self.speech {
+            mic.started_in = None;
+            mic.check = None;
+        }
+        if !instead.is_empty() {
+            self.spoken = Some((Instant::now(), instead.clone()));
+            heard::taken(&instead);
+            self.command(CommandOrigin::CommittedSpeech, instead, None).await;
+        }
+    }
+
     pub(super) fn partial(&mut self, text: String) {
         if self.status.state != Listening || (text.is_empty() && !self.has_partial) {
             return;
@@ -1808,9 +1940,13 @@ impl Owner {
         ctx.command_origin = Some(CommandOrigin::CommittedSpeech);
         let origin = self.proposal_origin();
         // While a task runs, only a clear instruction may replace it.
-        let working = self.status.state == Running && crate::overlay::meter::voice();
+        let voice = crate::overlay::meter::voice();
+        let working = self.status.state == Running && voice;
+        // Whoever said the wake word means the program, whatever follows.
+        let idle = voice && !working && !self.config.wake_enabled;
         let mic = self.speech.as_mut().unwrap();
         let deadline = ctx.deadline;
+        let spoken = command_text.clone();
         let decision = self.models.decider.addressability_with_context(
             ctx,
             check_text,
@@ -1819,11 +1955,20 @@ impl Owner {
         let cancel = token.drop_guard();
         mic.check = Some(Box::pin(async move {
             let _cancel = cancel;
-            let accepted = match tokio::time::timeout_at(deadline, decision).await {
+            let decision = tokio::time::timeout_at(deadline, decision).await;
+            let accepted = match decision {
+                _ if working && heard::steers(&command_text) => true,
+                _ if idle => {
+                    let begins = repeat_speech(&command_text) || heard::begins(&command_text);
+                    begins
+                }
                 Ok(Ok(AddressabilityVerdict::Command)) => true,
                 Ok(Ok(AddressabilityVerdict::Uncertain)) => !working,
                 _ => false,
             };
+            if voice && !accepted {
+                crate::diary::note(format!("{} \"{spoken}\"", heard::PASSED_OVER));
+            }
             VoiceInput::Decided {
                 origin,
                 text: command_text,
@@ -1851,7 +1996,18 @@ impl Owner {
                 {
                     return;
                 }
+                let text = if crate::overlay::meter::voice() && repeat_speech(&text) {
+                    // Reuse only the last accepted instruction of this voice session.
+                    // The normal command pipeline still checks every proposed action.
+                    let Some((_, previous)) = &self.spoken else {
+                        crate::diary::note("No previous spoken task to repeat.");
+                        return;
+                    };
+                    crate::diary::note("Repeating the last spoken task once.");
+                    previous.clone()
+                } else { text };
                 self.spoken = Some((Instant::now(), text.clone()));
+                heard::taken(&text);
                 if brain::is_disabled(&self.models.brain) {
                     self.command(CommandOrigin::CommittedSpeech, text, None)
                         .await;
@@ -1910,6 +2066,14 @@ impl Owner {
                     _ => {}
                 }
             }
+            if crate::overlay::meter::voice()
+                && let SpeechEvent::Final(text) = speech
+                && let Some(instead) = addressed(&self.config, text).and_then(halt)
+            {
+                let instead = instead.to_owned();
+                self.halt_task(instead).await;
+                return;
+            }
             if self.status.state == Reviewing {
                 self.speech.as_mut().unwrap().check = None;
                 return;
@@ -1949,6 +2113,7 @@ impl Owner {
                 if let Some(whole) = self.continued_speech(&command) {
                     self.speech.as_mut().unwrap().check = None;
                     self.spoken = Some((Instant::now(), whole.clone()));
+                    heard::taken(&whole);
                     self.command(CommandOrigin::CommittedSpeech, whole, None)
                         .await;
                     return;

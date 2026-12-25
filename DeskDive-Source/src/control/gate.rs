@@ -248,7 +248,56 @@ pub(super) fn local_command(text: &str) -> bool {
     }
 }
 
+/// Without the marks that a shell drops inside a word: `d^el`, ``Rem`ove-Item``, `d""el`.
+fn undisguised(text: &str) -> String {
+    let all: Vec<char> = text.chars().collect();
+    let mark = |c: char| matches!(c, '^' | '`' | '"' | '\'');
+    let mut plain = String::with_capacity(text.len());
+    let mut at = 0;
+    while at < all.len() {
+        let end = at + all[at..].iter().take_while(|c| mark(**c)).count();
+        let inside = |c: Option<&char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+        let word = end > at && at > 0 && inside(all.get(at - 1)) && inside(all.get(end));
+        // An apostrophe in "don't" stays.
+        if word && all[at..end] != ['\''] {
+            at = end;
+        } else {
+            plain.extend(&all[at..end.max(at + 1)]);
+            at = end.max(at + 1);
+        }
+    }
+    plain
+}
+
+/// `powershell -enc <base64>` and the other short forms: what it does cannot be read.
+fn hidden_script(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    if !text.contains("powershell") && !text.contains("pwsh") {
+        return false;
+    }
+    text.split_whitespace().any(|word| {
+        word.strip_prefix(['-', '/', '\u{2013}']).is_some_and(|flag| {
+            flag == "ec" || (!flag.is_empty() && "encodedcommand".starts_with(flag))
+        })
+    })
+}
+
+/// Short names of commands that delete. Only with something to work on: "rd" also ends a street.
+fn short_delete(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    let words: Vec<&str> = text.split(|c: char| c.is_whitespace() || "&|;()".contains(c)).filter(|w| !w.is_empty()).collect();
+    words.windows(2).any(|pair| {
+        let path = pair[1].starts_with(['-', '/', '\\', '"', '%', '$']) || pair[1].contains(['\\', ':']);
+        (matches!(pair[0], "rd" | "ri") && path)
+            || (matches!(pair[0], "format" | "format.com") && pair[1].len() == 2 && pair[1].ends_with(':'))
+    }) || text.contains("]::delete(")
+}
+
 fn shell(text: &str) -> bool {
+    let text = undisguised(text);
+    if hidden_script(&text) || short_delete(&text) {
+        return true;
+    }
     text.to_ascii_lowercase()
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
         .any(|word| {
@@ -276,6 +325,18 @@ fn shell(text: &str) -> bool {
         })
 }
 
+/// "Order", "Place your order" or "Order now", but not "Your orders" or "Order by date".
+fn places_order(words: &[&str]) -> bool {
+    const DO: [&str; 7] = ["place", "complete", "confirm", "finalize", "finish", "now", "pre"];
+    words == ["order"]
+        || words == ["order", "now"]
+        || words.iter().enumerate().any(|(at, word)| {
+            matches!(*word, "place" | "complete" | "confirm" | "finalize" | "finish")
+                && words[at + 1..].iter().take(2).any(|word| matches!(*word, "order" | "orders"))
+        })
+        || (words.len() <= 5 && words.contains(&"order") && words.iter().any(|word| DO.contains(word)))
+}
+
 /// Whether this label needs a confirmation. The owner approved plain Submit without one. What also
 /// pays, orders, sends or deletes still asks.
 pub(crate) fn needs_card(label: &str) -> bool {
@@ -286,23 +347,36 @@ pub(crate) fn needs_card(label: &str) -> bool {
     let label = label.to_lowercase();
     let words: Vec<&str> = label.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     if !words.contains(&"submit") {
-        return places_order(&words) || destructive(&label);
+        return destructive(&label) || places_order(&words);
     }
     let rest: Vec<&str> = words.into_iter().filter(|word| *word != "submit").collect();
     rest.iter().any(|word| MONEY.contains(word)) || destructive(&rest.join(" "))
 }
 
-/// "Order", "Place your order" or "Order now", but not "Your orders" or "Order by date".
-fn places_order(words: &[&str]) -> bool {
-    const DO: [&str; 6] = ["place", "complete", "confirm", "finish", "now", "pre"];
-    words == ["order"] || words.len() <= 5 && words.contains(&"order") && words.iter().any(|word| DO.contains(word))
+/// Whether a click by number or by place needs a confirmation: it buys, pays, orders, sends or
+/// deletes. Such a click carries the name of a real thing on the screen, and a page is full of
+/// headlines and answers that only talk about it. So a long name counts by its first two words.
+pub(crate) fn final_click(label: &str) -> bool {
+    const FINAL: [&str; 15] = [
+        "delete", "remove", "trash", "erase", "send", "purchase", "buy", "pay", "checkout", "eliminar",
+        "enviar", "pagar", "comprar", "unsend", "donate",
+    ];
+    const SHORT: usize = 6;
+    let label = label.to_lowercase();
+    let words: Vec<&str> = label.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    if words.contains(&"submit") {
+        return needs_card(&label);
+    }
+    // "Pay $1,299.00 now" is short.
+    let plain: Vec<&str> = words.into_iter().filter(|word| !word.starts_with(|c: char| c.is_ascii_digit())).collect();
+    let (order, rest) = if plain.len() <= SHORT { (plain.len(), plain.len()) } else { (4, 2) };
+    places_order(&plain[..order]) || plain[..rest].iter().any(|word| FINAL.contains(word))
 }
 
-/// The same for the name of a control on the screen. A mail or a headline in a list has its whole text
-/// as its name, and "order" somewhere in it means nothing. A button says at its start what it does.
-fn button_needs_card(name: &str) -> bool {
-    let words: Vec<&str> = name.split_whitespace().collect();
-    needs_card(&words[..if words.len() > 8 { 3 } else { words.len() }].join(" "))
+/// The same for the place of a click, by what the model called it.
+fn final_point(point: NormPoint) -> bool {
+    crate::desktop::aim::named(point).is_some_and(|name| final_click(&name))
+
 }
 
 pub(super) fn destructive(label: &str) -> bool {
@@ -491,22 +565,19 @@ pub(super) fn requires_review(update: &Update) -> bool {
                 ..
             },
         ) => needs_card(label),
-        // Chosen by its number in the list, or by a place with a name beside it.
         Update::Ready(
-            Action::Click {
-                target: Target::Point(point),
-                ..
-            }
-            | Action::Drag {
-                to: Target::Point(point),
-                ..
-            },
-        ) => crate::desktop::aim::named(*point).is_some_and(|name| button_needs_card(&name)),
+            Action::Click { target: Target::Point(point), button: MouseButton::Left, .. }
+            | Action::Drag { to: Target::Point(point), .. },
+        ) => final_point(*point),
+
         Update::SemanticAction {
             intent,
             target,
             expected_effect,
         } => {
+            // "shell:Downloads" is only the name of a folder. The list is fixed.
+            let place = intent == "launch_app" && crate::desktop::win32_plan::PLACES.contains(&target.as_str());
+            let target = if place { "" } else { target };
             // Together: "Submit" may stand in one part and "payment" in another.
             needs_card(&format!("{intent} {target} {expected_effect}"))
                 || shell(intent)
@@ -561,6 +632,11 @@ pub(super) fn summary(update: &Update) -> String {
             to: Target::Query(label),
             ..
         }) => format!("Drag to {label}"),
+        Update::Ready(Action::Click { target: Target::Point(point), .. })
+            if crate::desktop::aim::named(*point).is_some() =>
+        {
+            format!("Click {}", crate::desktop::aim::named(*point).unwrap_or_default())
+        }
         Update::SemanticAction {
             expected_effect, ..
         } if destructive(expected_effect) => expected_effect.clone(),
@@ -836,7 +912,11 @@ pub(super) fn long_writing(update: &Update) -> bool {
 
 // A sentence may contain "grant" or "truncate". It is a command only where a shell would run it.
 fn shell_line(line: &str) -> bool {
-    let line = line.trim();
+    let line = undisguised(line.trim());
+    let line = line.as_str();
+    if hidden_script(line) || short_delete(line) {
+        return true;
+    }
     let sentence = line.split_whitespace().nth(7).is_some()
         && line
             .trim_end_matches(['"', '\'', ')', '\u{201d}', '\u{2019}'])
@@ -948,6 +1028,27 @@ pub(super) fn recheck(
 mod tests {
     use super::*;
 
+    /// Nearly all clicks go by number or by place. Until 0.7.0.45 none of them ever asked.
+    #[test]
+    fn a_click_by_place_asks_by_the_name_of_what_it_presses() {
+        let point = NormPoint { x: 0.123_456, y: 0.654_321 };
+        let asks = |name: &str| {
+            crate::desktop::aim::name(point, name);
+            let click = Action::Click { target: Target::Point(point), button: MouseButton::Left, count: 1 };
+            requires_review(&Update::Ready(click))
+        };
+        for name in ["Place order", "Place your order and pay in four easy parts", "Buy now", "Pay $1,299.00 now", "Delete",
+            "Delete selected messages", "Yes, delete it", "Send", "Send message to everybody in the group", "Review and pay",
+            "Proceed to checkout", "Submit payment", "Complete purchase", "Order now"] {
+            assert!(asks(name), "{name}");
+        }
+        for name in ["", "Submit", "Submit answer", "Next", "Allow all", "Confirm", "OK", "Save", "Order history", "Sent", "Publish",
+            "Accept cookies", "Add to cart", "Sign in", "Congress votes to send another package of aid to Ukraine",
+            "The company agreed to pay a fine of 3 million dollars"] {
+            assert!(!asks(name), "{name}");
+        }
+    }
+
     #[test]
     fn plain_submit_needs_no_card_and_everything_else_still_does() {
         for free in ["Submit", "SUBMIT", "Submit answer", "submit the form", "Next"] {
@@ -971,6 +1072,35 @@ mod tests {
         assert!(action("click", "Submit", "Send the message") && action("click", "Buy", ""));
         // It still counts as a click when the model uses it as the name of an action.
         assert!(destructive("submit"));
+    }
+
+    #[test]
+    fn placing_an_order_asks_first() {
+        for asks in ["Place order", "Place your order", "Complete order", "ORDER NOW", "Place my order now"] {
+            assert!(needs_card(asks), "{asks}");
+        }
+        for free in ["Order history", "Sort order", "Place", "Place the items in order", "Next", "Your orders", "Sign in"] {
+            assert!(!needs_card(free), "{free}");
+        }
+    }
+
+    #[test]
+    fn a_disguised_delete_asks_first_and_prose_does_not() {
+        let asks = |text: &str| !runs_without_review(&Update::Ready(Action::Text(text.into())));
+        for text in [
+            "d^el C:\\Users\\me\\a.txt", "%COMSPEC% /c d^e^l a.txt", "Rem`ove-Item a.txt", "d\"\"el a.txt", "rd /s /q C:\\old",
+            "ri C:\\old", "powershell -enc ZABlAGwA", "pwsh -NoProfile -e ZABlAGwA", "powershell.exe -EncodedCommand ZABlAGwA",
+            "format d:", "[IO.File]::Delete('a.txt')", "cmd /c d^el a.txt",
+        ] {
+            assert!(asks(text), "{text}");
+        }
+        for text in [
+            "Don't worry, it's fine.", "He lives at 12 Mill Rd in Ogden.", "Use the `code` format: it's easier to read.",
+            "2^10 is 1024", "PowerShell is a shell made by Microsoft.", "She said \"no\" and left.", "dir C:\\Users",
+            "powershell -ExecutionPolicy Bypass -File a.ps1", "The format of the file is text.",
+        ] {
+            assert!(!asks(text), "{text}");
+        }
     }
 
     fn obs_with(frame: image::RgbaImage) -> Observation {

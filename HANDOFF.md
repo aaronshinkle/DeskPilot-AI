@@ -1,10 +1,10 @@
-# DeskPilot AI developer handoff (0.7.0.42 preview)
+# DeskPilot AI developer handoff (0.7.0.47 preview)
 
 **Something went wrong and you want to know why? Read [DEBUGGING.md](DEBUGGING.md) first.** It works without this file.
 
 Everything you need to build, test and improve DeskPilot AI. Read `README.md` first for what the program does.
 
-**Status (2026-12-24):** preview. 0.7.0.42 is the newest Windows build. It is installed on the owner's PC and in the owner's Dropbox. All 1,479 engine and library tests and the window tests in both themes pass, and four practice tasks with GPT-6 Luna (`form`, `submit`, `table`, `calc`, one round) were all done right. Several features have never been tried with a real AI model or on other hardware; see section 10 before you rely on them. Quick clicks (section 5g) are on at the owner's with a real Google key. The log shows one request to Google so far. The Linux version is a separate test build and waits; see section 14.
+**Status (2026-12-25):** 0.7.0.47 is the newest Windows build. It is installed on the owner's PC and in the owner's Dropbox. All 1,506 engine and library tests and the window tests in both themes pass, and stops of a real spoken session were timed with the real microphone. The new voice rules were tested with simulated words only, not with a voice. The ChatGPT plan was tried with the real Codex program and sign-in, but the owner's limit was used up, so no real task has run on it yet. The last practice tasks with a real AI model were with 0.7.0.42. Several features have never been tried with a real AI model or on other hardware; see section 10 before you rely on them. Quick clicks (section 5g) are on at the owner's with a real Google key. The Linux version is a separate test build; see section 14.
 
 **If you have ten minutes:** read sections 1, 5, 6 and 10. If you are picking up the work, also read section 15.
 
@@ -734,6 +734,73 @@ Tests for these: `keys_and_text_in_a_group_...`, `the_habits_are_those_...`, `a_
 
 **Looked at and left alone:** the waits for the screen after an action. In the owner's runs of 23 December they were 0.43 to 0.49 seconds in the middle, the AI took 1.2 seconds per answer. Cutting 0.1 seconds would save little and risks pictures of half-finished pages.
 
+## 5ad. Stopping by voice, and stopping a spoken task (0.7.0.44)
+
+From the owner's log of 24 December, three spoken sessions that all ended with `The last run was force-stopped.`
+
+**1. Every stop of a spoken task restarted the program.** `Emergency.Watch` gives a stop 250 ms and then ends the process, so that nothing can go on clicking. `Run.done` is set after the runtime of the session is gone, and that waited for the microphone: closing a WASAPI stream took about 520 ms on the owner's PC, opening one over a second. `Closing` and `apart` in `src/audio/wasapi.rs` do both on a thread that nobody waits for. The 250 ms stay as they are. Keep anything slow out of the end of a session: whatever the runtime has to wait for counts against that limit. The test `time_to_close_the_microphone` (ignored, it opens the real microphone) measures it. The speaker side (`Player`) still closes at once, because a flush has to mean silence. It is used only by models that speak themselves.
+
+**2. "Stop what you're doing now."** Only the single word "stop" stopped. The sentence went to the AI as a new request, and the AI went on clicking. `halt` in `dialogue.rs` now knows such sentences. The task ends, its requests are forgotten and the listening goes on (`halt_task`, `ending::halted`, and the arm in `engine-dll/src/lib.rs` that ends the turn without our closing check). With something to do after it ("... and navigate to ..."), that is done instead. "Stop the music" stays a request. The word "stop" alone still ends the listening too.
+
+**3. "Navigate to ..." was ignored while a task ran.** During a task only clear instructions count, because the microphone also hears the room. The list in `src/models/decider/local.rs` did not have navigate, visit, go to, search, write, draw, read, look up and show me.
+
+**4. Changes to what 0.7.0.43 brought.** Codex made 0.7.0.43 the same evening; its own notes are at the end of this file. `independent_speech` (a spoken request that stands on its own starts without the older requests): words like "it" count as pointing back only among the first four after the verb, on top of Codex's list of openings such as "go to the article", and "click ..." and "close ..." are not tasks of their own, so that "click next" does not end a quiz. `circle.rs` (three clicks on the same control that change less than 4% of the screen): the AI was told not to click it again, and a note about the website was kept. Now it is a hint that allows for presses that are meant, like 111 on a calculator, and no note is kept.
+
+## 5ae. ChatGPT plan, talk in the room, two more cards, opening without the AI (0.7.0.45)
+
+**1. ChatGPT through Codex.** The owner wanted it as a choice. `engine-dll/src/codex.rs` starts `codex app-server` (from the ChatGPT app, found by `Codex.Find` in `Catalog.cs`, handed over in `DESKPILOT_CODEX`) and offers the engine an ordinary Chat Completions address on 127.0.0.1, with a random port and a random path. The rest of the engine does not know the difference, so pictures, checks, cards, Stop and the log are the same. The entry in the settings has a placeholder address and no key; `session` puts the real address in.
+
+- Codex gets only our tools: `isolatedDynamicTools`, no environments, read-only, no approvals, an empty folder (`codex-empty` in the settings folder). Every request of it for rights is refused, and a tool of its own ends the task.
+- `--forced-login-method chatgpt`, and variables with KEY, TOKEN, SECRET or PASSWORD in the name are taken out of its surroundings. So a run is never billed to an API key. We never read its sign-in.
+- One Codex turn covers many steps: a tool call stays open until the engine sends the result. A changed history (new task, other model, more than 16 pictures) begins a new conversation.
+- The engine hanging up (Stop, Pause) interrupts the turn. A used-up limit is HTTP 402, not 429, because asking again is of no use.
+- Thinking is always "low" unless the settings file says medium or high. The list of models in `Catalog.cs` is what `model/list` offered on 24 December 2026.
+- Not known yet: speed and accuracy on real tasks, and how much of the plan one task takes.
+
+**2. Talk in the room.** `src/control/heard.rs`, used in `check_address` when no task runs. A family's talk had gone to the AI for nine minutes. Its sentences are the test. A request has to begin with a clear instruction (after words like please, okay, can you). Everyday verbs need an object, and doors, beds and fridges do not count. After a question of the AI any words count for 30 seconds, twice at most. "DeskPilot" in front makes anything a request. With a wake word the old rules stay.
+
+**3. Two gaps in the cards.** `places_order` in `gate.rs`: place, complete, confirm or finalize followed by order. `undisguised`, `hidden_script` and `short_delete`: `d^el`, ``Rem`ove-Item``, `powershell -enc`, `rd /s`, `format d:`. "Sign in" and a second Submit stay without a card, because the owner wants runs without interruptions.
+
+**4. Opening without the AI.** `src/control/opening.rs`: a fixed list of programs, each only if it is really installed, and of folders. The folders go through `AppTarget::Place`, which accepts exactly the names in `win32_plan::PLACES`. More than the name ("open Paint and draw") goes to the AI as before. Tests never open anything: it is off until the engine DLL turns it on. The word "shell" in `shell:Downloads` made the safety check show a card; `requires_review` now leaves out the target when it is one of `PLACES`, and nothing else.
+
+**Looked at and not built** (suggested by another AI): Gemini Live, a separate process for the list of controls (1,028 pictures with a list, 11 without because Windows was slow), a card for a second Submit.
+
+## 5af. Cards for clicks by number, less time per click (0.7.0.46)
+
+Google Antigravity reviewed 0.7.0.45. Each of its points was checked against the code before anything was changed.
+
+**1. Cards.** `requires_review` looked only at clicks by name. Since 0.7.0.30 nearly all clicks go by number or place, with the name beside them in `aim::NAMED`, so "Place order" and "Delete" never asked. Now:
+
+- `final_click` in `gate.rs` judges the name: buy, pay, order, send, delete and the like. It is narrower than `needs_card` on purpose: Allow, Confirm, Publish and Submit stay free, because the owner wants few cards. A name of more than six words is a headline or an answer, so only its first words count.
+- `final_under` in `work.rs` also judges the name that Windows gives the control at that place, in case the AI gave another or none. A click that the aim check refuses anyway gets no card.
+- Not covered: buttons without any name, other languages except a few Spanish words, and Enter on a button that has the keyboard.
+
+**2. Time per click.** Measured with a page of 240 links in Edge and a stand-in for the AI that answers at once: 1,151 ms per click before, 932 ms after, middle of 40 clicks each. About 400 ms of both is the wait for the screen, which was left alone: in 147 of 505 real clicks the page still changed after more than 400 ms.
+
+- `follow_target` runs before the mouse sets out and again when it has arrived. Only the second time asks Windows for the list, and that is read while the picture is taken.
+- The mouse glides in two thirds of the time (60 to 147 ms) and rests 10 ms instead of 24 before it presses.
+- `controls.rs` has two requests. The one with the contents of fields makes a browser hand over the address of every link. It is used only when the title of the window has changed or after 3 seconds, for the address of the site.
+
+**3. Smaller faults.** `heard.rs`: a thing at home counts only at the end of the sentence and not after search, find or look up. `teach.rs` starts Codex like a session does (`codex::wire`); not tried with a real answer, because the plan's limit was used up. `SpeakReply` hushes online speech. `Get-StartApps` runs without a window. Quick clicks find their place first and then get the same care as every other click. `RunStats.Cost` prices repeated input at the service's lower price (`r` in `model-prices.json`).
+
+**Checked and not true:** a silent request is not repeated on the same connection, because this build speaks only HTTP/1.1. Pasted text does not get into the clipboard history: `ExcludeClipboardContentFromMonitorProcessing` covers history and cloud. The cache of the AI services does work after the first step, 45 to 57 percent of the input on the usual models. `planned_on` must be used up by the first check, because the picture is newer after it.
+
+**Left for later:** a live connection (Gemini Live), Desktop Duplication instead of BitBlt, one engine for several tasks.
+
+## 5ag. Listening during a task, no needless clicks (0.7.0.47)
+
+From the owner's spoken session of 2026-12-25 (KSL Classifieds).
+
+**1. Words during a task.** `check_address` in `dialogue.rs` let only a verdict of Command through while a task ran, and that came from a short list of verbs in `decider/local.rs`. "Browse to", "X off", "take off" and any sentence that began with the reason were dropped without a word in the log. Now `heard::steers` decides first: the sentence, or one part of it after a comma, a full stop, "and", "so", "but" or "then", must begin like an instruction. In a later part, everyday verbs (`WEAK`) do not count. "You don't have to ..." and "don't click ..." count too. While nothing runs, only the beginning of the sentence counts, as before.
+
+**2. Shown when ignored.** Every refusal is noted with the words (`heard::PASSED_OVER`). `PassedOver` in `Card.cs` turns the "You said" line in Activity into "Ignored". The pill does not show it.
+
+**3. `ready.rs`.** After a single click on a text field, the same field is not clicked again until something is typed, something else is clicked or more than 4 percent of the screen changes. The AI is told to type. A second click on a name with "play" in it within 25 seconds is refused once. The old message "The screen changed, but not where the click was" was also sent when nothing at all had changed; that is "No effect" now.
+
+**4. Only what was asked.** For one small spoken request (`heard::small`: click, close, scroll and the like, no "and", "all" or "quiz") the closing question "is everything done" is left out, because the AI took it as a reason to do more. Tasks with several parts are still checked. `HINTS` in `pace.rs` says the same to the AI.
+
+Tests: `tests/spoken_suite.rs` (from the microphone to the model, with the sentences of that session), `follow_suite.rs`, and in `heard.rs` and `ready.rs`.
+
 ## 6. Behavior you must not break
 
 - **Only Stop, Shift+Space, Escape and Ctrl+Alt+Shift+Escape end a run**, besides closing the program or switching to Voice Mode. Moving or clicking the mouse must not.
@@ -976,3 +1043,11 @@ The branches are local only. The owner uploads to GitHub.
 - Keep the normal Windows title bar and the existing layout.
 - Keep all older versions. Publish nothing without the owner's approval.
 - Doing what the person says matters more than talking back.
+
+## Windows 0.7.0.43 - 24 December 2026
+
+- Independent spoken English instructions reset earlier task notes and dormant conversation context. Short references, sentence fragments and explicit continuation still use context. This is a heuristic. Test titles containing pronouns as well as "open it".
+- Exact spoken Repeat / Again variants replay the previous accepted spoken command once in the session through normal checks. Typed repeat, voice stop and confirmation paths remain in place.
+- Three named clicks on the same control with nearly identical resulting views warn the model to check tabs and try another route. This is advisory, so legitimate repeated clicks and double clicks are still possible. It does not infer that every click on an article failed. A different label or changed screen may restart the count.
+- Emergency recovery passes a numeric source, elapsed milliseconds and timeout/failure flag to the new instance. No prompt text. The 250 ms watchdog is unchanged. Older two-argument recovery still works. See EmergencyTests.cs.
+- Windows tests used a fake desktop and model. The production build must use the release DLL without fixture features. Do not copy the contents of test into a release.

@@ -92,7 +92,7 @@ async fn horizontal_glides_ease_out_and_land_once_across_negative_coordinates_an
             assert_eq!(steps.len(), usize::from(width > 1));
         }
         if width == 538 && !gap {
-            assert_eq!(steps.len(), 12);
+            assert_eq!(steps.len(), 8);
             assert!(steps.windows(2).all(|w| w[0] > w[1]));
         }
     }
@@ -1681,7 +1681,7 @@ async fn paced_glide_hover_hold_and_single_dwell_for_double_click() {
     let mut previous = Duration::ZERO;
     for (pacing, hover, hold) in [
         (ActionPacing::Fast, 4, 4),
-        (ActionPacing::Standard, 24, 16),
+        (ActionPacing::Standard, 10, 16),
         (ActionPacing::Calm, 300, 32),
     ] {
         let (d, id) = screen(vec![monitor(-300, 538)]).await;

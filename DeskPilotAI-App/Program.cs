@@ -129,7 +129,8 @@ internal sealed partial class Program {
     }
  }
  void Flush(){var s=pending.ToString();pending.Clear();if(s.Trim().Length>0){Write("TASK",s,"OUT");Progress(s);}}
- void Stop(){Quiet();if(!active)return;cancel=true;var g=guard;if(g!=null)g.Stop();}
+ volatile Emergency.Source stopCause=Emergency.Source.Button;
+ void Stop(Emergency.Source cause=Emergency.Source.Button){Quiet();if(!active)return;stopCause=cause;cancel=true;var g=guard;if(g!=null)g.Stop(cause);}
  void Send(Engine.Op op,string s=""){
     try{var e=engine;if(e==null||cancel)return;e.Send(op,s);}
     catch(InvalidOperationException){Line("TASK","The session ended before the command arrived.");}
@@ -144,7 +145,7 @@ internal sealed partial class Program {
     prompt=s.Trim();task.Text=prompt;entry.Clear();
     if(active){editing=false;Send(Engine.Op.Command,prompt);Line("TASK","New instruction: "+prompt,"CMD");Remember(prompt);Progress("New instruction: "+prompt);}
     else{
-        next=null;spoke=false;pillOpen=true;Quiet();voice=listen;cardError="";HideCard();JournalRun(listen);rechecking=false;offline=0;if(toggle!=null)toggle.Renew();muted=false;relay.Muted=false;speechNow=speech;relay.Model=speech=="online"?"small":speech;relay.Names=Names.Split(saved.Get("names",""));hushed=false;Environment.SetEnvironmentVariable("DESKPILOT_SPEECH",speech);Environment.SetEnvironmentVariable("DESKPILOT_LEARNED",LearnedFile);Environment.SetEnvironmentVariable("DESKPILOT_CLICKCHECK",aim);Environment.SetEnvironmentVariable("DESKPILOT_READER",Check("ChkReadPages")?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_RING",saved.Get("clickRing",true)?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_LIST",saved.Get("clickList",true)?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_QUICK",Check("ChkQuick")?"1":"0");var effort=EffortNow();Environment.SetEnvironmentVariable("DESKPILOT_EFFORT",effort);Environment.SetEnvironmentVariable("DESKPILOT_STRONGER",StrongerFor(stronger,settings.Provider,settings.Model));Environment.SetEnvironmentVariable("DESKPILOT_ROUTE",pace=="turbo"?"throughput":"");Environment.SetEnvironmentVariable("DESKPILOT_STEPS",pace=="fastest"||pace=="turbo"?"1":"");front=listen||target==IntPtr.Zero?"":Lesson.Title(target);reply.Clear();active=true;cancel=false;continuing=false;state="";Line("TASK",listen?"Listening for a spoken task.":again?RoundName+": "+prompt:"Task: "+prompt,"CMD");between=again;if(!again){BeginRun(listen);if(effort.Length>0)Line("TASK","Thinking level: "+(effort=="none"?"off":effort)+" (Speed: "+Array.Find(PaceChoices,x=>x[0]==pace)[1]+").");}
+        next=null;spoke=false;pillOpen=true;Quiet();voice=listen;cardError="";HideCard();JournalRun(listen);rechecking=false;offline=0;if(toggle!=null)toggle.Renew();muted=false;relay.Muted=false;speechNow=speech;relay.Model=speech=="online"?"small":speech;relay.Names=Names.Split(saved.Get("names",""));hushed=false;Environment.SetEnvironmentVariable("DESKPILOT_SPEECH",speech);Environment.SetEnvironmentVariable("DESKPILOT_LEARNED",LearnedFile);Environment.SetEnvironmentVariable("DESKPILOT_CLICKCHECK",aim);Environment.SetEnvironmentVariable("DESKPILOT_READER",Check("ChkReadPages")?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_RING",saved.Get("clickRing",true)?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_LIST",saved.Get("clickList",true)?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_QUICK",Check("ChkQuick")?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_CODEX",settings.Provider==Codex.Service?Codex.Find():"");var effort=EffortNow();Environment.SetEnvironmentVariable("DESKPILOT_EFFORT",effort);Environment.SetEnvironmentVariable("DESKPILOT_STRONGER",StrongerFor(stronger,settings.Provider,settings.Model));Environment.SetEnvironmentVariable("DESKPILOT_ROUTE",pace=="turbo"?"throughput":"");Environment.SetEnvironmentVariable("DESKPILOT_STEPS",pace=="fastest"||pace=="turbo"?"1":"");front=listen||target==IntPtr.Zero?"":Lesson.Title(target);reply.Clear();active=true;cancel=false;continuing=false;state="";Line("TASK",listen?"Listening for a spoken task.":again?RoundName+": "+prompt:"Task: "+prompt,"CMD");between=again;if(!again){BeginRun(listen);if(effort.Length>0)Line("TASK","Thinking level: "+(effort=="none"?"off":effort)+" (Speed: "+Array.Find(PaceChoices,x=>x[0]==pace)[1]+").");}
         placed=false;gone=DateTime.UtcNow;ThreadPool.QueueUserWorkItem(delegate{Worker();});
     }
     status=listen?"Starting voice...":"Starting...";Draw();if(again){placed=true;return;}
@@ -204,8 +205,8 @@ internal sealed partial class Program {
         if(cancel){final="stopped";return;}
         e=new Engine(config,RoundText(prompt),Notes(saved.Rules,Fitting(saved.Skills,front,prompt)),voice);
         engine=e;g=new Emergency(e);guard=g;
-        var b=bridge;bridge=null;if(b!=null){if((int)b.Trigger!=0)g.Stop();b.Dispose();}
-        if(cancel)g.Stop();
+        var b=bridge;bridge=null;if(b!=null){if((int)b.Trigger!=0)g.Stop(b.Trigger);b.Dispose();}
+        if(cancel)g.Stop(stopCause);
         Post(Publish);
         while(true){
             var item=e.Poll();
@@ -224,7 +225,7 @@ internal sealed partial class Program {
 #endif
         if((int)g.Trigger!=0){final="stopped";source=Emergency.Name(g.Trigger);}
     }catch(Exception ex){
-        if(g!=null)g.Stop();else if(e!=null)e.Stop();
+        if(g!=null)g.Stop(Emergency.Source.Worker);else if(e!=null)e.Stop();
         var reason=ex.Message;Post(delegate{Line("TASK","Could not start or monitor the engine: "+reason,"DANGER");if(run!=null&&run.Error.Length==0)run.Error="The engine could not be started.";});
     }finally{
         var old=bridge;bridge=null;if(old!=null)old.Dispose();
@@ -265,7 +266,7 @@ internal sealed partial class Program {
       // The answer is there. Only the question whether everything is done is still open.
       case "checking": Flush();rechecking=true;ReplyCard("completed",reply.ToString());Line("TASK","The answer is ready. Checking once that nothing was missed; you can stop now if it is.");return;
       case "step": rechecking=false;Flush();StepRow((Dictionary<string,object>)item["step"]);return;
-      case "log": Journal.Write("ENGINE",(string)item["text"]);return;
+      case "log": Journal.Write("ENGINE",(string)item["text"]);PassedOver((string)item["text"]);return;
       case "network": Line("NETWORK",Hide((string)item["text"]),(bool)item["waiting"]?"WARN":"SYS");Offline((bool)item["waiting"]);return;
       case "heard": Hear((string)item["text"]);return;
       case "click": Tick();return;
@@ -321,7 +322,7 @@ internal sealed partial class Program {
     main.Closing+=(s,e)=>{
         if(!MayClose()){e.Cancel=true;return;}
         SaveState();closing=true;TeachCancel(false);
-        if(active){e.Cancel=true;Stop();}else{second.Stop();recorder.Dispose();pill.Close();}
+        if(active){e.Cancel=true;Stop(Emergency.Source.Closing);}else{second.Stop();recorder.Dispose();pill.Close();}
     };
     // Until the last task has really stopped, Shift+Space can still stop it.
     main.Closed+=(s,e)=>{if(toggle!=null)toggle.Dispose();};
