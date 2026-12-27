@@ -19,6 +19,9 @@ pub(crate) mod guard;
 pub(crate) mod press;
 pub mod icons;
 pub(crate) mod kin;
+pub(crate) mod shelf;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(crate) mod shape;
 pub mod listing;
 pub mod seen;
 pub mod site;
@@ -34,6 +37,7 @@ mod private;
 pub(crate) mod programs;
 #[cfg(any(target_os = "linux", test))]
 mod roles;
+pub mod sight;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 pub mod kwin;
 #[cfg(target_os = "macos")]
@@ -228,6 +232,29 @@ pub trait DesktopBackend: Send + Sync {
     /// What can be clicked at that pixel at this moment.
     fn under(&self, point: (i32, i32)) -> BoxFuture<'_, Option<aim::Control>> {
         Box::pin(std::future::ready(aim::on_top(point, &self.controls()).cloned()))
+    }
+    /// The same with its identity. None: nothing with a name, or no answer in time.
+    fn thing(&self, point: (i32, i32)) -> BoxFuture<'_, Option<sight::Thing>> {
+        Box::pin(async move { self.under(point).await.map(|control| sight::Thing::of(&control, 0)) })
+    }
+    /// Everything that can be read in the window in front, and what is at these points. None: this
+    /// program does not tell all of its words, or not in time.
+    fn sight(&self, _points: Vec<(i32, i32)>) -> BoxFuture<'_, Option<sight::Sight>> {
+        Box::pin(std::future::ready(None))
+    }
+    /// Whether an open drop-down list has the keyboard at this moment, with the entry that begins
+    /// with what was typed.
+    fn list_open(&self, _typed: String) -> BoxFuture<'_, bool> {
+        Box::pin(std::future::ready(true))
+    }
+    /// The slider that has the keyboard: where it is, what it is set to, its least and its most, and
+    /// which one it is.
+    fn slider_in_use(&self) -> BoxFuture<'_, Option<(Rect, [f64; 3], u64)>> {
+        Box::pin(std::future::ready(None))
+    }
+    /// Whether the keyboard is, for certain, in a text box that can be seen and has text in it.
+    fn in_text_box(&self) -> BoxFuture<'_, bool> {
+        Box::pin(std::future::ready(false))
     }
     /// Whether that list is ready. An empty one then means that the window names nothing.
     fn controls_known(&self) -> bool {
@@ -549,4 +576,7 @@ pub enum DesktopError {
     /// This name came under the mouse at the last moment, and only the user may press it.
     #[error("Not pressed: {0}")]
     Withheld(String),
+    /// Delete or Backspace would do something else than was allowed. Inside is what the model is told.
+    #[error("{0}")]
+    KeyWithheld(String),
 }

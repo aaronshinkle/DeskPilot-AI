@@ -184,3 +184,33 @@ The last good step was verified, so the page and the click were fine. The next r
 
 ### Stop diagnostics in 0.7.0.43
 After a watchdog restart, look for the STOP line with the trigger, elapsed milliseconds and timeout or cancellation failure. The trigger is what the software observed. A recorded shortcut does not establish who pressed it. A repeated-click warning means three similar views of the same control. Check the replay for navigation in another tab.
+
+### Where the time of a step went (0.7.0.65)
+
+After every step the engine writes "Time of this step: aiming 190 ms, mouse and keys 66 ms, text before 0 ms, waiting 280 ms, text after 40 ms, comparing 0 ms."
+
+- **aiming**: finding the target again just before the click, and moving the mouse there
+- **waiting**: until the screen has reacted and rests. The line "Waited N ms for the screen, because ..." says why it ended, when the first change came and when the last
+- **text before / after**: reading the words of the page to tell what the click changed
+- "The screen went on changing after the AI's picture. The step was not done." means a page came later than the wait. One now and then is right. Many of them mean that `SOON` or `QUIET` in `settle.rs` are too short for that page
+- "The AI only thought for N s, without a word or a step." means the request was stopped and asked again
+
+### A confirmation that did not count (0.7.0.66)
+
+- "Read N things in the window in front in N ms, for the question to the user." is written when the card comes up. "The words in the window in front cannot be read, so for the question to the user its picture counts." means that every pixel must be the same.
+- After the answer: "Something moved on the screen while the question was open. The button and all words are still the same, so your confirmation counts." Otherwise "The confirmed step was not done: ..." says what was different.
+- `Review(TargetChanged)` after that is right when the page really changed. If it did not, compare the page with itself (HANDOFF.md, section 5au).
+- "This key may take away more than text, so far as the keyboard goes: ..." says why Delete asks although the keyboard seems to be in a text field.
+
+### Tables, boxes and groups (0.7.0.67)
+
+- To see what the AI gets of a page, open it in a guest window of a browser and run `DESKPILOT_NAMES=1 cargo test --lib -- --ignored --nocapture reading_the_front_window_is_quick`. A table must show up in the number of words, and a clickable row as one entry. `AT=x,y ... what_is_there` lists what Windows finds at a place.
+- "The AI put several actions into one step of a group. Taken apart: ..." is fine. "Step N of the group had this form: ..." means that the group was refused; only the names of the fields are written.
+- "The AI says the same sentences again ..." with a new request after it: the answer was cut, see `says_again`.
+- With `DESKPILOT_NAMES=1`, "Words for the AI: ..." says what was passed on after clicks and scrolls. Use it only on pages of your own.
+
+### Groups of clicks (0.7.0.68)
+
+- "Waited 1xx ms ... because only something small changed" inside a group is the short wait. If a click of a group went wrong because the page was not ready, look at the time between that line and the next click, and at `finds_next` in `block.rs`. `DESKPILOT_AHEAD=0` switches all short waits off to compare.
+- With `DESKPILOT_NAMES=1`, "after "name": ..." in "Words for the AI" must be there for every opened message or client of a group. When one is missing, the AI opens it again.
+- "The request has several parts. They go to the AI as a numbered list." comes from `parts.rs`.

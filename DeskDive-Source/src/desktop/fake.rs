@@ -24,6 +24,7 @@ struct State {
     recorded: Vec<Primitive>,
     controls: Vec<aim::Control>,
     hover: Option<String>,
+    nudge: Option<(i32, i32)>,
     presses: Vec<(bool, i32)>,
     asked: Vec<String>,
 }
@@ -66,6 +67,7 @@ impl FakeDesktop {
                 recorded: Vec::new(),
                 controls: Vec::new(),
                 hover: None,
+                nudge: None,
                 presses: Vec::new(),
                 asked: Vec::new(),
             })),
@@ -132,6 +134,11 @@ impl FakeDesktop {
     /// What appears under the mouse although no list knows it.
     pub fn set_hover(&self, name: Option<&str>) {
         self.state.lock().unwrap().hover = name.map(str::to_owned);
+    }
+
+    /// Where someone pushes the mouse each time it is asked what is under it.
+    pub fn set_nudge(&self, to: Option<(i32, i32)>) {
+        self.state.lock().unwrap().nudge = to;
     }
 
     /// Whether a button went down or up, and how far from the left the mouse was then.
@@ -309,13 +316,19 @@ impl Driver for FakeDesktop {
         self.state.lock().unwrap().controls.clone()
     }
 
-    async fn press(&self, _point: (i32, i32), name: String) -> bool {
-        self.state.lock().unwrap().asked.push(name);
+    async fn press(&self, _point: (i32, i32), control: aim::Control) -> bool {
+        self.state.lock().unwrap().asked.push(control.name);
         true
     }
 
     async fn under(&self, point: (i32, i32)) -> Option<aim::Control> {
-        let hover = self.state.lock().unwrap().hover.clone();
+        let hover = {
+            let mut state = self.state.lock().unwrap();
+            if let Some(to) = state.nudge {
+                state.pointer = to;
+            }
+            state.hover.clone()
+        };
         let mut control = aim::on_top(point, &Driver::controls(self)).cloned()?;
         if let Some(name) = hover {
             control.name = name;

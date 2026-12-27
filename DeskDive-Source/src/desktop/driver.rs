@@ -283,14 +283,43 @@ pub(super) trait Driver: Clone + Send + Sync + 'static {
     fn in_front_at(&self, _point: (i32, i32)) -> bool {
         true
     }
-    /// Presses the control of that name at that pixel through Windows, without the mouse button.
+    /// Presses this control at that pixel through Windows, without the mouse button.
     /// False: it was certainly not pressed.
-    fn press(&self, _point: (i32, i32), _name: String) -> impl Future<Output = bool> + Send {
+    fn press(&self, _point: (i32, i32), _control: super::aim::Control) -> impl Future<Output = bool> + Send {
         std::future::ready(false)
+    }
+    /// The slider that has the keyboard: where it is, what it is set to, its least and its most, and
+    /// which one it is.
+    fn slider_in_use(&self) -> impl Future<Output = Option<(Rect, [f64; 3], u64)>> + Send {
+        std::future::ready(None)
+    }
+    /// Whether the keyboard is, for certain, in a text box that can be seen and has text in it.
+    fn in_text_box(&self) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+    /// The same once more, right before a key that takes text away: is it still that box?
+    fn still_in_text_box(&self) -> impl Future<Output = bool> + Send {
+        std::future::ready(true)
+    }
+    /// Whether the user holds Shift, Ctrl, Alt or the Windows key.
+    fn modifier_held(&self) -> bool {
+        false
+    }
+    /// Whether an open drop-down list has the keyboard, with the entry that begins with what was
+    /// typed. Only Windows is asked so far.
+    fn list_open(&self, _typed: String) -> impl Future<Output = bool> + Send {
+        std::future::ready(true)
     }
     /// What can be clicked at that pixel at this moment.
     fn under(&self, point: (i32, i32)) -> impl Future<Output = Option<super::aim::Control>> + Send {
         std::future::ready(super::aim::on_top(point, &self.controls()).cloned())
+    }
+    /// The same with its identity, and only from a fresh answer.
+    fn thing(&self, point: (i32, i32)) -> impl Future<Output = Option<super::sight::Thing>> + Send {
+        async move { self.under(point).await.map(|control| super::sight::Thing::of(&control, 0)) }
+    }
+    fn sight(&self, _points: Vec<(i32, i32)>) -> impl Future<Output = Option<super::sight::Sight>> + Send {
+        std::future::ready(None)
     }
     fn capture_backend(&self) -> Option<&'static str> {
         None
@@ -595,12 +624,43 @@ impl<D: Driver> Action<'_, D> {
 
     /// Lets go here, or where it was taken if this is no place for it.
     async fn drop_at(&self, point: (i32, i32)) -> Result<(), DesktopError> {
-        let checked = super::guard::check(self.driver, point).await;
+        let checked = self.sure_at(point).await;
         if checked.is_err() {
             super::guard::back(self.driver).await;
         }
         self.let_go()?;
         checked
+    }
+
+    /// The mouse is at its place, and what is there may be used. The other way round, the mouse
+    /// could come back to something that nobody has looked at, or stand one pixel over the edge of it.
+    async fn sure_at(&self, point: (i32, i32)) -> Result<(), DesktopError> {
+        const TRIES: usize = 3;
+        let where_it_is = || self.driver.pointer().ok().flatten().map_or(point, |(x, y, ..)| (x, y));
+        for _ in 0..TRIES {
+            self.stay_at(point)?;
+            let there = where_it_is();
+            super::guard::check(self.driver, there).await?;
+            if where_it_is() == there {
+                return self.check();
+            }
+        }
+        // The user keeps pushing it. That is no reason to stop.
+        super::guard::check(self.driver, point).await?;
+        self.check()?;
+        self.motion(point)
+    }
+
+    /// The button goes down and up where the mouse really is. The user may have moved it since it
+    /// arrived here, also while Windows was asked what is there.
+    fn stay_at(&self, point: (i32, i32)) -> Result<(), DesktopError> {
+        const NEAR: u32 = 2;
+        let there = self.driver.pointer().ok().flatten();
+        if there.is_some_and(|(x, y, ..)| x.abs_diff(point.0) > NEAR || y.abs_diff(point.1) > NEAR) {
+            crate::diary::note("The mouse had been moved away. It was put back before the button was used.");
+            self.motion(point)?;
+        }
+        Ok(())
     }
 
     fn let_go(&self) -> Result<(), DesktopError> {
@@ -741,7 +801,12 @@ impl<D: Driver> Action<'_, D> {
                     self.glide_to(id, target, &monitors).await?;
                 }
             }
-            Primitive::Press { button } => self.set(Held::Button(*button), true)?,
+            Primitive::Press { button } => {
+                if let Some((x, y, ..)) = self.driver.pointer().ok().flatten() {
+                    self.sure_at((x, y)).await?;
+                }
+                self.set(Held::Button(*button), true)?
+            }
             Primitive::Release { .. } => match self.driver.pointer()? {
                 Some((x, y, ..)) if self.driver.core().taken().is_some() => self.drop_at((x, y)).await?,
                 _ => self.let_go()?,
@@ -766,9 +831,13 @@ impl<D: Driver> Action<'_, D> {
                         self.let_go()?;
                     } else if !self.driver.core().held().contains(&input) {
                         self.free().await?;
-                        super::guard::check(self.driver, target).await?;
                         self.driver.core().follows.store(*count == FOLLOW, Ordering::Relaxed);
                         remember(self.driver, target).await;
+                        // Last, as learning the look of a thing takes a moment.
+                        if let Err(refused) = self.sure_at(target).await {
+                            *self.driver.core().followed.lock().unwrap() = None;
+                            return Err(refused);
+                        }
                         self.set(input, true)?;
                         super::HOLDING.store(true, Ordering::Relaxed);
                     }
@@ -790,7 +859,7 @@ impl<D: Driver> Action<'_, D> {
                     self.resolve_current(id)?;
                     super::guard::check(self.driver, target).await?;
                     self.check()?;
-                    if self.driver.press(target, control.name).await {
+                    if self.driver.press(target, control).await {
                         crate::diary::note("The mouse click did nothing before, so the control was pressed through Windows.");
                         return self.check();
                     }
@@ -817,8 +886,9 @@ impl<D: Driver> Action<'_, D> {
                         return Err(DesktopError::Cancelled);
                     }
                     if *button == MouseButton::Left {
-                        super::guard::check(self.driver, target).await?;
-                        self.check()?;
+                        self.sure_at(target).await?;
+                    } else {
+                        self.stay_at(target)?;
                     }
                     self.driver.click_count(i);
                     self.set(Held::Button(*button), true)?;
@@ -839,6 +909,8 @@ impl<D: Driver> Action<'_, D> {
                 let to = target_pixel(*to)?;
                 self.free().await?;
                 self.glide_to(id, from, &monitors).await?;
+                // A short drag on a button is a click on it.
+                self.sure_at(from).await?;
                 self.set(Held::Button(*button), true)?;
                 self.travel(id, from, to, &monitors, DRAGS).await?;
                 self.wait_until(Instant::now() + ARRIVED.max(crate::control::rests(to, bounds))).await?;
@@ -869,6 +941,7 @@ impl<D: Driver> Action<'_, D> {
                 if chord.is_empty() || chord.iter().any(String::is_empty) {
                     return Err(DesktopError::InvalidInput("chord".into()));
                 }
+                super::guard::rubbing(self.driver, chord).await?;
                 for (index, key) in chord.iter().enumerate() {
                     // Earlier keys can move focus. Probe outside the held-input lock.
                     self.driver
@@ -1061,6 +1134,26 @@ impl<D: Driver> DesktopBackend for D {
         Box::pin(Driver::under(self, point))
     }
 
+    fn thing(&self, point: (i32, i32)) -> BoxFuture<'_, Option<super::sight::Thing>> {
+        Box::pin(Driver::thing(self, point))
+    }
+
+    fn sight(&self, points: Vec<(i32, i32)>) -> BoxFuture<'_, Option<super::sight::Sight>> {
+        Box::pin(Driver::sight(self, points))
+    }
+
+    fn list_open(&self, typed: String) -> BoxFuture<'_, bool> {
+        Box::pin(Driver::list_open(self, typed))
+    }
+
+    fn in_text_box(&self) -> BoxFuture<'_, bool> {
+        Box::pin(Driver::in_text_box(self))
+    }
+
+    fn slider_in_use(&self) -> BoxFuture<'_, Option<(Rect, [f64; 3], u64)>> {
+        Box::pin(Driver::slider_in_use(self))
+    }
+
     fn paste_chord(&self) -> Vec<String> {
         Driver::paste_chord(self)
     }
@@ -1197,12 +1290,57 @@ mod tests {
             assert!(crate::desktop::guard::refused((640, 360)) && !crate::desktop::guard::refused((100, 360)));
         }
         // The user said yes to this one, and to no other.
-        let asked = |name: &str| crate::desktop::guard::step(Some(Some(name.to_owned())), run(at(0.5, 1)));
+        let thing = |name: &str, x| crate::desktop::sight::Thing::of(&button_at(x, name), 0);
+        let asked = |name: &str| crate::desktop::guard::step(Some(vec![thing(name, 600)]), run(at(0.5, 1)));
         assert!(asked("Delete").await.is_err());
+        assert_eq!(presses(&desktop).len(), 2);
+        // Nothing was known about it when the question came: that is no yes to paying.
+        assert!(crate::desktop::guard::step(Some(vec![]), run(at(0.5, 1))).await.is_err());
         assert_eq!(presses(&desktop).len(), 2);
         asked("Pay $20.00").await.unwrap();
         assert_eq!(presses(&desktop).len(), 4);
-        crate::desktop::guard::forget();
+        // A drag that begins and ends on it is a click.
+        let place = |x| NormPoint { x, y: 0.5 };
+        let short = |to| run(Primitive::Drag { from: place(0.5), to: place(to), button: MouseButton::Left });
+        assert!(short(0.505).await.is_err() && short(0.9).await.is_err());
+        assert_eq!(presses(&desktop).len(), 4);
+        crate::desktop::guard::step(Some(vec![thing("Pay $20.00", 600)]), short(0.9)).await.unwrap();
+        assert_eq!(presses(&desktop).len(), 6);
+        // It was a button with the same name somewhere else, or this one is gone.
+        assert!(crate::desktop::guard::step(Some(vec![thing("Pay $20.00", 200)]), run(at(0.5, 1))).await.is_err());
+        desktop.set_controls(vec![]);
+        assert!(asked("Pay $20.00").await.is_err());
+        assert_eq!(presses(&desktop).len(), 6);
+        // An answer counts for its own question only.
+        use crate::desktop::guard;
+        guard::asked(71, vec![thing("Buy", 600)], None);
+        assert!(guard::approved(71) == [thing("Buy", 600)] && guard::approved(72).is_empty());
+        // The page built it anew: then the new one counts, and the old one does not.
+        let new = crate::desktop::sight::Thing { id: 9, ..thing("Buy", 603) };
+        assert!(guard::renew(71, std::slice::from_ref(&new)) && guard::approved(71)[0].id == 9);
+        assert!(!new.is(&crate::desktop::sight::Thing { id: 8, ..new.clone() }));
+        // Another row stands there now, or nothing.
+        assert!(!guard::renew(71, &[thing("Buy", 660)]) && !guard::renew(71, &[]));
+        guard::forget();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_button_goes_down_and_up_where_it_should_also_when_the_user_moves_the_mouse() {
+        let desktop = FakeDesktop::default();
+        let id = DesktopBackend::observe(&desktop, CaptureRequest::default()).await.unwrap().observation_id;
+        let run = |step: Primitive| desktop.apply(id, step, CancellationToken::new());
+        desktop.set_controls(vec![button_at(600, "Next"), button_at(200, "Card")]);
+        // While Windows is asked what is there, the user pushes the mouse aside.
+        desktop.set_nudge(Some((900, 100)));
+        run(at(0.5, 1)).await.unwrap();
+        assert_eq!(presses(&desktop), [(true, 640), (false, 640)]);
+        let bounds = desktop.monitors().unwrap()[0].bounds;
+        let place = |x| NormPoint::from_pixel(bounds, x, 360).unwrap();
+        run(Primitive::Drag { from: place(250), to: place(1000), button: MouseButton::Left }).await.unwrap();
+        assert_eq!(presses(&desktop)[2..], [(true, 250), (false, 1000)]);
+        run(at(0.5, HOLD)).await.unwrap();
+        run(at(0.25, LET_GO)).await.unwrap();
+        assert_eq!(presses(&desktop)[4..], [(true, 640), (false, 320)]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1228,7 +1366,11 @@ mod tests {
             assert_eq!(last(), (false, 200));
             run(drag(500)).await.unwrap();
             assert_eq!(last(), (false, 500), "a harmless place");
-            crate::desktop::guard::step(Some(Some("Delete".into())), run(drag(650))).await.unwrap();
+            let yes = |x, name| Some(vec![crate::desktop::sight::Thing::of(&button_at(x, name), 0)]);
+            // A yes for the thing at the start is none for the one at the end.
+            assert!(crate::desktop::guard::step(yes(180, "Card"), run(drag(650))).await.is_err());
+            assert_eq!(last(), (false, 200));
+            crate::desktop::guard::step(yes(600, "Delete"), run(drag(650))).await.unwrap();
             assert_eq!(last(), (false, 650), "the user said yes");
             // Another click, no step at all, and Stop, while it is held over Delete.
             for end in 0..3 {

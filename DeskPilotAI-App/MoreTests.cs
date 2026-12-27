@@ -303,6 +303,9 @@ internal sealed partial class Program {
     Need(!Seen("CardDo"),"Do it on an ordinary card");PassedOver(over+"\"Well\"");Need(((TextBlock)pill.FindName("CardTitle")).Text=="REPLY","one word is no notice");
     PassedOver(over+"\"You need to hit everything in the module.\"");Need(Seen("CardDo")&&!Seen("CardReady")&&!Seen("CardSkip")&&((TextBlock)pill.FindName("CardText")).Text.Contains("hit everything in the module")&&ignored=="You need to hit everything in the module.","ignored words at the pill");Shot(pill,"card-ignored");
     Press(pill,"CardDo");Need(!Seen("Card")&&ignored==""&&!active,"nothing runs, so nothing is sent");
+    PassedOver(over+"\"Please open the first one\"");PassedOver(over+"\"Then close the second one\"");
+    Press(pill,"CardDo");Need(Seen("CardDo")&&ignored=="Then close the second one","that click was meant for the phrase before");
+    replaced=DateTime.MinValue;Press(pill,"CardDo");Need(!Seen("Card")&&ignored=="","a later click counts");
     ShowCard("YOUR TURN","sign in","#FBBF24",false,0,Turn.Yours);PassedOver(over+"\"Hold on a second\"");Need(Seen("CardReady")&&!Seen("CardDo")&&ignored=="","a card that waits stays");
     HideCard();prompt=was;
  }

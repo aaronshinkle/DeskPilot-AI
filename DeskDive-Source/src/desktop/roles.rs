@@ -9,20 +9,26 @@ const CHECK_MENU_ITEM: u32 = 8;
 const COMBO_BOX: u32 = 11;
 const DESKTOP_ICON: u32 = 13;
 const ICON: u32 = 26;
+const IMAGE: u32 = 27;
 const LIST_ITEM: u32 = 32;
 const MENU: u32 = 33;
 const MENU_ITEM: u32 = 35;
 const PAGE_TAB: u32 = 37;
+const PANEL: u32 = 39;
 const PASSWORD_TEXT: u32 = 40;
 const PUSH_BUTTON: u32 = 43;
 const RADIO_BUTTON: u32 = 44;
 const RADIO_MENU_ITEM: u32 = 45;
+pub(super) const SLIDER: u32 = 51;
 const SPIN_BUTTON: u32 = 52;
 const TABLE_CELL: u32 = 56;
 const TEXT: u32 = 61;
 const TOGGLE_BUTTON: u32 = 62;
+const PARAGRAPH: u32 = 73;
 const ENTRY: u32 = 79;
+const SECTION: u32 = 85;
 const LINK: u32 = 88;
+const TABLE_ROW: u32 = 90;
 const TREE_ITEM: u32 = 91;
 /// Web pages. Firefox and Chrome call them by the second, some others by the first.
 pub(super) const PAGES: [u32; 2] = [82, 95];
@@ -35,7 +41,9 @@ pub(super) const SENSITIVE: u32 = 24;
 pub(super) const VERTICAL: u32 = 29;
 const CHECKED: u32 = 4;
 const EXPANDABLE: u32 = 9;
+pub(super) const FOCUSED: u32 = 12;
 const PRESSED: u32 = 20;
+const SELECTED: u32 = 23;
 const INDETERMINATE: u32 = 32;
 const HAS_POPUP: u32 = 42;
 
@@ -45,14 +53,17 @@ pub(super) const SCROLL_BAR: u32 = 48;
 pub(super) const WORDS: u32 = 116;
 pub(super) const PARTS: [u32; 10] = [29, 56, 57, 58, 73, 81, 83, 85, 32, 116];
 
+/// What a page can make clickable without a button or a link.
+pub(super) const LOOSE: [u32; 6] = [PANEL, SECTION, PARAGRAPH, TABLE_ROW, TABLE_CELL, IMAGE];
+
 /// How far apart the edges of a window may be by the two ways of asking. One counts the title
 /// bar or the shadow and the other does not.
 const APART: i64 = 110;
 
-const ALWAYS: [u32; 18] = [
+const ALWAYS: [u32; 19] = [
     CHECK_BOX, CHECK_MENU_ITEM, COMBO_BOX, LIST_ITEM, MENU, MENU_ITEM, PAGE_TAB, PASSWORD_TEXT,
     PUSH_BUTTON, RADIO_BUTTON, RADIO_MENU_ITEM, SPIN_BUTTON, TEXT, TOGGLE_BUTTON, ENTRY, LINK,
-    TREE_ITEM, DESKTOP_ICON,
+    TREE_ITEM, DESKTOP_ICON, SLIDER,
 ];
 /// Files are icons or cells of a table. Elsewhere those are pictures and plain numbers.
 const FILES: [u32; 2] = [ICON, TABLE_CELL];
@@ -96,6 +107,32 @@ pub(super) fn may_be_on(role: u32) -> bool {
     [CHECK_BOX, CHECK_MENU_ITEM, RADIO_BUTTON, RADIO_MENU_ITEM, TOGGLE_BUTTON].contains(&role)
 }
 
+/// A tick box or a round choice, which leaves everything else on the page as it is.
+pub(super) fn ticks(role: u32) -> bool {
+    [CHECK_BOX, RADIO_BUTTON].contains(&role)
+}
+
+/// An entry of a list that is selected now, such as a file.
+pub(super) fn picked(role: u32, states: &[u32]) -> bool {
+    [LIST_ITEM, TREE_ITEM, ICON, TABLE_CELL, DESKTOP_ICON].contains(&role) && has(states, SELECTED)
+}
+
+/// Whether the program tells that something is switched off for now. Links always work.
+pub(super) fn may_be_locked(role: u32) -> bool {
+    role != LINK
+}
+
+/// The value of this one is chosen from a list and not written.
+pub(super) fn chosen(role: u32) -> bool {
+    role == COMBO_BOX
+}
+
+/// The first action of what a page made clickable itself. Browsers call it "click". What only lies
+/// inside of such a thing has another word for it.
+pub(super) fn made_to_click(action: &str) -> bool {
+    action.trim().eq_ignore_ascii_case("click")
+}
+
 /// None for a box that is partly ticked, and for a button that only opens a menu.
 pub(super) fn on(role: u32, states: &[u32]) -> Option<bool> {
     let opens = role == TOGGLE_BUTTON && (has(states, HAS_POPUP) || has(states, EXPANDABLE));
@@ -133,6 +170,15 @@ pub(super) fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(LONG).collect()
 }
 
+/// All of a text that is too long for `words`, as far as a model has use for it.
+pub(super) fn paragraph(text: &str) -> Option<String> {
+    const LONG: usize = 80;
+    const MOST: usize = 700;
+    let text = text.replace('\u{fffc}', " ");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (text.chars().count() > LONG).then(|| text.chars().take(MOST).collect())
+}
+
 /// Whether it takes a look at the states to know if text can be typed there. A web page calls
 /// its plain words "text" too.
 pub(super) fn may_be_text(role: u32) -> bool {
@@ -151,10 +197,22 @@ pub(super) struct Found {
 /// None for what is not a control after all, or has no place on the screen.
 pub(super) fn control(found: Found, scale: f64, files: bool, double: bool) -> Option<Control> {
     let editable = has(&found.states, EDITABLE);
-    if !counts(found.role, files) || found.role == TEXT && !editable {
+    if !counts(found.role, files) || found.role == SLIDER || found.role == TEXT && !editable {
         return None;
     }
-    let (x, y, width, height) = found.place;
+    let bounds = bounds(found.place, scale)?;
+    let file = files && [ICON, TABLE_CELL, LIST_ITEM, DESKTOP_ICON].contains(&found.role);
+    Some(Control {
+        name: found.name.chars().take(120).collect(),
+        bounds,
+        text: may_be_text(found.role) && (editable || found.role != COMBO_BOX),
+        opens: file && double,
+        tick: ticks(found.role),
+    })
+}
+
+/// A place in pixels. None for what is too small or cannot be right.
+pub(super) fn bounds((x, y, width, height): (i32, i32, i32, i32), scale: f64) -> Option<Rect> {
     if width < 4 || height < 4 || width > 1 << 20 || height > 1 << 20 {
         return None;
     }
@@ -162,15 +220,7 @@ pub(super) fn control(found: Found, scale: f64, files: bool, double: bool) -> Op
         let value = (f64::from(value) * scale).round();
         (value.abs() < f64::from(1 << 24)).then_some(value as i32)
     };
-    let bounds = Rect { x: pixels(x)?, y: pixels(y)?, width: pixels(width)? as u32, height: pixels(height)? as u32 };
-    let file = files && [ICON, TABLE_CELL, LIST_ITEM, DESKTOP_ICON].contains(&found.role);
-    Some(Control {
-        name: found.name.chars().take(120).collect(),
-        bounds,
-        text: may_be_text(found.role) && (editable || found.role != COMBO_BOX),
-        opens: file && double,
-        tick: false,
-    })
+    Some(Rect { x: pixels(x)?, y: pixels(y)?, width: pixels(width)? as u32, height: pixels(height)? as u32 })
 }
 
 /// How many pixels of the picture one unit of the service is. Programs disagree about that on
@@ -291,6 +341,31 @@ mod tests {
         assert_eq!(on(CHECK_BOX, &states(&[INDETERMINATE, CHECKED])), None, "partly");
         assert_eq!(on(TOGGLE_BUTTON, &states(&[HAS_POPUP])), None, "a menu");
         assert_eq!(on(PUSH_BUTTON, &states(&[PRESSED])), None);
+    }
+
+    #[test]
+    fn ticks_selected_files_and_switched_off_buttons_are_told_apart() {
+        let states = |all: &[u32]| found(0, all, (0, 0, 9, 9)).states;
+        let place = (10, 20, 30, 30);
+        assert!(control(found(CHECK_BOX, &[], place), 1.0, false, false).unwrap().tick);
+        assert!(!control(found(PUSH_BUTTON, &[], place), 1.0, false, false).unwrap().tick);
+        assert!(picked(ICON, &states(&[SELECTED])) && !picked(ICON, &states(&[SHOWING])));
+        assert!(!picked(PAGE_TAB, &states(&[SELECTED])), "the open tab is not something that was chosen");
+        assert!(may_be_locked(PUSH_BUTTON) && !may_be_locked(LINK));
+        // A slider is asked for, and named in its own way.
+        assert!(counts(SLIDER, false) && control(found(SLIDER, &[], place), 1.0, false, false).is_none());
+        assert!(made_to_click("click") && made_to_click("Click"));
+        for other in ["clickAncestor", "click ancestor", "showContextMenu", "", "press"] {
+            assert!(!made_to_click(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_long_text_is_kept_beside_its_short_name() {
+        let long = "word ".repeat(200);
+        assert_eq!(words(&long).chars().count(), 80);
+        assert_eq!(paragraph(&long).unwrap().chars().count(), 700);
+        assert_eq!(paragraph("A short line."), None);
     }
 
     #[test]

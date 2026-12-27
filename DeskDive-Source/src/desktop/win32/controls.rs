@@ -19,7 +19,7 @@ use windows::{
 
 use super::{Rect, gdi::PhysicalPixels};
 use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowTextW};
-use crate::desktop::{aim::{self, Control}, listing};
+use crate::desktop::{aim::{self, Control}, listing, shape::*, sight::{Part, Sight, Thing}};
 
 /// More than this is a huge page. Its first controls are enough, and the rest counts as unknown.
 const MOST: i32 = 1500;
@@ -27,8 +27,6 @@ const MOST: i32 = 1500;
 const TOOLBAR: i32 = 200;
 /// A page can make anything clickable. Larger things than this part of the window are its layout.
 const LAYOUT: i64 = 6;
-/// So are things that hold more controls than this.
-const HOLDS: usize = 6;
 /// The same for words. They only explain the controls.
 const TEXTS: usize = 600;
 /// What people click.
@@ -45,6 +43,8 @@ const CLICKED: [UIA_CONTROLTYPE_ID; 11] = [
     UIA_EditControlTypeId,
     UIA_SplitButtonControlTypeId,
 ];
+/// Letters of one text, when the AI reads the words themselves.
+const PARAGRAPH: usize = 700;
 /// Where a page is scrolled to and how much of it is visible, in percent.
 type Page = Option<(f64, f64)>;
 /// Controls, their identity, whether they are on, and the words between them.
@@ -120,24 +120,228 @@ const LAST_LOOK: Duration = Duration::from_millis(250);
 /// The words on a button are often a thing of their own inside it.
 const INSIDE: usize = 5;
 
-type Asked = (POINT, tokio::sync::oneshot::Sender<Option<Control>>);
+enum Asked {
+    Under(POINT, tokio::sync::oneshot::Sender<Option<Control>>),
+    Thing(POINT, tokio::sync::oneshot::Sender<Option<Thing>>),
+    Sight(Vec<(i32, i32)>, tokio::sync::oneshot::Sender<Option<Sight>>),
+    List(String, tokio::sync::oneshot::Sender<bool>),
+    TextBox(tokio::sync::oneshot::Sender<std::result::Result<Field, &'static str>>),
+    Slider(tokio::sync::oneshot::Sender<Option<(Rect, [f64; 3], u64)>>),
+}
 
-/// What can be clicked at that pixel right now, in whichever window is there. When Windows does not
-/// answer in time, the list for the newest picture has to do.
-pub(super) async fn under((x, y): (i32, i32)) -> Option<Control> {
+/// Asks the thread that does nothing else. None: no answer in time.
+async fn last_look<T>(asked: impl FnOnce(tokio::sync::oneshot::Sender<T>) -> Asked) -> Option<T> {
+    look_within(LAST_LOOK, asked).await
+}
+
+async fn look_within<T>(patience: Duration, asked: impl FnOnce(tokio::sync::oneshot::Sender<T>) -> Asked) -> Option<T> {
     static ASK: OnceLock<Option<std::sync::mpsc::Sender<Asked>>> = OnceLock::new();
     let ask = ASK.get_or_init(|| {
         let (send, asked) = std::sync::mpsc::channel();
         std::thread::Builder::new().name("last-look".into()).spawn(|| last_looks(asked)).ok().map(|_| send)
     });
     let (reply, answer) = tokio::sync::oneshot::channel();
-    if let Some(ask) = ask
-        && ask.send((POINT { x, y }, reply)).is_ok()
-        && let Ok(Ok(found)) = tokio::time::timeout(LAST_LOOK, answer).await
-    {
-        return found;
+    ask.as_ref()?.send(asked(reply)).ok()?;
+    tokio::time::timeout(patience, answer).await.ok()?.ok()
+}
+
+/// What can be clicked at that pixel right now, in whichever window is there. When Windows does not
+/// answer in time, the list for the newest picture has to do.
+pub(super) async fn under((x, y): (i32, i32)) -> Option<Control> {
+    match last_look(|reply| Asked::Under(POINT { x, y }, reply)).await {
+        Some(found) => found,
+        None => aim::on_top((x, y), &latest()).cloned(),
     }
-    aim::on_top((x, y), &latest()).cloned()
+}
+
+/// The same with its identity, only from Windows itself and only from right now.
+pub(super) async fn thing((x, y): (i32, i32)) -> Option<Thing> {
+    last_look(|reply| Asked::Thing(POINT { x, y }, reply)).await.flatten()
+}
+
+/// Everything that can be read in the browser window in front. A question to the user is open or has
+/// just been answered, so there is time for a large page.
+pub(super) async fn sight(points: Vec<(i32, i32)>) -> Option<Sight> {
+    const LARGE_PAGE: Duration = Duration::from_millis(1500);
+    let start = std::time::Instant::now();
+    let sight = look_within(LARGE_PAGE, |reply| Asked::Sight(points, reply)).await.flatten();
+    crate::diary::note(match &sight {
+        Some(sight) => format!("Read {} things in the window in front in {} ms, for the question to the user.", sight.parts.len(), start.elapsed().as_millis()),
+        None => "The words in the window in front cannot be read, so for the question to the user its picture counts.".into(),
+    });
+    sight
+}
+
+/// Whether an open drop-down list has the keyboard right now, at the entry that begins with what
+/// was typed. No answer is a no.
+pub(super) async fn list_open(typed: String) -> bool {
+    /// For the list to go to the entry.
+    const AGAIN: Duration = Duration::from_millis(100);
+    let look = |typed| last_look(|reply| Asked::List(typed, reply));
+    if look(typed.clone()).await == Some(true) {
+        return true;
+    }
+    tokio::time::sleep(AGAIN).await;
+    look(typed).await == Some(true)
+}
+
+/// A text box: which one it is, where, and in which window.
+type Field = (u64, Rect, usize);
+
+/// The one in which Delete was allowed last.
+static FIELD: Mutex<Option<Field>> = Mutex::new(None);
+
+/// Whether Delete can only take away text at this moment. No answer is a no.
+pub(super) async fn in_text_box() -> bool {
+    let field = last_look(Asked::TextBox).await.unwrap_or(Err("Windows did not answer in time"));
+    *FIELD.lock().unwrap_or_else(|p| p.into_inner()) = field.ok();
+    crate::diary::note(match field {
+        Ok(_) => "The keyboard is in a text field, so this key only takes text away.".into(),
+        Err(why) => format!("This key may take away more than text, so far as the keyboard goes: {why}."),
+    });
+    field.is_ok()
+}
+
+/// Right before the key goes down. True as well when it was not allowed because of a text box.
+pub(super) async fn still_in_text_box() -> bool {
+    let Some(field) = FIELD.lock().unwrap_or_else(|p| p.into_inner()).take() else { return true };
+    last_look(Asked::TextBox).await.is_some_and(|now| now.is_ok_and(|now| {
+        // A box may grow or move a little while something is typed. Without an identity its place counts.
+        now.2 == field.2 && now.0 == field.0 && (field.0 != 0 || now.1 == field.1)
+    }))
+}
+
+/// The slider that the arrow keys go to right now.
+pub(super) async fn slider_in_use() -> Option<(Rect, [f64; 3], u64)> {
+    last_look(Asked::Slider).await.flatten()
+}
+
+fn keyboard_on_slider((automation, _, cache): &Tools) -> Option<(Rect, [f64; 3], u64)> {
+    unsafe {
+        let slider = automation.GetFocusedElementBuildCache(cache).ok()?;
+        if slider.CurrentControlType().ok()? != UIA_SliderControlTypeId {
+            return None;
+        }
+        let r = slider.CurrentBoundingRectangle().ok()?;
+        let place = Rect { x: r.left, y: r.top, width: u32::try_from(r.right - r.left).ok()?, height: u32::try_from(r.bottom - r.top).ok()? };
+        Some((place, range_of(|id| f64::try_from(&slider.GetCurrentPropertyValueEx(id, true).ok()?).ok())?, identity(&slider)))
+    }
+}
+
+/// A text box in the window in front that can be written in, can be seen, and is not empty. Tables
+/// and drawing programs in the browser keep the keyboard in a box that nobody sees or that is empty,
+/// and there Delete takes away cells or drawings.
+fn keyboard_in_text((automation, walker, cache): &Tools) -> std::result::Result<Field, &'static str> {
+    const LEAST: (i32, i32) = (40, 12);
+    /// Between the words in a box and the box itself.
+    const DEEP: usize = 4;
+    const SILENT: &str = "Windows does not say";
+    unsafe {
+        let field = automation.GetFocusedElementBuildCache(cache).map_err(|_| SILENT)?;
+        let (kind, r) = (field.CachedControlType().map_err(|_| SILENT)?, field.CachedBoundingRectangle().map_err(|_| SILENT)?);
+        if kind != UIA_EditControlTypeId {
+            return Err("it is in something else than a text field");
+        }
+        if field.CurrentIsOffscreen().map_err(|_| SILENT)?.as_bool() || r.right - r.left < LEAST.0 || r.bottom - r.top < LEAST.1 {
+            return Err("the field cannot be seen");
+        }
+        let text = field.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).map_err(|_| SILENT)?;
+        if text.CurrentIsReadOnly().map_err(|_| SILENT)?.as_bool() {
+            return Err("the field cannot be changed");
+        }
+        // Drawing programs keep an invisible field with a blank in it, and Delete removes the drawing.
+        if !takes_only_text(&text.CurrentValue().map_err(|_| SILENT)?.to_string()) {
+            return Err("there is no text in the field, or not only text");
+        }
+        // In an editor for documents and mails a picture, a table or a file may be selected.
+        let inside = automation.ControlViewWalker().map_err(|_| SILENT)?;
+        if only_words(&inside, &field, 0) == Some(false) {
+            return Err("there is more than text in the field");
+        }
+        // What is really there must be this box, in the window in front. A page can lay something over
+        // it, which the window does not know.
+        let middle = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let (_, mut there) = innermost(automation, cache, POINT { x: middle.0, y: middle.1 }).ok_or(SILENT)?;
+        let mut deep = 0;
+        // The same field can come with another number when its window was asked itself.
+        let is_it = |there: &IUIAutomationElement| {
+            automation.CompareElements(there, &field).is_ok_and(|same| same.as_bool())
+                || (there.CachedControlType().is_ok_and(|kind| kind == UIA_EditControlTypeId)
+                    && there.CachedProcessId().ok() == field.CachedProcessId().ok()
+                    && there.CachedBoundingRectangle().is_ok_and(|at| at == r))
+        };
+        while !is_it(&there) {
+            deep += 1;
+            if deep > DEEP {
+                return Err("something else is where the field is");
+            }
+            there = walker.GetParentElementBuildCache(&there, cache).map_err(|_| "something else is where the field is")?;
+        }
+        if !in_front_at(middle) {
+            return Err("another window is over the field");
+        }
+        let place = Rect { x: r.left, y: r.top, width: (r.right - r.left) as u32, height: (r.bottom - r.top) as u32 };
+        Ok((identity(&field), place, GetForegroundWindow().0 as usize))
+    }
+}
+
+/// Groups are the lines of a text. None: nothing is in it.
+unsafe fn only_words(walker: &IUIAutomationTreeWalker, of: &IUIAutomationElement, deep: usize) -> Option<bool> {
+    const LINES: usize = 60;
+    unsafe {
+        let mut child = walker.GetFirstChildElement(of).ok()?;
+        for _ in 0..LINES {
+            let kind = child.CurrentControlType().ok()?;
+            let words = kind == UIA_TextControlTypeId
+                || (kind == UIA_GroupControlTypeId && deep < 3 && only_words(walker, &child, deep + 1).unwrap_or(true));
+            if !words {
+                return Some(false);
+            }
+            let Ok(next) = walker.GetNextSiblingElement(&child) else { return Some(true) };
+            child = next;
+        }
+        // Too long to look at all of it.
+        Some(false)
+    }
+}
+
+/// Whether something can be read in it, and nothing stands in it that is no text, such as a picture.
+fn takes_only_text(written: &str) -> bool {
+    let blank = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}');
+    !written.contains('\u{fffc}') && !written.chars().all(blank)
+}
+
+/// What the keyboard is in, and the box around it: the entry of a list that begins with what was
+/// typed, or a box whose list is open and that says so itself. Anywhere else, Enter can send what is
+/// written, or choose what nobody asked for: the first entry of a menu, or the old one of the list.
+fn keyboard_in_list((automation, walker, cache): &Tools, typed: &str) -> bool {
+    const BOX: usize = 2;
+    let plain = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let typed = plain(typed);
+    let begins = |text: String| !typed.is_empty() && plain(&text).starts_with(&typed);
+    let (mut found, mut kinds) = (false, Vec::new());
+    unsafe {
+        let mut next = automation.GetFocusedElementBuildCache(cache).ok();
+        for step in 0..BOX {
+            let Some(element) = next.take() else { break };
+            let kind = element.CachedControlType().unwrap_or_default();
+            let entry = step == 0 && kind == UIA_ListItemControlTypeId && element.CachedName().is_ok_and(|name| begins(name.to_string()));
+            let open = kind == UIA_ComboBoxControlTypeId
+                && element
+                    .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+                    .and_then(|list| list.CurrentExpandCollapseState())
+                    .is_ok_and(|state| state == ExpandCollapseState_Expanded)
+                && element.GetCurrentPropertyValue(UIA_ValueValuePropertyId).is_ok_and(|value| begins(value.to_string()));
+            kinds.push(format!("{}{}", kind.0, if entry || open { " with what was typed" } else { "" }));
+            if entry || open {
+                found = true;
+                break;
+            }
+            next = walker.GetParentElementBuildCache(&element, cache).ok();
+        }
+    }
+    crate::diary::note(format!("The keyboard is in: {}.", kinds.join(", in ")));
+    found
 }
 
 fn last_looks(asked: std::sync::mpsc::Receiver<Asked>) {
@@ -147,9 +351,16 @@ fn last_looks(asked: std::sync::mpsc::Receiver<Asked>) {
     // Real pixels, like the pictures.
     let _pixels = PhysicalPixels::enter();
     let Ok(tools) = last_look_tools() else { return };
-    for (point, reply) in asked {
-        if !reply.is_closed() {
-            let _ = reply.send(at_point(&tools, point));
+    for asked in asked {
+        // Nobody waits any more for an answer that came too late.
+        match asked {
+            Asked::Under(point, reply) if !reply.is_closed() => drop(reply.send(at_point(&tools, point))),
+            Asked::Thing(point, reply) if !reply.is_closed() => drop(reply.send(thing_at(&tools, point))),
+            Asked::Sight(points, reply) if !reply.is_closed() => drop(reply.send(read_all(&tools, unsafe { GetForegroundWindow() }, &points).ok().flatten())),
+            Asked::List(typed, reply) if !reply.is_closed() => drop(reply.send(keyboard_in_list(&tools, &typed))),
+            Asked::TextBox(reply) if !reply.is_closed() => drop(reply.send(keyboard_in_text(&tools))),
+            Asked::Slider(reply) if !reply.is_closed() => drop(reply.send(keyboard_on_slider(&tools))),
+            _ => {}
         }
     }
 }
@@ -168,6 +379,8 @@ fn last_look_tools() -> Result<Tools> {
         cache.AddProperty(UIA_BoundingRectanglePropertyId)?;
         cache.AddProperty(UIA_ControlTypePropertyId)?;
         cache.AddProperty(UIA_ProcessIdPropertyId)?;
+        cache.AddProperty(UIA_RuntimeIdPropertyId)?;
+        cache.AddProperty(UIA_IsInvokePatternAvailablePropertyId)?;
         let walker = automation.RawViewWalker()?;
         Ok((automation, walker, cache))
     }
@@ -206,9 +419,10 @@ unsafe fn within(
     }
 }
 
-/// Presses what is at that pixel, if it still has that name. Once Windows was asked to press, this
-/// says true, also without an answer: a second press could order something twice.
-pub(super) async fn press((x, y): (i32, i32), name: String) -> bool {
+/// Presses what is at that pixel, if it is still the same: a tick box called "Send" may have become
+/// a button with that name. Once Windows was asked to press, this says true, also without an answer:
+/// a second press could order something twice.
+pub(super) async fn press((x, y): (i32, i32), wanted: Control) -> bool {
     let (reply, answer) = tokio::sync::oneshot::channel();
     let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let begun = asked.clone();
@@ -219,7 +433,7 @@ pub(super) async fn press((x, y): (i32, i32), name: String) -> bool {
         }
         let _pixels = PhysicalPixels::enter();
         let pressed = last_look_tools().ok().and_then(|tools| found_at(&tools, POINT { x, y }))
-            .filter(|(control, _)| control.name == name)
+            .filter(|(control, _)| (&control.name, control.tick, control.text) == (&wanted.name, wanted.tick, wanted.text))
             .is_some_and(|(_, element)| unsafe { pressed(&element, &begun) });
         let _ = reply.send(pressed);
     });
@@ -236,15 +450,27 @@ pub(super) async fn press((x, y): (i32, i32), name: String) -> bool {
 /// `begun` is taken before the press, so that it happens either here or with the mouse.
 unsafe fn pressed(element: &IUIAutomationElement, begun: &std::sync::atomic::AtomicBool) -> bool {
     let first = || !begun.swap(true, std::sync::atomic::Ordering::SeqCst);
+    // Refused for certain: it is greyed out or gone. With any other error it may have been pressed.
+    let done = |result: Result<()>| match result {
+        Err(error) if [UIA_E_ELEMENTNOTENABLED, UIA_E_ELEMENTNOTAVAILABLE].contains(&(error.code().0 as u32)) => {
+            crate::diary::note("Windows did not press the control: it is greyed out or gone.");
+            false
+        }
+        Err(error) => {
+            crate::diary::note(format!("Windows did not say whether the control was pressed ({:#x}).", error.code().0));
+            true
+        }
+        Ok(()) => true,
+    };
     unsafe {
         if let Ok(button) = element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
-            return first() && { let _ = button.Invoke(); true };
+            return first() && done(button.Invoke());
         }
         if let Ok(choice) = element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
-            return first() && { let _ = choice.Select(); true };
+            return first() && done(choice.Select());
         }
         if let Ok(tick) = element.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
-            return first() && { let _ = tick.Toggle(); true };
+            return first() && done(tick.Toggle());
         }
     }
     false
@@ -254,50 +480,171 @@ fn at_point(tools: &Tools, point: POINT) -> Option<Control> {
     found_at(tools, point).map(|(control, _)| control)
 }
 
-fn found_at((automation, walker, cache): &Tools, point: POINT) -> Option<(Control, IUIAutomationElement)> {
+fn thing_at(tools: &Tools, point: POINT) -> Option<Thing> {
+    found_at(tools, point).map(|(control, element)| Thing::of(&control, identity(&element)))
+}
+
+/// All words, controls and fields of a browser window that are in sight, in the order of the page.
+/// None: another kind of program, which may draw words that Windows does not know, or a page that
+/// is too large to read all of it.
+fn read_all(tools: &Tools, window: HWND, points: &[(i32, i32)]) -> Result<Option<Sight>> {
+    const ALL: i32 = 5000;
+    const MORE: [UIA_CONTROLTYPE_ID; 6] =
+        [UIA_TextControlTypeId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId, UIA_DataItemControlTypeId, UIA_HeaderItemControlTypeId, UIA_DocumentControlTypeId];
+    if window.is_invalid() || super::shield::hides(window.0) || !wakes_late(window) {
+        return Ok(None);
+    }
+    let (automation, _, plain) = tools;
     unsafe {
-        // The window that gets the click.
+        let cache = automation.CreateCacheRequest()?;
+        for property in [
+            UIA_NamePropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_ToggleToggleStatePropertyId,
+            UIA_SelectionItemIsSelectedPropertyId, UIA_ValueValuePropertyId, UIA_IsPasswordPropertyId, UIA_RangeValueValuePropertyId,
+        ] {
+            cache.AddProperty(property)?;
+        }
+        cache.SetAutomationElementMode(AutomationElementMode_None)?;
+        let kinds = CLICKED.iter().chain(&MORE)
+            .map(|kind| automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &kind.0.into()).map(Some))
+            .collect::<Result<Vec<_>>>()?;
+        let shown = automation.CreatePropertyCondition(UIA_IsOffscreenPropertyId, &false.into())?;
+        let filter = automation.CreateAndCondition(&automation.CreateOrConditionFromNativeArray(&kinds)?, &shown)?;
+        let found = automation.ElementFromHandle(window)?.FindAllBuildCache(TreeScope_Descendants, &filter, &cache)?;
+        let taken = tokio::time::Instant::now();
+        if found.Length()? > ALL {
+            return Ok(None);
+        }
+        let (mut parts, mut page) = (Vec::new(), None);
+        for i in 0..found.Length()? {
+            let element = found.GetElement(i)?;
+            let (kind, r) = (element.CachedControlType()?, element.CachedBoundingRectangle()?);
+            if kind == UIA_DocumentControlTypeId {
+                // The first one is the page itself, the others are parts of it.
+                page.get_or_insert(r.top);
+                continue;
+            }
+            // Without this, a thing that has no such value would have the usual one.
+            let own = |id| element.GetCachedPropertyValueEx(id, true).ok();
+            let number = |id| i32::try_from(&own(id)?).ok();
+            let chosen = || bool::try_from(&own(UIA_SelectionItemIsSelectedPropertyId)?).ok().map(|on| 10 + i32::from(on));
+            let field = [UIA_EditControlTypeId, UIA_ComboBoxControlTypeId, UIA_SpinnerControlTypeId].contains(&kind);
+            let secret = own(UIA_IsPasswordPropertyId).and_then(|value| bool::try_from(&value).ok()).unwrap_or(false);
+            let value = if field && !secret { own(UIA_ValueValuePropertyId).map_or(0, |value| code(&value.to_string())) } else { 0 };
+            parts.push(Part {
+                kind: kind.0,
+                words: element.CachedName()?.to_string().split_whitespace().collect::<Vec<_>>().join(" "),
+                value,
+                on: number(UIA_ToggleToggleStatePropertyId).or_else(chosen),
+                level: if kind == UIA_SliderControlTypeId { own(UIA_RangeValueValuePropertyId).and_then(|value| f64::try_from(&value).ok()) } else { None },
+                at: (r.left, r.top),
+            });
+        }
+        let Some(page) = page else { return Ok(None) };
+        // Other tabs have titles that count messages, and Reload turns into Stop and back. Of what
+        // stands above the page only the address counts.
+        parts.retain(|part| part.at.1 >= page || part.kind == UIA_EditControlTypeId.0);
+        let keyboard = automation.GetFocusedElementBuildCache(plain).ok().and_then(|element| {
+            let r = element.CachedBoundingRectangle().ok()?;
+            Some(Thing {
+                name: String::new(),
+                place: Rect { x: r.left, y: r.top, width: (r.right - r.left).max(0) as u32, height: (r.bottom - r.top).max(0) as u32 },
+                id: identity(&element),
+                is_final: false,
+            })
+        });
+        let under = points.iter().map(|&(x, y)| thing_at(tools, POINT { x, y })).collect();
+        Ok(Some(Sight { window: window.0 as usize as u64, taken, parts, under, keyboard }))
+    }
+}
+
+/// Stands for a text, so that two can be compared without keeping them.
+fn code(text: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn found_at(tools: &Tools, point: POINT) -> Option<(Control, IUIAutomationElement)> {
+    let (automation, walker, cache) = tools;
+    unsafe {
+        let (window, mut element) = innermost(automation, cache, point)?;
+        let whole = if wakes_late(window) { element_area(window) } else { 0 };
+        let mut drawn: Option<(Control, IUIAutomationElement)> = None;
+        for _ in 0..INSIDE {
+            let Ok(kind) = element.CachedControlType() else { break };
+            if [UIA_DocumentControlTypeId, UIA_WindowControlTypeId].contains(&kind) {
+                break;
+            }
+            let name = element.CachedName().map(|name| name.to_string()).unwrap_or_default();
+            let known = CLICKED.contains(&kind);
+            let Ok(r) = element.CachedBoundingRectangle() else { break };
+            let bounds = Rect { x: r.left, y: r.top, width: (r.right - r.left).max(0) as u32, height: (r.bottom - r.top).max(0) as u32 };
+            let control = |name: String| Control {
+                opens: false,
+                tick: [UIA_CheckBoxControlTypeId, UIA_RadioButtonControlTypeId].contains(&kind),
+                text: [UIA_EditControlTypeId, UIA_ComboBoxControlTypeId].contains(&kind),
+                name: name.chars().take(120).collect(),
+                bounds,
+            };
+            if known && !name.trim().is_empty() {
+                // A row may hold a button of the page's own, and that is what gets the click. The words
+                // of a real button or link count as clickable as well, but there the whole name counts.
+                let row = [UIA_ListItemControlTypeId, UIA_TreeItemControlTypeId].contains(&kind);
+                return drawn.filter(|(control, _)| row && control.is_final()).or_else(|| Some((control(name), element)));
+            }
+            let area = i64::from(bounds.width) * i64::from(bounds.height);
+            if !known && drawn.is_none() && area * LAYOUT < whole && invokes(&element) {
+                let name = if name.trim().is_empty() { words_in(automation, cache, &element) } else { name };
+                if speaks(&name) {
+                    drawn = Some((control(name), element.clone()));
+                }
+            }
+            let Ok(parent) = walker.GetParentElementBuildCache(&element, cache) else { break };
+            element = parent;
+        }
+        drawn
+    }
+}
+
+/// The innermost thing at a pixel, and the window that gets the click. None for DeskPilot's own windows
+/// and those that are nobody's business.
+///
+/// Some programs lay a window over the whole screen that lets every click through, such as LG's
+/// display service. Automation answers with that one, so then the right window is asked itself.
+unsafe fn innermost(automation: &IUIAutomation, cache: &IUIAutomationCacheRequest, point: POINT) -> Option<(HWND, IUIAutomationElement)> {
+    unsafe {
         let inner = WindowFromPoint(point);
         let window = GetAncestor(inner, GA_ROOT);
         let mut owner = 0;
         windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(window, Some(&mut owner));
-        // DeskPilot's own windows, and those that are nobody's business.
         if window.is_invalid() || owner == std::process::id() || super::shield::hides(window.0) {
             return None;
         }
-        // Some programs lay a window over the whole screen that lets every click through. Automation
-        // answers with that one, so then the right window is asked itself.
-        let mut element = automation
+        let element = automation
             .ElementFromPointBuildCache(point, cache)
             .ok()
             .filter(|element| element.CachedProcessId().is_ok_and(|id| id as u32 == owner))
             .or_else(|| within(inner, point, automation, cache))?;
-        for _ in 0..INSIDE {
-            let kind = element.CachedControlType().ok()?;
-            if [UIA_DocumentControlTypeId, UIA_WindowControlTypeId].contains(&kind) {
-                return None;
-            }
-            let name = element.CachedName().map(|name| name.to_string()).unwrap_or_default();
-            if CLICKED.contains(&kind) && !name.trim().is_empty() {
-                let r = element.CachedBoundingRectangle().ok()?;
-                let control = Control {
-                    opens: false,
-                    tick: [UIA_CheckBoxControlTypeId, UIA_RadioButtonControlTypeId].contains(&kind),
-                    text: [UIA_EditControlTypeId, UIA_ComboBoxControlTypeId].contains(&kind),
-                    name: name.chars().take(120).collect(),
-                    bounds: Rect {
-                        x: r.left,
-                        y: r.top,
-                        width: (r.right - r.left).max(0) as u32,
-                        height: (r.bottom - r.top).max(0) as u32,
-                    },
-                };
-                return Some((control, element));
-            }
-            element = walker.GetParentElementBuildCache(&element, cache).ok()?;
-        }
-        None
+        Some((window, element))
     }
+}
+
+fn element_area(window: HWND) -> i64 {
+    let mut r = windows::Win32::Foundation::RECT::default();
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(window, &mut r) }.map_or(0, |_| i64::from(r.right - r.left) * i64::from(r.bottom - r.top))
+}
+
+/// What a page wrote on something that it made clickable itself, as in `made_clickable`.
+unsafe fn words_in(automation: &IUIAutomation, cache: &IUIAutomationCacheRequest, element: &IUIAutomationElement) -> String {
+    let words = || -> Result<Vec<String>> {
+        unsafe {
+            let text = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_TextControlTypeId.0.into())?;
+            let found = element.FindAllBuildCache(TreeScope_Descendants, &text, cache)?;
+            (0..found.Length()?.min(40)).map(|i| found.GetElement(i)?.CachedName().map(|name| name.to_string())).collect()
+        }
+    };
+    words().unwrap_or_default().into_iter().filter(|text| speaks(text)).take(4).collect::<Vec<_>>().join(", ")
 }
 
 /// Whether the front window was read since the newest picture, whatever came out of it.
@@ -424,7 +771,7 @@ impl Reader {
             addresses.AddProperty(UIA_ValueValuePropertyId)?;
             let mut kinds: Vec<_> = CLICKED
                 .iter()
-                .chain([&UIA_TextControlTypeId, &UIA_SliderControlTypeId])
+                .chain([&UIA_TextControlTypeId, &UIA_SliderControlTypeId, &UIA_DataItemControlTypeId, &UIA_HeaderItemControlTypeId])
                 .map(|kind| {
                     automation
                         .CreatePropertyCondition(UIA_ControlTypePropertyId, &kind.0.into())
@@ -484,6 +831,7 @@ impl Reader {
             let mut lists: Vec<Rect> = Vec::new();
             let mut loose: Vec<(Control, u64)> = Vec::new();
             let mut boxes: Vec<usize> = Vec::new();
+            let mut fields: Vec<Rect> = Vec::new();
             let mut sliders: Vec<(Rect, String, [f64; 3], u64)> = Vec::new();
             let whole = top.CurrentBoundingRectangle().map_or(0, |r| i64::from(r.right - r.left) * i64::from(r.bottom - r.top));
             let mut largest = 0;
@@ -501,16 +849,28 @@ impl Reader {
                     continue;
                 }
                 let kind = element.CachedControlType();
-                if kind.as_ref().is_ok_and(|kind| *kind == UIA_TextControlTypeId) {
+                // A browser names the words in a table only as the name of their cell. Without them the
+                // model had to read every table from the picture, and no row could be told from another.
+                let cell = kind.as_ref().is_ok_and(|kind| [UIA_DataItemControlTypeId, UIA_HeaderItemControlTypeId].contains(kind));
+                if cell && !browser_like {
+                    continue;
+                }
+                if cell || kind.as_ref().is_ok_and(|kind| *kind == UIA_TextControlTypeId) {
                     let text = name.to_string();
                     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
                     if !text.is_empty() && texts.len() < TEXTS {
+                        if text.chars().count() > 80 {
+                            drops.long.push((texts.len(), text.chars().take(PARAGRAPH).collect()));
+                        }
                         texts.push((
                             text.chars().take(80).collect(),
                             Rect { x: r.left, y: r.top, width: width as u32, height: height as u32 },
                         ));
                     }
-                    continue;
+                    // A cell or a whole row can be something to click as well.
+                    if !(cell && invokes(&element)) {
+                        continue;
+                    }
                 }
                 if kind.as_ref().is_ok_and(|kind| *kind == UIA_SliderControlTypeId) {
                     let bounds = Rect { x: r.left, y: r.top, width: width as u32, height: height as u32 };
@@ -552,6 +912,12 @@ impl Reader {
                 if name.is_empty() && kind.as_ref().is_ok_and(|kind| [UIA_CheckBoxControlTypeId, UIA_RadioButtonControlTypeId].contains(kind)) {
                     boxes.push(controls.len());
                 }
+                if kind.as_ref().is_ok_and(|kind| *kind == UIA_EditControlTypeId) {
+                    fields.push(Rect { x: r.left, y: r.top, width: width as u32, height: height as u32 });
+                }
+                if !bar && kind.as_ref().is_ok_and(|kind| selected(&element, *kind)) {
+                    drops.picked.push(Rect { x: r.left, y: r.top, width: width as u32, height: height as u32 });
+                }
                 if !enabled(&element) {
                     drops.locked.push(Rect { x: r.left, y: r.top, width: width as u32, height: height as u32 });
                 }
@@ -573,8 +939,15 @@ impl Reader {
                     },
                 });
             }
-            // The largest is the page itself.
-            drops.inner = scrolls.into_iter().filter(|(at, _)| at.height >= 40 && i64::from(at.width) * i64::from(at.height) < largest).collect();
+            // The largest is the page itself, unless it is only a list at the side of one that does
+            // not scroll. A list of messages that was at its end was called a page seen in full.
+            let size = |at: &Rect| i64::from(at.width) * i64::from(at.height);
+            if largest * 2 < whole {
+                page = None;
+                largest = i64::MAX;
+            }
+            drops.sheet = scrolls.iter().map(|(at, _)| *at).find(|at| size(at) == largest);
+            drops.inner = scrolls.into_iter().filter(|(at, _)| at.height >= 40 && size(at) < largest).collect();
             for index in boxes {
                 controls[index].name = format!("box: {}", beside(&controls[index].bounds, &texts));
             }
@@ -586,6 +959,18 @@ impl Reader {
                     ids.remove(index);
                     states.remove(index);
                 }
+            }
+            // The numbers of the entries above are not needed any more.
+            for index in under_a_field(&controls, &fields).into_iter().rev() {
+                // In a list that opened over the field the box is on top.
+                let (x, y) = aim::center(&controls[index].bounds);
+                let there = innermost(&self.automation, &self.cache, POINT { x, y }).and_then(|(_, element)| element.CurrentControlType().ok());
+                if there.is_some_and(|kind| [UIA_CheckBoxControlTypeId, UIA_RadioButtonControlTypeId].contains(&kind)) {
+                    continue;
+                }
+                controls.remove(index);
+                ids.remove(index);
+                states.remove(index);
             }
             for (control, id) in made_clickable(&controls, loose, &texts) {
                 if controls.len() < MOST as usize {
@@ -637,128 +1022,17 @@ unsafe fn invokes(element: &IUIAutomationElement) -> bool {
     unsafe { element.GetCachedPropertyValue(UIA_IsInvokePatternAvailablePropertyId) }.is_ok_and(|value| bool::try_from(&value).unwrap_or(false))
 }
 
-/// Not only a sign such as a star.
-fn speaks(text: &str) -> bool {
-    text.chars().any(char::is_alphanumeric)
-}
-
-fn within_of(outer: &Rect, inner: &Rect) -> bool {
-    aim::contains(outer, aim::center(inner))
-}
-
-/// The words in the line of a box that has no name of its own, up to the third.
-fn beside(bounds: &Rect, texts: &[listing::Words]) -> String {
-    const FAR: i32 = 400;
-    let (right, slack) = (bounds.x + bounds.width as i32, bounds.height as i32 / 2);
-    let mut near: Vec<_> = texts
-        .iter()
-        .filter(|(text, at)| {
-            if !speaks(text) {
-                return false;
-            }
-            let middle = at.y + at.height as i32 / 2;
-            at.x >= right - 4 && at.x - right < FAR && middle >= bounds.y - slack && middle <= bounds.y + bounds.height as i32 + slack
-        })
-        .collect();
-    near.sort_by_key(|(_, at)| (at.x - right).max(0) + (at.y + at.height as i32 / 2 - bounds.y - bounds.height as i32 / 2).abs());
-    near.truncate(3);
-    near.sort_by_key(|(_, at)| (at.y / 8, at.x));
-    near.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(", ")
-}
-
-const NO_WORDS: &str = "(clickable, without words)";
 const SLIDERS: usize = 40;
 
 /// What a slider is set to, its least and its most. None for one that does not tell.
 fn range(element: &IUIAutomationElement) -> Option<[f64; 3]> {
-    let number = |id| f64::try_from(&unsafe { element.GetCachedPropertyValueEx(id, true) }.ok()?).ok().filter(|n| n.is_finite());
+    range_of(|id| f64::try_from(&unsafe { element.GetCachedPropertyValueEx(id, true) }.ok()?).ok())
+}
+
+fn range_of(value: impl Fn(UIA_PROPERTY_ID) -> Option<f64>) -> Option<[f64; 3]> {
+    let number = |id| value(id).filter(|n| n.is_finite());
     let range = [number(UIA_RangeValueValuePropertyId)?, number(UIA_RangeValueMinimumPropertyId)?, number(UIA_RangeValueMaximumPropertyId)?];
     (range[1] < range[2]).then_some(range)
-}
-
-/// A slider is clicked at its handle: anywhere else, the click would change it.
-fn slider(bounds: &Rect, name: &str, [now, least, most]: [f64; 3], texts: &[listing::Words]) -> Option<Control> {
-    let (long, short) = (bounds.width.max(bounds.height), bounds.width.min(bounds.height));
-    let share = ((now - least) / (most - least)).clamp(0.0, 1.0);
-    // Some pages call only the handle a slider.
-    let at = if long * 2 < short * 5 {
-        *bounds
-    } else {
-        let way = (f64::from(long - short) * if bounds.width >= bounds.height { share } else { 1.0 - share }).round() as i32;
-        let (x, y) = if bounds.width >= bounds.height { (bounds.x + way, bounds.y) } else { (bounds.x, bounds.y + way) };
-        Rect { x, y, width: short, height: short }
-    };
-    let number = |n: f64| format!("{}", (n * 100.0).round() / 100.0);
-    let label = if speaks(name) { name.trim().to_owned() } else { before(bounds, texts) };
-    let label = if label.is_empty() { label } else { format!(": {label}") };
-    let name = format!("{}{} ({} to {}){label}", listing::SLIDER, number(now), number(least), number(most));
-    Some(Control { opens: false, tick: false, text: false, name: name.chars().take(120).collect(), bounds: at })
-}
-
-/// The words left of a slider in its line, or right above it.
-fn before(bounds: &Rect, texts: &[listing::Words]) -> String {
-    // Across a wide page on a screen with many pixels. Nearer words in the line go first anyway.
-    const FAR: i32 = 2400;
-    let middle = |r: &Rect| r.y + r.height as i32 / 2;
-    let slack = (bounds.height as i32).max(28);
-    let line: Vec<_> = texts
-        .iter()
-        .filter(|(text, at)| speaks(text) && at.x + at.width as i32 <= bounds.x + 4 && bounds.x - at.x < FAR && (middle(at) - middle(bounds)).abs() <= slack)
-        .collect();
-    // The nearest words may be the small print under a heading: that one stands above them.
-    let nearest = line.iter().max_by_key(|(_, at)| at.x + at.width as i32).map(|(_, at)| at.x);
-    let left = line.iter().filter(|(_, at)| nearest.is_some_and(|x| (at.x - x).abs() < 8)).min_by_key(|(_, at)| at.y).copied();
-    let above = || {
-        texts
-            .iter()
-            .filter(|(text, at)| speaks(text) && at.y < bounds.y && bounds.y - at.y - at.height as i32 <= 40 && at.x < bounds.x + bounds.width as i32 && at.x + at.width as i32 > bounds.x)
-            .max_by_key(|(_, at)| at.y)
-    };
-    left.or_else(above).map(|(text, _)| text.clone()).unwrap_or_default()
-}
-
-/// Rows, tiles and words that a page made clickable without a button or a link. Windows knows that
-/// they can be pressed, but not as what. Their name is what is written in them.
-fn made_clickable(controls: &[Control], mut loose: Vec<(Control, u64)>, texts: &[listing::Words]) -> Vec<(Control, u64)> {
-    let area = |bounds: &Rect| i64::from(bounds.width) * i64::from(bounds.height);
-    // Inside a button or link its words count as clickable too, and around several controls it is layout.
-    loose.retain(|(one, _)| {
-        // And where something else lies over its middle, such as a bar above a list, a click would hit that.
-        !controls.iter().any(|control| within_of(&control.bounds, &one.bounds))
-            && controls.iter().filter(|control| within_of(&one.bounds, &control.bounds)).count() <= HOLDS
-    });
-    loose.sort_by_key(|(one, _)| std::cmp::Reverse(area(&one.bounds)));
-    let mut kept: Vec<(Control, u64)> = Vec::new();
-    for (mut one, id) in loose {
-        if one.name.trim().is_empty() {
-            let inside: Vec<_> = texts.iter().filter(|(_, at)| within_of(&one.bounds, at)).collect();
-            let plain = !inside.iter().any(|(text, _)| speaks(text));
-            one.name = inside.iter().filter(|(text, _)| plain || speaks(text)).take(4).map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(", ");
-        }
-        if one.name.trim().is_empty() {
-            // A dot on a picture, a cross or an icon. Larger ones without words are a background.
-            const SIGN: std::ops::RangeInclusive<u32> = 6..=120;
-            if !SIGN.contains(&one.bounds.width) || !SIGN.contains(&one.bounds.height) {
-                continue;
-            }
-            one.name = NO_WORDS.into();
-            // A switch that a page drew itself stands at the end of the line that says what it is for.
-            if one.bounds.width * 10 > one.bounds.height * 13 {
-                let label = before(&one.bounds, texts);
-                if !label.is_empty() {
-                    one.name += &format!(": {label}");
-                }
-            }
-        }
-        // The words of a row are the row. Something else in it, such as a star or a cross, is not.
-        let words = texts.iter().any(|(text, at)| *at == one.bounds && speaks(text));
-        if words && kept.iter().any(|(outer, _)| within_of(&outer.bounds, &one.bounds)) {
-            continue;
-        }
-        kept.push((one, id));
-    }
-    kept.sort_by_key(|(one, _)| (one.bounds.y, one.bounds.x));
-    kept
 }
 
 /// Which entries of an open drop-down list are not in its visible part. Windows gives them a place
@@ -840,6 +1114,12 @@ fn enabled(element: &IUIAutomationElement) -> bool {
     unsafe { element.GetCachedPropertyValue(UIA_IsEnabledPropertyId) }.ok().and_then(|value| bool::try_from(&value).ok()).unwrap_or(true)
 }
 
+/// Whether an entry that can be selected is: a file, a row or a branch. Of the tabs one always is.
+fn selected(element: &IUIAutomationElement, kind: UIA_CONTROLTYPE_ID) -> bool {
+    [UIA_ListItemControlTypeId, UIA_TreeItemControlTypeId, UIA_DataItemControlTypeId].contains(&kind)
+        && unsafe { element.GetCachedPropertyValueEx(UIA_SelectionItemIsSelectedPropertyId, true) }.ok().and_then(|value| bool::try_from(&value).ok()) == Some(true)
+}
+
 /// Whether a switch, tick box or round button is on, where the program tells.
 fn state(element: &IUIAutomationElement, kind: UIA_CONTROLTYPE_ID) -> Option<bool> {
     let round = kind == UIA_RadioButtonControlTypeId;
@@ -882,6 +1162,67 @@ mod tests {
     use super::*;
 
     /// Asks about 60 places of whatever is on the screen. Moves nothing and tells no names.
+    #[test]
+    fn a_blank_in_an_invisible_field_is_no_text() {
+        assert!(takes_only_text("Mira") && takes_only_text(" 42\n"));
+        for other in ["", " ", "\u{200b}", "\u{feff}\n", "See \u{fffc} here"] {
+            assert!(!takes_only_text(other), "{other:?}");
+        }
+    }
+
+    /// WATCH=<seconds>: reads the page in front twice and says what is different. The number of things
+    /// is told, and on our own practice pages with DESKPILOT_NAMES=1 also what they are.
+    /// What Windows finds at a place, from the inside to the outside. For looking into a page.
+    #[test]
+    #[ignore = "looks at the real screen"]
+    fn what_is_there() {
+        let _pixels = PhysicalPixels::enter();
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let (automation, walker, cache) = &last_look_tools().unwrap();
+            let mut points: Vec<(String, POINT)> = std::env::var("AT").unwrap_or_default().split(' ').filter_map(|at| at.split_once(',')).map(|(x, y)| (format!("{x},{y}"), POINT { x: x.parse().unwrap(), y: y.parse().unwrap() })).collect();
+            let field = automation.GetFocusedElementBuildCache(cache).unwrap();
+            let r = field.CachedBoundingRectangle().unwrap();
+            points.push((format!("middle of the field with the keyboard, id {}", identity(&field)), POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }));
+            for (what, point) in points {
+                println!("at {what}:");
+                let Some((_, mut element)) = innermost(automation, cache, point) else { continue };
+                for _ in 0..7 {
+                    let r = element.CachedBoundingRectangle().unwrap_or_default();
+                    println!("  kind {} {:?} {},{} {}x{} invokes {} id {}", element.CachedControlType().unwrap().0, element.CachedName().map(|n| n.to_string().chars().take(40).collect::<String>()).unwrap_or_default(), r.left, r.top, r.right - r.left, r.bottom - r.top, invokes(&element), identity(&element));
+                    let Ok(parent) = walker.GetParentElementBuildCache(&element, cache) else { break };
+                    element = parent;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "looks at the real screen"]
+    async fn the_page_is_compared_with_itself() {
+        let _pixels = PhysicalPixels::enter();
+        let seconds = std::env::var("WATCH").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
+        let points: Vec<(i32, i32)> = std::env::var("AT").ok().as_deref().and_then(|at| at.split_once(',')).map(|(x, y)| (x.parse().unwrap(), y.parse().unwrap())).into_iter().collect();
+        let names = std::env::var_os("DESKPILOT_NAMES").is_some();
+        let _ = sight(points.clone()).await;
+        let start = std::time::Instant::now();
+        let before = sight(points.clone()).await;
+        println!("{} ms", start.elapsed().as_millis());
+        let Some(before) = before else { return println!("cannot be read") };
+        println!("{} things, under {:?}, keyboard {:?}, slider {:?}", before.parts.len(), before.under, before.keyboard, slider_in_use().await);
+        println!("text box: {} {:?}", in_text_box().await, crate::diary::rest().last());
+        if names {
+            before.parts.iter().for_each(|part| println!("  {part:?}"));
+        }
+        tokio::time::sleep(Duration::from_secs(seconds)).await;
+        let Some(now) = sight(points).await else { return println!("cannot be read any more") };
+        println!("with the mouse: {:?}", crate::desktop::sight::differs(&before, &now, false));
+        println!("with keys: {:?}", crate::desktop::sight::differs(&before, &now, true));
+        if names {
+            before.parts.iter().zip(&now.parts).filter(|(a, b)| a != b).for_each(|(a, b)| println!("  {a:?}\n  -> {b:?}"));
+        }
+    }
+
     #[tokio::test]
     #[ignore = "looks at the real screen"]
     async fn the_last_look_is_quick() {
@@ -935,6 +1276,80 @@ mod tests {
         assert!(made_clickable(&many, vec![(control("", at(0, 0, 400, 400)), 1)], &texts).is_empty());
     }
 
+    /// The words in a table are the names of its cells. On 2026-12-27 they were not read at all, so
+    /// the rows had no number, and a model opened the row above the one it wanted seven times.
+    #[test]
+    fn a_row_of_a_table_is_one_thing_to_click() {
+        let at = |x, y, width, height| Rect { x, y, width, height };
+        let area = |name: &str, bounds, id| (Control { name: name.into(), bounds, text: false, opens: false, tick: false }, id);
+        let mut texts = Vec::new();
+        let mut loose = Vec::new();
+        for (row, cells) in [["Olga Weiss", "Aachen", "825"], ["Rosa Adler", "Aachen", "12"]].iter().enumerate() {
+            let y = 100 + row as i32 * 40;
+            loose.push(area("", at(10, y, 900, 40), row as u64));
+            for (column, text) in cells.iter().enumerate() {
+                texts.push(((*text).to_owned(), at(10 + column as i32 * 300, y, 300, 40)));
+            }
+        }
+        // One cell can be clicked by itself as well, which is the same as the row.
+        loose.push(area("Rosa Adler", texts[3].1, 9));
+        let found = made_clickable(&[], loose, &texts);
+        let shown: Vec<_> = found.iter().map(|(one, id)| (one.name.as_str(), *id, aim::center(&one.bounds).1)).collect();
+        assert_eq!(shown, [("Olga Weiss, Aachen, 825", 0, 120), ("Rosa Adler, Aachen, 12", 1, 160)]);
+        // Without a row around them each cell is a thing of its own.
+        let found = made_clickable(&[], vec![area("Olga Weiss", texts[0].1, 1), area("825", texts[2].1, 2)], &texts);
+        assert_eq!(found.len(), 2);
+    }
+
+    /// In a calendar a click on an event opens it, and one beside it in the same day makes a new one.
+    #[test]
+    fn an_event_is_chosen_and_not_the_day_it_is_in() {
+        let at = |x, y, width, height| Rect { x, y, width, height };
+        let words = |text: &str, bounds| (text.to_owned(), bounds);
+        let area = |bounds, id| (Control { name: String::new(), bounds, text: false, opens: false, tick: false }, id);
+        let texts = [
+            words("Team lunch", at(110, 304, 70, 16)),
+            words("12:00", at(110, 322, 30, 16)),
+            words("Budget review", at(310, 204, 80, 16)),
+            words("One to one", at(310, 504, 70, 16)),
+        ];
+        let (one, two) = (at(100, 100, 180, 600), at(300, 100, 180, 600));
+        let loose = vec![area(one, 1), area(two, 2), area(at(104, 300, 172, 44), 3), area(at(304, 200, 172, 24), 4), area(at(304, 500, 172, 24), 5)];
+        let found = made_clickable(&[], loose, &texts);
+        let shown: Vec<_> = found.iter().map(|(one, id)| (one.name.as_str(), *id, aim::center(&one.bounds))).collect();
+        assert!(shown.contains(&("Team lunch, 12:00", 3, (190, 322))), "{shown:?}");
+        assert!(!shown.iter().any(|(_, id, _)| *id == 1), "{shown:?}");
+        // The day with two events is clicked at the first one, not between them.
+        assert!(shown.contains(&("Budget review, One to one", 2, aim::center(&texts[2].1))), "{shown:?}");
+        assert!(shown.contains(&("One to one", 5, (390, 512))), "{shown:?}");
+    }
+
+    /// A list under a search field, scrolled so that the field lies over its first line.
+    #[test]
+    fn a_line_half_under_a_field_is_clicked_where_it_is_in_sight() {
+        let at = |x, y, width, height| Rect { x, y, width, height };
+        let words = |text: &str, bounds| (text.to_owned(), bounds);
+        let line = |name: &str, y, tick| Control { name: name.into(), bounds: at(if tick { 20 } else { 10 }, y, if tick { 14 } else { 300 }, if tick { 14 } else { 58 }), text: false, opens: false, tick };
+        let field = Control { name: "Search".into(), bounds: at(20, 100, 220, 30), text: true, opens: false, tick: false };
+        // The second line of words is clear of the field, then not.
+        for (top, seen) in [(92, true), (80, false)] {
+            let texts = [words("Budget Kitchen", at(60, top + 8, 90, 18)), words("Soup for a week", at(60, top + 46, 90, 18)), words("Next", at(60, top + 70, 90, 18))];
+            let named = [field.clone(), line("box: Budget Kitchen", top + 22, true), line("box: Next", top + 80, true)];
+            assert_eq!(under_a_field(&named, &[field.bounds]), [1], "the box of the second line is free");
+            assert!(under_a_field(&named, &[at(0, 0, 900, 700)]).is_empty(), "a text with boxes in it");
+            let found = made_clickable(&named[..1], vec![(line("", top, false), 7)], &texts);
+            if seen {
+                assert_eq!((found[0].0.name.as_str(), found[0].0.bounds), ("Budget Kitchen, Soup for a week", texts[1].1));
+            } else {
+                assert!(found.is_empty(), "{found:?}");
+            }
+        }
+        // A button with some space around it that was made clickable as well is one thing.
+        let button = Control { name: "Save".into(), bounds: at(30, 220, 60, 24), ..field };
+        let around = Control { name: String::new(), bounds: at(10, 200, 100, 64), ..button.clone() };
+        assert!(made_clickable(&[button], vec![(around, 1)], &[words("Save", at(40, 224, 40, 16))]).is_empty());
+    }
+
     #[test]
     fn a_slider_is_named_by_its_value_and_clicked_at_its_handle() {
         let at = |x, y, width, height| Rect { x, y, width, height };
@@ -942,6 +1357,10 @@ mod tests {
         let texts = [words("Volume", at(300, 190, 60, 20)), words("Applies to this computer only.", at(300, 212, 200, 16)), words("35%", at(870, 196, 30, 20)), words("Balance", at(300, 260, 60, 20))];
         let found = slider(&at(600, 200, 240, 16), "", [35.0, 0.0, 100.0], &texts).unwrap();
         assert_eq!((found.name.as_str(), found.bounds), ("slider at 35 (0 to 100): Volume", at(678, 200, 16, 16)));
+        // The number stands right behind the name, above the slider, as in a photo editor.
+        let above = [words("Contrast", at(600, 230, 60, 20)), words("-15", at(664, 230, 24, 20))];
+        assert_eq!(slider(&at(600, 256, 240, 16), "", [-15.0, -50.0, 50.0], &above).unwrap().name, "slider at -15 (-50 to 50): Contrast");
+        assert!(only_a_value("35%") && only_a_value("\u{2212}15 px") && !only_a_value("Bass") && !only_a_value("3 stars"));
         let end = |now| slider(&at(600, 200, 240, 16), "Loudness", [now, 0.0, 1.0], &[]).unwrap();
         assert_eq!((end(0.0).bounds.x, end(1.0).bounds.x, end(7.0).bounds.x), (600, 824, 824));
         assert_eq!(end(0.255).name, "slider at 0.26 (0 to 1): Loudness");

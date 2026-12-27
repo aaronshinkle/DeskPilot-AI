@@ -117,6 +117,48 @@ pub fn list_name(service: &str, model: &str) -> String {
     format!("{vendor}/{model}")
 }
 
+/// When a model came out, in seconds since 1970, if it can do the work: see pictures and use tools.
+/// Otherwise 0. Variants such as ":batch" answer too late or are the same model again, and "~" names
+/// only point to another one.
+fn fresh(m: &Value) -> i64 {
+    let id = m["id"].as_str().unwrap_or_default();
+    let has = |list: &Value, word: &str| list.as_array().is_some_and(|l| l.iter().any(|x| x == word));
+    let fits = !id.contains(':')
+        && !id.starts_with('~')
+        && crate::text::slug(id)
+        && has(&m["architecture"]["input_modalities"], "image")
+        && has(&m["supported_parameters"], "tools");
+    if fits { m["created"].as_f64().unwrap_or(0.0) as i64 } else { 0 }
+}
+
+/// Name and note of the newest models that the built-in list does not have yet, newest first.
+/// `now` in seconds since 1970.
+pub fn new_models(bytes: &[u8], now: i64) -> Vec<(String, String)> {
+    const DAYS: i64 = 60;
+    const MOST: usize = 12;
+    let list = serde_json::from_slice::<Value>(bytes).unwrap_or_default();
+    let known = |id: &str| catalog::MODELS.iter().any(|m| m.slug == id);
+    let mut new: Vec<_> = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| Some((m["n"].as_i64()?, m["id"].as_str()?, m)))
+        .filter(|(at, id, _)| *at > now - DAYS * 86_400 && !known(id))
+        .collect();
+    new.sort_by_key(|(at, _, _)| std::cmp::Reverse(*at));
+    let price = |v: &Value| format!("${:.2}", v.as_f64().unwrap_or(0.0) * 1e6);
+    let note = |at: i64, m: &Value| {
+        let days = (now - at).max(0) / 86_400;
+        let age = match days {
+            0 => "New today".to_owned(),
+            1 => "New since yesterday".to_owned(),
+            n => format!("New, {n} days old"),
+        };
+        format!("{age}, not tried yet ({}/{})", price(&m["p"]), price(&m["c"]))
+    };
+    new.into_iter().take(MOST).map(|(at, id, m)| (id.to_owned(), note(at, m))).collect()
+}
+
 /// What is kept of OpenRouter's public model list. The same file as on Windows.
 #[derive(Default)]
 pub struct ModelList(HashMap<String, String>);
@@ -134,7 +176,9 @@ impl ModelList {
             .filter(|m| m["id"].is_string() && m["pricing"].is_object())
             .map(|m| {
                 let price = &m["pricing"];
-                json!({"id":m["id"],"p":number(&price["prompt"]),"c":number(&price["completion"]),"e":levels(m)})
+                let paid = |key: &str| number(&price[key]);
+                let reused = paid("input_cache_read").or_else(|| paid("prompt"));
+                json!({"id":m["id"],"p":paid("prompt"),"c":paid("completion"),"r":reused,"e":levels(m),"n":fresh(m)})
             })
             .collect();
         (!slim.is_empty()).then(|| Value::from(slim).to_string().into_bytes())
@@ -232,7 +276,7 @@ mod tests {
         ]});
         let bytes = ModelList::shrink(&answer).unwrap();
         let first = &serde_json::from_slice::<Value>(&bytes).unwrap()[0];
-        assert_eq!(*first, json!({"id":"a/b","p":1e-6,"c":5e-6,"e":"low,high"}));
+        assert_eq!(*first, json!({"id":"a/b","p":1e-6,"c":5e-6,"r":1e-6,"e":"low,high","n":0}));
         let list = ModelList::read(&bytes);
         assert_eq!(list.levels("a/b"), Some("low,high"));
         assert_eq!(list.levels("a/b:free"), Some("low,high"));
@@ -244,5 +288,33 @@ mod tests {
         for bad in [json!({}), json!({"error":"x"}), json!({"data":[]})] {
             assert!(ModelList::shrink(&bad).is_none());
         }
+    }
+
+    #[test]
+    fn new_models_are_offered_when_they_can_do_the_work() {
+        const DAY: i64 = 86_400;
+        let now = 1_800_000_000;
+        let model = |id: &str, age: i64, sees: &str, takes: &str| {
+            json!({"id":id,"created":now - age * DAY,"pricing":{"prompt":"0.0000003","completion":"0.0000012","input_cache_read":"0.0000001"},
+                "architecture":{"input_modalities":["text", sees]},"supported_parameters":["temperature", takes]})
+        };
+        let answer = json!({"data":[
+            model("a/older", 20, "image", "tools"),
+            model("a/newest", 0, "image", "tools"),
+            model("a/newest:batch", 0, "image", "tools"),
+            model("~a/latest", 0, "image", "tools"),
+            model("a/blind", 1, "audio", "tools"),
+            model("a/no-hands", 1, "image", "logprobs"),
+            model("a/old", 61, "image", "tools"),
+            model(catalog::MODELS[0].slug, 1, "image", "tools"),
+        ]});
+        let bytes = ModelList::shrink(&answer).unwrap();
+        let new = new_models(&bytes, now);
+        assert_eq!(new.iter().map(|m| m.0.as_str()).collect::<Vec<_>>(), ["a/newest", "a/older"]);
+        assert_eq!(new[0].1, "New today, not tried yet ($0.30/$1.20)");
+        assert_eq!(new[1].1, "New, 20 days old, not tried yet ($0.30/$1.20)");
+        assert!(new_models(b"{broken", now).is_empty());
+        // The list of an older version has no dates.
+        assert!(new_models(br#"[{"id":"a/b","p":1,"c":1,"e":""}]"#, now).is_empty());
     }
 }

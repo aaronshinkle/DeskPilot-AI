@@ -1,10 +1,10 @@
-# DeskPilot AI developer handoff (0.7.0.64 preview)
+# DeskPilot AI developer handoff (0.7.0.68 preview)
 
 **Something went wrong and you want to know why? Read [DEBUGGING.md](DEBUGGING.md) first.** It works without this file.
 
 Everything you need to build, test and improve DeskPilot AI. Read `README.md` first for what the program does.
 
-**Status (2026-12-27):** 0.7.0.64 is the newest Windows build. It is installed on the owner's PC and in the owner's Dropbox. All 1,576 engine and library tests and the window tests in both themes pass, and stops of a real spoken session were timed with the real microphone. The new voice rules were tested with simulated words only, not with a voice. The ChatGPT plan was tried with the real Codex program and sign-in, but the owner's limit was used up, so no real task has run on it yet. The last practice tasks with a real AI model were with 0.7.0.42. Several features have never been tried with a real AI model or on other hardware; see section 10 before you rely on them. Quick clicks (section 5g) are on at the owner's with a real Google key. The Linux version is a separate test build; see section 14.
+**Status (2026-12-27):** 0.7.0.68 is the newest Windows build. It is installed on the owner's PC and in the owner's Dropbox. All 1,620 engine and library tests and the window tests in both themes pass, and stops of a real spoken session were timed with the real microphone. The new voice rules were tested with simulated words only, not with a voice. The ChatGPT plan was tried with the real Codex program and sign-in, but the owner's limit was used up, so no real task has run on it yet. The last practice tasks with a real AI model were with 0.7.0.42. Several features have never been tried with a real AI model or on other hardware; see section 10 before you rely on them. Quick clicks (section 5g) are on at the owner's with a real Google key. The Linux version is a separate test build; see section 14.
 
 **If you have ten minutes:** read sections 1, 5, 6 and 10. If you are picking up the work, also read section 15.
 
@@ -1071,6 +1071,250 @@ Nine everyday tasks (form, mail, sheet, shop, calendar, handbook, settings, file
 | 0.7.0.64 | 1 | 100 | without notes; form 100, mail 100, sheet 100, shop 100, calendar 100, handbook 100, settings 100, files 100, course 100 |
 
 DeskPilot was improved on these nine tasks, so they favor it. The four tasks it has never seen (trip, board, photo, clients) were not played yet, and neither were the games with 0.7.0.62 or newer.
+
+## 5at. Faster steps, half hidden rows, calendars (0.7.0.65)
+
+Found by adding up the time of every step in 21 everyday runs, and by reading the runs that took long.
+
+- **Shorter waits after a click** (`settle.rs`). In the browser in front (`in_a_page`), a click that changed nothing is waited for 500 ms instead of 900 (`QUIET`), and one that changed something small 250 ms instead of 400, at least 120 ms after the last change (`SOON`). In 134 of 134 measured clicks the last small change came within 200 ms. A click into a text field waits 300 ms at most (`FIELD`), on a tick box or drop-down list 500 (`SWITCH`).
+- **Nothing that comes late is missed** (`Early`, `began_soon`, `outdated`). The picture the AI got early is kept. Before its next step, clicks included, the screen is compared once more: after "nothing happened" any change refuses the step, after a small change only a large one. The AI then looks at the new picture. Do not shorten the waits without this check: tried before, the AI worked on the old page. Programs outside the browser keep the full time, because they may show nothing for longer and a second click would start them twice.
+- **Long silent thinking** (`Bounds::thinks` in `bounded.rs`). Five answers of 1,000 took 16% of the whole time, up to 62 s without a word. After eight times the average answer, at least 15 s, the request is stopped and asked again. (By the slowest answer it was 46 s after one slow one.)
+- **Rows half under a bar** (`in_sight`, `under_a_field` in `win32/controls.rs`). A list was scrolled so that the search field lay over its first row. The row was left out, but its tick box was offered, and 20 clicks went into the search field. Now the row is clicked at the words that are clear of the bar, and a tick box under a one-line field is not offered.
+- **The day and the event in it** (`made_clickable`, `on_words`). A page made a whole day of a calendar clickable, and it got the name of the only event in it. The event was dropped as a duplicate, and the click in the empty middle made a new event each time. Now the inner one is kept, and a large area is clicked on its words when its middle is empty.
+- **The same clicks without an effect** (`useless` in `circle.rs`). The warning about circles only came when a click had changed something. Now it also comes when three clicks on the same thing, or two in turn, did nothing.
+- **Steps that could come together** (`alone` in `pace.rs`, `known_before` in `listing.rs`). A third of the single clicks went to something that had been in the list one picture earlier. The AI is reminded of that the 2nd, 6th, 10th time.
+- **Slow animations on a busy PC** (`bursts` in `settle.rs`): once seen, an animation stays one until the wait ends.
+- **Long circles** (`Known` in `circle.rs`). Ten messages were opened eight times over until the time was up: `rounds` sees eight clicks at most, in the same order. Now seven clicks in a row on at least five things that all showed what they had shown before are enough, in any order. Something new in between starts the count again.
+- **Dead places** (`nothing_there` in `again.rs`). Sixty clicks went to a line of text that was no link. From the third click in vain at the same place on, the AI is told that nothing can be clicked there.
+- **Delete in a text box** (`rubs_out`, `in_text_box`, `keyboard_in_text`). The user decided on 27 December 2026 that Delete alone needs no question where it only takes text away. That is only so when Windows says that the keyboard is in a text box in front that can be written in, can be seen and is not empty. An empty or hidden box still asks: spreadsheets and drawing programs in the browser keep the keyboard in one, and there Delete takes away cells or drawings. Shift+Delete and Ctrl+Delete always ask. Backspace uses the same check, besides the old one for classic Windows text boxes.
+- **Sliders in web pages** (`slide.rs`, `slider_in_use`, `keyboard_on_slider`, `only_a_value`). A slider was called by the number beside it, which changes with every key, so it was lost after one step or the slider below it was read instead: 183 s for a picture that MiniSkydive edited in 27 s. After the click Windows is now asked for the slider that has the keyboard, because the arrow keys go to that one and no other. A plain number is no name for a slider any more. Where Windows does not tell, the list is used as before, and names are compared without their numbers.
+- **No picture twice** (`take` in `motion.rs`): a picture that is sent because a voice began is not sent a second time among the pictures of the movement.
+- **New log line**: "Time of this step: aiming, mouse and keys, text before, waiting, text after, comparing". See DEBUGGING.md.
+
+### From an outside review of 0.7.0.64 (all in 0.7.0.65)
+
+- **An approval belongs to what was there when the card came up** (`guard::asked`, `approved`, `names_under`). The name used to be read after the answer, so a button that had changed meanwhile was covered by it, and without a name everything was. Now the names are read before the card is shown, kept with the number of its picture, and a final button with another name needs its own card.
+- **Enter after an entry in a drop-down list only goes into an open list** (`list_open`, `keyboard_in_list`, `pick::chosen`). A list can close by itself while the entry is typed, and then a half written message may have the keyboard. Windows is asked what has it; without a clear yes Enter is left to the AI, and its own Enter is not swallowed. The log says "The keyboard is in: ..." with the control type numbers of Windows.
+- **A drag is checked where it begins** (`Primitive::Drag`, `final_under`), because a short one on a button is a click. Holding is checked after the look of the thing was learned, not before.
+- **The button goes down and up at the right place** (`stay_at` in `driver.rs`). Windows presses where the mouse really is. When the user moves it in the last moment, it is put back first. The task never stops because of that.
+- **Pressing through Windows** (`press`): only the same name and the same kind of control, so a tick box called Send that became a button is not pressed. "Greyed out" and "gone" count as not pressed.
+- **The card "Heard, but not done"** keeps its phrase while the mouse is on it, and a click within 0.8 s after the phrase changed is not taken.
+- Not changed, on purpose: round choices keep the exception for "send" (the user decided so), and a long name still counts by its first two words, because answers and headlines are long too.
+- Not done: Escape instead of going back when a drop is refused. Escape is also the stop key.
+
+### Scores around 0.7.0.65
+
+Everyday tasks, 0 to 100 each, `deepseek/deepseek-v4.1-flash`, 300 s per task (course 480 s), a test build that types short texts without asking. One round each, so a few points or seconds are chance.
+
+The nine known tasks. DeskPilot was improved on these, so they favor it.
+
+| Task | 0.7.0.64 | 0.7.0.65 while it was built |
+|---|---|---|
+| form | 100, 65 s | 100, 50 s |
+| sheet | 100, 15 s | 100, 12 s |
+| shop | 100, 48 s | 100, 30 s |
+| calendar | 100, 42 s | 100, 29 s |
+| handbook | 100, 40 s | 100, 32 s |
+| settings | 100, 35 s | 100, 29 s |
+| files | 100, 89 s | 100, 79 s |
+| mail | 100, 68 s | 60, then 40, both out of time |
+| course | 100, 139 s | 80 out of time, then 90 in 163 s |
+
+Mail 60 was opening the same messages again and again, mail 40 was a question before the Delete key that nobody answered. Both causes were worked on afterwards. With the finished version mail was played once more: 80 in 69 s, without circles and without a question. Only the star was missing: one was switched on, probably at a neighboring message.
+
+Four tasks that DeskPilot had never seen:
+
+| Task | DeskPilot | MiniSkydive |
+|---|---|---|
+| trip | 100, 19 s | 100, 27 s |
+| photo | 100, 183 s | 100, 27 s |
+| clients | 65, 39 s | 0, pressed Finish at once |
+| board | not counted | not counted |
+
+Photo was slow because sliders could not be set. With the finished version photo was played once more: **100 in 17 s**. In clients the AI looked for the highest amount on page 1 of 2 only. In board the test page itself refused every key in one field; the page is corrected, but board was not played again.
+
+Not played: a full round with the final version (only photo and mail), and the games with 0.7.0.62 or newer.
+
+## 5au. Confirmations that count, and two outside reviews (0.7.0.66)
+
+### The confirmation
+
+On 27 December 2026 the owner pressed Confirm three times in a row and nothing happened: snow fell behind the page. Of nine answers in four days not one had counted. `gate::recheck` compares pixels, and one changed pixel in the window was enough.
+
+- **What counts now** (`desktop/sight.rs`, `still_agreed` in `work.rs`). When the pixels differ, two readings of the page are compared: one from when the card came up, one from after the answer. The same window, the same button (`Thing`: name, identity, place within 12 pixels), and the same words, values, ticks and places of everything on the page. A running clock may go on running by as much as time went by. Two looks, 300 ms apart.
+- **What is still strict.** A page that cannot be read (games, drawings, most programs that are no browser), and Delete or Backspace: there the pixels must be the same, as before.
+- **The late-change rule does not touch an answer** (`settle::due` leaves out pinned steps), or the screen that went on changing would undo it again.
+- **An answer belongs to things, not to names** (`guard.rs`). Two buttons called Remove are two things. If the one that was agreed to is gone, nothing is pressed.
+
+### Faults the reviews found
+
+- **Delete in a text field still asked** in 0.7.0.65. The rule was there, but `LocalDecider` asked a second time because of the word, and the test ran with `NoopDecider`. Now `admission.rs` lets `rubs_out` through, and the test uses `LocalDecider`.
+- **Delete could hit something else than text.** The field is looked at again right before the key (`still_in_text_box`), a held Shift, Ctrl, Alt or Windows key is waited for (`rubbing`), and the field must hold only words: no picture, no table, no blank that a drawing program keeps in an invisible field, and nothing may lie over it.
+- **Windows that lie over the whole screen** (`innermost` in `win32/controls.rs`). LG's display service has one that lets every click through. Automation names that one instead of what is under it. Everything that asks what is at a place must go through `innermost`. On the owner's PC the new check would never have found a text field without it. This only came out in a real browser.
+- **Arrow keys** go only to the slider that was clicked, and it is asked every 20 keys whether that still has the keyboard (`slide.rs`).
+- **Enter after an entry** only when the focused entry begins with what was typed (`list_open(typed)`).
+- **The mouse is put back first, then the place is checked** (`sure_at` in `driver.rs`), not the other way round.
+- **Buttons a page draws itself** are now known to the last look too (`invokes` in `found_at`).
+- **Late changes** are noticed before typing and keys as well, with a picture taken right then, and the AI gets that picture. Before, it was told to look at the new picture and got the old one.
+- **Long names and other languages** (`without_opening`, `final_click`): "Click here to send ..." says late what it does. An opening is taken off, then the first words count.
+- **"Page 1 of 2"** (`pages` in `listing.rs`) is said to the AI, after the highest debt was looked for on the first page only.
+- Smaller: a drop-down list gets its shorter wait; an Enter that was left out on purpose counts as no failure; a stronger model may think for 45 s before it is asked again.
+
+### Not taken over, on purpose
+
+- Ignoring a change of a single block after a click: a number in a shopping cart is one block.
+- A question before a long text is cleared: clearing a field is what it is for. The field is checked instead.
+- The speed ideas of both reviews come as their own version, so that their effect can be measured.
+
+### How to look at a page like the engine does
+
+`cargo test --lib -- --ignored --nocapture the_page_is_compared_with_itself` reads the browser window in front twice, `WATCH` seconds apart, and says what differs. `AT=x,y` is the mouse, `DESKPILOT_NAMES=1` lists everything. `what_is_there` lists what Windows finds at a place, from the inside to the outside. Neither moves the mouse. Use a guest window: a new Edge profile signs itself in with the Windows account.
+
+### Scores around 0.7.0.66
+
+Everyday tasks, 0 to 100 each, `deepseek/deepseek-v4.1-flash`, 300 s per task (course 480 s), a test build that types short texts without asking. One round of everything, then settings three times more, files and mail once more. A few points or seconds are chance.
+
+The nine known tasks. DeskPilot was improved on these, so they favor it.
+
+| Task | 0.7.0.65 (latest round of each) | 0.7.0.66 |
+|---|---|---|
+| form | 100, 67 s | 100, 57 s |
+| sheet | 100, 12 s | 100, 16 s |
+| shop | 100, 37 s | 100, 39 s |
+| calendar | 100, 32 s | 100, 27 s |
+| handbook | 100, 32 s | 100, 27 s |
+| settings | 100, 29 s | 40, 12 s, then 100, 90, 100 in about 33 s |
+| files | 100, 79 s | 94, 101 s, then 100, 115 s |
+| mail | 40, 300 s | 60, 300 s, then 100, 72 s |
+| course | 90, 163 s | 95, 138 s |
+
+The four tasks that DeskPilot was not improved on:
+
+| Task | 0.7.0.65 | 0.7.0.66 |
+|---|---|---|
+| trip | 100, 19 s | 100, 18 s |
+| photo | 100, 17 s | 100, 22 s |
+| clients | 65, 39 s | 100, 59 s |
+| board | 85, 300 s (the page itself was faulty) | 100, 34 s |
+
+What went wrong, all of it slips of the AI: in settings it pressed Finish after the first page although it was asked twice, and in another round it set the brightness as well, which nobody had asked for. In files it cut four of five pictures and was sure that it had all of them. In mail it opened the same messages again and again until the time was up. 0.7.0.67 works on all four.
+
+This version is about safety, not speed: it is neither faster nor slower than 0.7.0.65. Not tested: the press on Confirm itself with something moving on a real page. It is only accepted from a real mouse or keyboard, so no test program can do it.
+
+## 5av. Tables, boxes and fewer answers (0.7.0.67)
+
+### Tables on web pages
+
+A browser does not give the words in a table as texts. They are the *names of the cells* (`DataItem`, `HeaderItem`). DeskPilot never asked for cells, so no table was in its reading: not in the words after a click, not in the lines of a scrolled page, and a row that a page made clickable had no name and was left out of the numbered list. A model knew that it wanted "Olga Weiss, the last row" and opened the row above it seven times.
+
+- `read` in `win32/controls.rs` asks for cells in browsers and takes their names as texts. Other programs are left out: a spreadsheet names its cells A1, B1 and so on.
+- A row that can be clicked is one entry, "Olga Weiss, Aachen, 825" (`made_clickable`).
+
+### Lists in a box of their own
+
+- **The largest thing that scrolls was taken for the page**, also a list at the side of a page that does not scroll. The AI was told "you have seen all of it, its text stands above", although only the first part of the text had been passed on. Now it must cover half of the window (`Drops.sheet`), and everything else is a box (`Drops.inner`).
+- **Every scroll passes on its lines**, not only one that moves 12% of the screen (`shifted` in `work.rs`).
+- **Each box has its own lines** (`in_lines`). Before, a message in the list and the text beside it were one line, which was new after every scroll.
+- A box at its end says that the rest is above.
+- **Entries out of sight are named** (`desktop/shelf.rs`): "Also in this box, but out of sight above: ...". Each box is remembered with its place and length in pixels. When the length changes (something was moved, a search, another folder), what is out of sight is forgotten, because it may not be true any more.
+- **A second control of the same name** (`listing::joined`): when a click in a group goes to something that was the only one of its name in the list of the AI and is not any more, nothing is clicked and the AI chooses again. Ticking a message had brought up a second menu "Move to", and the wrong message was moved. Controls that share a name and have no words beside them are told apart by the button next to them.
+- **A click by its place** gets the name of what is there for the words that are kept (`struck` in `control/work.rs`). Before, the text that such a click brought up was lost once the picture was gone.
+- **[opened]** stands behind an entry that was clicked before in this task (`kin::was_opened`). A model opened the same fourteen messages again and again, although the three it looked for were above them.
+
+### Fewer answers
+
+- **Several entries with one answer** (`seen.rs`): of a click inside a group, up to 900 characters of what it brought up go to the AI. Only the last one is cut short, it is in the picture. Whole paragraphs (`Drops.long`, 700 characters) instead of 80 characters.
+- **Up to six steps** in a group while the numbered list is on (`LISTED` in `block.rs`), because each control is looked for again before it is clicked.
+- **Several actions in one step** (`apart` in `tools.rs`), such as `{"click":..,"type_text":..}`, are taken apart when only one order makes sense. In four of twelve tasks a whole group was refused for that. What is not clear is refused as before. The log says "Step N of the group had this form".
+- **An answer that repeats itself** (`says_again` in `bounded.rs`) is cut and asked again. One went on for 60 seconds and 180,000 characters.
+
+### Shorter waits
+
+Of 2,080 measured clicks, the first change came later than 300 ms in seven. So `QUIET` went from 500 to 330 ms, `SOON` from 250 to 180 ms, and `POLL` from 80 to 30 ms (`settle.rs`). A page that comes later is still noticed before the next step.
+
+### Sliders
+
+A value for a slider that the user did not name, typed in the same group as the click, is held back once, because the hint about it would come too late (`unread` in `slide.rs` and `kin.rs`). If the AI means it, the second try goes through.
+
+### Scores around 0.7.0.67
+
+Everyday tasks, 0 to 100 each, `deepseek/deepseek-v4.1-flash`, 300 s per task (course 480 s), a test build that types short texts without asking. The faults that the first round showed were fixed in between, so the numbers come from three builds of the same day; mail, shop, handbook, trip, photo, board and course are from the last one. A few points or seconds are chance.
+
+| Task | 0.7.0.66 | 0.7.0.67 |
+|---|---|---|
+| form | 100, 57 s | 100, 43 s |
+| sheet | 100, 16 s | 100, 12 s |
+| shop | 100, 39 s | 100, 50 s and 93 s |
+| calendar | 100, 27 s | 100, 26 s |
+| handbook | 100, 27 s | 100, 29 s and 51 s |
+| settings | 40, 100, 90, 100, about 33 s | 100, 32 s |
+| files | 94, 101 s and 100, 115 s | 100, 58 s |
+| mail | 60, 300 s and 100, 72 s | 100, 93 s, 100, 96 s and 90, 128 s |
+| course | 95, 138 s | 90, 152 s |
+| clients | 100, 59 s | 100, 35 s |
+| trip | 100, 18 s | 100, 20 s |
+| photo | 100, 22 s | 100, 16 s |
+| board | 100, 34 s | 100, 28 s |
+
+DeskPilot was improved on the first ten of these, `clients` since this version, so they favor it. Only trip, photo and board were never used for that.
+
+Slower than before: shop and handbook. In shop the AI opened ten headphones whose battery could not be enough by the list, one after the other. Nothing in the program made it do so, and with one try each it cannot be told from chance. In mail one round put a star on a second message.
+
+Not tried: the games of Skydive-Arena with this version, and MiniSkydive again. Its scores on these tasks are in section 5at and before.
+
+## 5aw. Groups of clicks, and one source with Linux (0.7.0.68)
+
+### Where the time was
+
+Adding up "Time of this step" and "Waited ..." of 21 tasks showed one large item: 143 clicks were followed by another click of the same answer, and each waited 420 ms for the screen, 60 seconds in all. The short waits of 0.7.0.65 (`SOON`, `NEARLY`) were only for steps after which the AI thinks, and `work.ahead` was off for every step of a group.
+
+Of 3,218 clicks in recent tasks, 2,882 changed something. The first change came within 200 ms in all but 5, not counting a blinking caret.
+
+- **The last step of a group** is followed by the AI, so it now counts as such (`BlockRun::last`, `work.ahead`). The check before the next step (`outdated`) works for it as after a single click.
+- **Between two clicks of a group** a small change in a web page only has to rest for 120 ms, at least 180 ms after the click (`BlockRun::finds_next`, `work.sure`). Only when the next click goes to a control of the numbered list: that one is looked for by name before the mouse sets out and once more when it has arrived, about 150 ms later. Never before a name for which the user is asked (`gate::final_click`). A large change, a click without any effect and all other programs wait as before.
+- **One screenshot instead of two** before a click whose picture was checked just now (`work.fresh`, 40 ms). A screenshot takes about 26 ms, 16 of them because Windows waits for the next refresh of the screen. Desktop Duplication (DXGI) would avoid that; it is not built.
+
+### What a click brought up, also when it says the same
+
+`seen::clicked` passed on the words that were not on the screen before. The sender and the title of an opened message stand in the list beside it already, and many messages have the same text. Then nothing was passed on. In the mail task that were most of the opened messages, and the AI wrote "I still have not seen the body of ..." and opened them again, up to five times.
+
+- A word counts as new when it is there **more often** than before the click.
+- When there are only a few new words, the AI is told that all others are the same as before this click. That is only said when the click changed at least 1% of the screen (`DRAWN` in `work.rs`), so not for a tick box.
+- It is not a matter of time: in 27 changes of a test page in Chrome the words were there as soon as the picture. A first try that read the words again later was taken out.
+
+### One source
+
+The branch `linux-work` (0.8.0.20) and this one are the same source now. A change in `src/`, `engine-dll/` or `app-core/` is a change for both. `src/desktop/shape.rs` has the rules for names and states of controls that Windows and Linux share. What came from the Linux work:
+
+- "Order" alone, and similar names, need the user (`gate.rs`).
+- `circle.rs` tells two controls with one name apart by their places. `flip.rs` sees that a click was taken back although the edge of the button looks different under the mouse.
+- A request with three or more steps goes to the AI as a numbered list (`parts.rs`).
+- A new request forgets what was clicked for the one before (`control::new_task`).
+
+### Scores around 0.7.0.68
+
+Everyday tasks, 0 to 100 each, `deepseek/deepseek-v4.1-flash`, 300 s per task, a test build that types short texts without asking. The numbers come from two builds of the same day. The last fix (repeated words, below) came between them; mail, trip, photo, board and the second numbers of handbook and clients are from the final source.
+
+| Task | 0.7.0.67 | 0.7.0.68 |
+|---|---|---|
+| form | 100, 43 s | 100, 48 s |
+| sheet | 100, 12 s | 100, 28 s |
+| shop | 100, 50 s and 93 s | 100, 34 s |
+| calendar | 100, 26 s | 100, 28 s |
+| handbook | 100, 29 s and 51 s | 100, 60 s and 34 s |
+| settings | 100, 32 s | 100, 29 s |
+| files | 100, 58 s | 100, 53 s |
+| mail | 100, 93 s, 100, 96 s and 90, 128 s | 100, 159 s before the fix; 100, 273 s, 100, 99 s and 100, 88 s after it |
+| clients | 100, 35 s | 100, 33 s and 61 s |
+| trip | 100, 20 s | 100, 30 s |
+| photo | 100, 16 s | 100, 19 s |
+| board | 100, 28 s | 100, 31 s |
+
+Every run reached 100. The times say no more than before: most tasks were tried once, and one slow answer of the AI service moves them by 10 to 45 seconds. A step with a click took 594 ms on average in the first four tasks, 674 ms with 0.7.0.67.
+
+The slow mail run (273 s): one answer took 45 s, and the AI opened most messages one by one. Then it ticked four newsletters, opened the "Move to" menu, wrote that its ticks were lost because it no longer saw them, closed the menu with a click on "Inbox" and began again, five times. The list below the menu had scrolled. This is the next thing to look at.
+
+Not tried with this version: course, the games of Skydive-Arena, and MiniSkydive again.
 
 ## 6. Behavior you must not break
 

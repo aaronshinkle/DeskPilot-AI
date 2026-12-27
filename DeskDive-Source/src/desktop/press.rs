@@ -28,6 +28,7 @@ fn with<T>(change: impl FnOnce(&mut State) -> T) -> T {
 }
 
 /// The names of actions that mean the same as a click.
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn is_press(action: &str) -> bool {
     ["click", "press", "jump", "activate", "check", "uncheck", "toggle", "select"]
         .contains(&action.trim().to_lowercase().as_str())

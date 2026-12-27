@@ -90,6 +90,7 @@ pub(super) fn other() {
 pub(super) fn forget() {
     CIRCLE.lock().unwrap_or_else(|p| p.into_inner()).clicks.clear();
     ROUND.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    *KNOWN.lock().unwrap_or_else(|p| p.into_inner()) = Known::new();
 }
 
 /// A longer round: the same things opened one after the other a second time, each with the same
@@ -145,6 +146,50 @@ fn rounds(done: &mut Looks, name: &str, look: Vec<u8>) -> Option<Vec<String>> {
     Some(names)
 }
 
+/// A round of any length and in any order. On 2026-12-27 ten messages were opened eight times over,
+/// until the time was up: one more than `LONGEST` can see, and not always in the same order.
+struct Known {
+    seen: Looks,
+    /// The clicks since something new was seen, and their different names.
+    clicks: usize,
+    names: Vec<String>,
+}
+
+static KNOWN: Mutex<Known> = Mutex::new(Known::new());
+
+impl Known {
+    const fn new() -> Self {
+        Self { seen: VecDeque::new(), clicks: 0, names: Vec::new() }
+    }
+
+    /// The names when the last clicks all showed what they had shown before.
+    fn step(&mut self, name: &str, look: &[u8]) -> Option<Vec<String>> {
+        const CLICKS: usize = 7;
+        const NAMES: usize = 5;
+        const KEPT: usize = 60;
+        if name.trim().is_empty() {
+            (self.clicks, self.names) = (0, Vec::new());
+            return None;
+        }
+        if !self.seen.iter().any(|(before, seen)| before == name && alike(seen, look)) {
+            (self.clicks, self.names) = (0, Vec::new());
+            self.seen.push_back((name.into(), look.into()));
+            if self.seen.len() > KEPT {
+                self.seen.pop_front();
+            }
+            return None;
+        }
+        self.clicks += 1;
+        if !self.names.iter().any(|one| one == name) {
+            self.names.push(name.into());
+        }
+        (self.clicks >= CLICKS && self.names.len() >= NAMES).then(|| {
+            self.clicks = 0;
+            std::mem::take(&mut self.names)
+        })
+    }
+}
+
 /// The names of the round when the last clicks were the same as the ones before and showed the same.
 pub(super) fn round(name: Option<&str>, after: &Observation) -> Option<Vec<String>> {
     let mut done = ROUND.lock().unwrap_or_else(|p| p.into_inner());
@@ -152,19 +197,36 @@ pub(super) fn round(name: Option<&str>, after: &Observation) -> Option<Vec<Strin
         done.clear();
         return None;
     };
-    rounds(&mut done, name, coarse(after))
+    let look = coarse(after);
+    let mut known = KNOWN.lock().unwrap_or_else(|p| p.into_inner());
+    let long = known.step(name, &look);
+    let short = rounds(&mut done, name, look);
+    if short.is_some() {
+        (known.clicks, known.names) = (0, Vec::new());
+    }
+    short.or(long)
 }
 
 pub(super) fn again(names: &[String]) -> String {
     let names: Vec<_> = names.iter().map(|name| format!("\"{}\"", name.chars().take(50).collect::<String>())).collect();
     format!(
-        "{WENT} you clicked {} one after the other for the second time, and each showed exactly the same as before. They are checked now. Write down for each what it is, also that it is not what you look for, and do not open any of them again. What is still missing is somewhere else: further down the list (scroll it), on the next page, in another place, or by a search.",
+        "{WENT} you clicked {} one after the other once more, and each showed exactly the same as before. They are checked now. Write down for each what it is, also that it is not what you look for, and do not open any of them again. What is still missing is somewhere else: further down the list (scroll it), on the next page, in another place, or by a search.",
         names.join(", ")
     )
 }
 
 /// The model gets a second look at what it did: the next answer is thought through.
 pub(crate) const WENT: &str = "You went in a circle:";
+
+/// The same for clicks that did not even change what they were on.
+pub(super) fn useless(found: &Loop) -> String {
+    let what = match found {
+        Loop::Stuck(a) => format!("Three clicks on \"{a}\""),
+        Loop::SameName(a) => format!("Clicking the two things called \"{a}\" in turn"),
+        Loop::Two(a, b) => format!("Clicking \"{a}\" and \"{b}\" in turn"),
+    };
+    format!("{what} did not do what you want, and one more will not either. It may be half hidden under a bar: scroll a little until it is well in sight and choose from the new list. A box in front of a line only marks the line. To open it, click its words.")
+}
 
 pub(super) fn warning(found: &Loop) -> String {
     match found {
@@ -240,6 +302,26 @@ mod tests {
         line[10..20].fill(255);
         assert!(alike(&clock, &[200; 100]) && !alike(&line, &[200; 100]));
         assert!(again(&["Shop".into(), "Museum".into()]).starts_with(WENT));
+    }
+
+    #[test]
+    fn a_long_round_in_any_order_is_noticed_and_something_new_is_not() {
+        let mut known = Known::new();
+        let mut run = |clicks: &[(usize, u8)]| {
+            clicks.iter().map(|&(name, look)| known.step(&format!("Message {name}"), &[look; 100]).map(|names| names.len())).collect::<Vec<_>>()
+        };
+        let list: Vec<_> = (0..12).map(|n| (n, 10 + 20 * n as u8)).collect();
+        assert!(run(&list).iter().all(Option::is_none));
+        // Some a second time, then one that is new: still looking for something.
+        assert!(run(&[list[3], list[5], list[4], list[8], list[2], (20, 5)]).iter().all(Option::is_none));
+        let mixed = [7, 2, 9, 2, 11, 0, 4].map(|n| list[n]);
+        assert_eq!(run(&mixed), [None, None, None, None, None, None, Some(6)]);
+        // It is not said again with every click.
+        assert_eq!(run(&mixed).iter().flatten().count(), 1);
+        // The same rows of a list that gets shorter, and plus and minus, are progress.
+        let shorter: Vec<_> = (0..12).map(|n| (n, 20 + 20 * n as u8)).collect();
+        assert!(run(&shorter[..7]).iter().all(Option::is_none));
+        assert!(run(&[list[0], list[1]].repeat(6)).iter().all(Option::is_none));
     }
 
     /// `DESKPILOT_TRY_CIRCLE="a.jpg|b.jpg;..."`: how different two saved pictures are.

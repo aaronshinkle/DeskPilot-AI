@@ -94,6 +94,44 @@ fn directed(name: &str, mut args: Value) -> Value {
     args
 }
 
+/// Several actions in one step of a group, such as a click with the text that belongs into the field.
+/// In four of twelve tasks on 2026-12-27 a whole group was refused for that. They are taken apart
+/// when only one order makes sense: click, select all, type, Enter or Tab, wait.
+fn apart(name: &str, mut args: Value) -> Value {
+    fn parts(step: &Value) -> Option<Vec<Value>> {
+        let fields = step.as_object().filter(|fields| fields.len() > 1)?;
+        let mut fields = fields.clone();
+        // The click may have lost its name: {"target":{..},"type_text":{..}}.
+        if !fields.contains_key("click") && let Some(target) = fields.remove("target") {
+            fields.insert("click".into(), json!({"target":target}));
+        }
+        let mut take = |name: &str| fields.remove(name).filter(|own| !own.is_null()).map(|own| json!({name:own}));
+        let (click, text, key, wait) = (take("click"), take("type_text"), take("press_key"), take("wait"));
+        if !fields.is_empty() {
+            return None;
+        }
+        let chord: Vec<String> = key.as_ref().and_then(|key| key["press_key"]["chord"].as_array()).into_iter().flatten().filter_map(|key| Some(key.as_str()?.trim().to_lowercase())).collect();
+        let chord: Vec<&str> = chord.iter().map(String::as_str).collect();
+        let (first, last) = match chord[..] {
+            [] if key.is_none() => (None, None),
+            ["ctrl" | "control", "a"] if text.is_some() => (key, None),
+            ["enter" | "return" | "tab"] => (None, key),
+            _ if text.is_none() && click.is_some() => (None, key),
+            _ => return None,
+        };
+        let all: Vec<Value> = [click, first, text, last, wait].into_iter().flatten().collect();
+        (all.len() > 1).then_some(all)
+    }
+    if name == "action_block" && let Some(steps) = args.get_mut("steps").and_then(Value::as_array_mut) {
+        let before = steps.len();
+        *steps = std::mem::take(steps).into_iter().flat_map(|step| parts(&step).unwrap_or_else(|| vec![step])).collect();
+        if steps.len() > before {
+            crate::diary::note(format!("The AI put several actions into one step of a group. Taken apart: {before} steps became {}.", steps.len()));
+        }
+    }
+    args
+}
+
 pub(in crate::models) fn noted(mut args: Value) -> Value {
     if let Some(note) = args.as_object_mut().and_then(|fields| fields.remove("note"))
         && let Some(note) = note.as_str()
@@ -121,7 +159,7 @@ fn numbered(name: &str, args: &Value, last: bool) -> Option<Result<Value, ModelE
             && let Some(is) = listing::unsaid(number, said)
         {
             return Some(Err(invalid(format!(
-                "Not clicked: number {number} of the newest list is \"{is}\", and you did not write that you want that. If you meant something else, look for its number again or give its point. If you do want \"{is}\", do it again with that name"
+                "Not clicked: number {number} of the newest list is \"{is}\", and you did not write that you want that. If you meant something else, look for its number again or give its point. Compare with the user's request first: \"{is}\" can end all of it, and what is missing then can no longer be done. If nothing is missing and you do want \"{is}\", do it again with that name"
             ))));
         }
         Some(match number.and_then(|number| listing::meant(number, said)) {
@@ -292,9 +330,10 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         )
     } else {
         format!(
-            "When blocks are enabled, propose 1 to {} sequential steps. Use exactly one action per item. A review stops the sequence. To fill in a form you can see, put up to {} steps into one group: click a field, type_text, click the next field, type_text, and at the end the button. For a drop-down list: click it, type_text the wanted entry, press_key Enter. Every step is checked, and the group stops when something unexpected happens.",
+            "When blocks are enabled, propose 1 to {} sequential steps. Use exactly one action per item. A review stops the sequence. To fill in a form you can see, put up to {} steps into one group: click a field, type_text, click the next field, type_text, and at the end the button. For a drop-down list: click it, type_text the wanted entry, press_key Enter. Every step is checked, and the group stops when something unexpected happens.{}",
             ActionBlock::most(),
-            ActionBlock::MANY
+            ActionBlock::MANY,
+            if crate::desktop::listing::on() { " To read several messages, clients or orders of a list, click them all in one group: the words that each brought up are given to you." } else { "" }
         )
     };
     let ring = if crate::desktop::mark::on() {
@@ -865,7 +904,7 @@ pub(in crate::models) fn checked(
     chat: bool,
 ) -> Result<(Update, FinishOnSuccess), ToolError> {
     let (name, args) = native(name, args);
-    let args = directed(name, args);
+    let args = apart(name, directed(name, args));
     let validate = |args: &Value| -> Result<_, ToolError> {
         if name == "save_screenshot" {
             if !args.as_object().is_some_and(|obj| obj.is_empty()) {
@@ -1335,6 +1374,26 @@ fn beginning(steps: &Value) -> Option<ActionBlock> {
     Some(block)
 }
 
+/// Only the names of the fields, never what is in them.
+fn form_of(step: &Value) -> String {
+    let short = |name: &String| name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(20).collect::<String>();
+    match step {
+        Value::Object(fields) => fields
+            .iter()
+            .take(6)
+            .map(|(name, value)| match value {
+                Value::Object(inner) => format!("{} {{{}}}", short(name), inner.keys().take(6).map(short).collect::<Vec<_>>().join(", ")),
+                Value::String(kind) if ["click", "move", "scroll", "type_text", "press_key", "wait"].contains(&kind.as_str()) => format!("{} = {kind}", short(name)),
+                _ => short(name),
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        Value::Array(list) => format!("a list of {}", list.len()),
+        Value::String(_) => "text".into(),
+        _ => "something else".into(),
+    }
+}
+
 /// What is wrong with a group, so that the next try is better. Never repeats what the model wrote.
 fn wrong_step(steps: &Value) -> String {
     const NAMES: [&str; 6] = ["click", "move", "scroll", "type_text", "press_key", "wait"];
@@ -1345,6 +1404,7 @@ fn wrong_step(steps: &Value) -> String {
     for (at, step) in steps.iter().enumerate() {
         let name = step.as_object().filter(|step| step.len() == 1).and_then(|step| step.keys().next());
         let Some(name) = NAMES.iter().find(|known| Some(**known) == name.map(String::as_str)) else {
+            crate::diary::note(format!("Step {} of the group had this form: {}", at + 1, form_of(step)));
             return format!(
                 "Expected a few complete action steps. Step {} is none: each one is an object with exactly one of {}. Everything else is a tool of its own and goes outside the group",
                 at + 1,
@@ -1908,6 +1968,27 @@ mod tests {
             let said = wrong_step(&steps);
             assert!(said.contains(wanted) && !said.contains("secret") && !said.contains("open_url"), "{said}");
         }
+        // Several actions in one step: taken apart when only one order makes sense.
+        let at = json!({"target":{"point":{"x":0.5,"y":0.5}}});
+        let text = json!({"text":"Mira"});
+        let names = |step: Value| match update("action_block", json!({"steps":[step]})) {
+            Ok(Update::Block(block)) => block.steps().iter().map(|step| match step {
+                ActionBlockStep::Click { .. } => "click",
+                ActionBlockStep::TypeText { .. } => "text",
+                ActionBlockStep::PressKey { .. } => "key",
+                _ => "other",
+            }).collect::<Vec<_>>().join(" "),
+            _ => "refused".into(),
+        };
+        let key = |chord: &[&str]| json!({"chord":chord});
+        assert_eq!(names(json!({"click":at,"type_text":text})), "click text");
+        assert_eq!(names(json!({"target":at["target"],"type_text":text})), "click text");
+        assert_eq!(names(json!({"type_text":text,"press_key":key(&["Tab"]),"click":at})), "click text key");
+        assert_eq!(names(json!({"type_text":text,"press_key":key(&["Ctrl","a"]),"click":at})), "click key text");
+        assert_eq!(names(json!({"press_key":key(&["F2"]),"click":at})), "click key");
+        // Before or after the text? And what else stands in it is not known.
+        assert_eq!(names(json!({"type_text":text,"press_key":key(&["Delete"]),"click":at})), "refused");
+        assert_eq!(names(json!({"type_text":text,"click":at,"open_url":{"url":"x"}})), "refused");
         // Eight right clicks into a form are only too many: the beginning is done.
         let clicks: Vec<Value> = (1..9).map(|n| json!({"click":{"target":{"point":{"x":0.1 * f64::from(n),"y":0.5}}}})).collect();
         let Ok(Update::Block(block)) = update("action_block", json!({"steps":clicks})) else { panic!() };
@@ -2053,7 +2134,7 @@ mod tests {
             )
             .is_err()
         );
-        // One step too many: the first three are done.
+        // Too many steps: the first ones are done. Another test may switch the list on meanwhile.
         assert!(matches!(
             checked(
                 super::super::MotorMode::Grounded,
@@ -2062,11 +2143,14 @@ mod tests {
                     {"type_text":{"text":"1"}},
                     {"type_text":{"text":"2"}},
                     {"type_text":{"text":"3"}},
-                    {"type_text":{"text":"4"}}
+                    {"type_text":{"text":"4"}},
+                    {"type_text":{"text":"5"}},
+                    {"type_text":{"text":"6"}},
+                    {"type_text":{"text":"7"}}
                 ]}),
                 true,
             ),
-            Ok((Update::Block(block), _)) if block.steps().len() == ActionBlock::most()
+            Ok((Update::Block(block), _)) if [3, 6].contains(&block.steps().len())
         ));
     }
 }

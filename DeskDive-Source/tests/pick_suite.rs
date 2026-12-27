@@ -65,6 +65,18 @@ async fn an_entry_typed_into_an_open_list_is_chosen_at_once() {
         tokio::time::sleep(Duration::from_millis(900)).await;
         assert_eq!(done(&io), wanted);
     }
+    // The list closed by itself, and the keyboard may be in a message now. Nothing is pressed there,
+    // and the Enter that the model sends itself is not swallowed.
+    io.list_closed.store(true, std::sync::atomic::Ordering::Relaxed);
+    for (steps, wanted) in [
+        (vec![click(length), text("30 minutes")], vec!["click", "\"30 minutes\""]),
+        (vec![click(length), text("1 hour"), enter()], vec!["click", "\"1 hour\"", "Enter"]),
+    ] {
+        io.applied.lock().unwrap().clear();
+        control.submit(envelope(&control.status().await.unwrap()), Update::Block(ActionBlock::new(steps).unwrap())).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(done(&io), wanted);
+    }
     // With confirmations on, nothing is pressed that nobody was asked about.
     let io = Arc::new(Harness::default());
     let mut set = ControlConfig { execution_mode: ExecutionMode::Standard, action_block_enabled: true, ..config() };

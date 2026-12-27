@@ -17,7 +17,10 @@ internal sealed partial class Program {
  enum Turn{None,Yours,Soon,Ignored}
  // Heard and not acted on. "Do it" on the card sends it after all.
  string ignored="";
+ // When the phrase on the card was replaced by another one. A click right after that was meant for the one before.
+ DateTime replaced=DateTime.MinValue;
  void DoIgnored(){
+    if((DateTime.UtcNow-replaced).TotalMilliseconds<800)return;
     var words=ignored;ignored="";HideCard();if(words.Length==0||!active||!voice)return;
     Send(Engine.Op.Command,words);Line("TASK","New instruction: "+words,"CMD");
  }
@@ -150,9 +153,11 @@ internal sealed partial class Program {
     // mostly talk in the room. A card that waits for the person stays.
     var words=note.Substring(start.Length).Trim().Trim('"').Trim();
     bool waits=((UIElement)pill.FindName("Card")).IsVisible&&(offline>1||new[]{"CardReady","CardSkip","CardResume"}.Any(x=>((UIElement)pill.FindName(x)).IsVisible));
-    if(words.IndexOf(' ')<0||waits)return;
+    // So does one with the mouse on it: the person is about to click "Do it" for the phrase they read there.
+    var shown=(UIElement)pill.FindName("Card");bool other=shown.IsVisible&&ignored.Length>0&&ignored!=words;
+    if(words.IndexOf(' ')<0||waits||other&&shown.IsMouseOver)return;
     ShowCard("HEARD, BUT NOT DONE","\u201C"+words+"\u201D did not sound like an instruction. Click Do it, or say it again and start with what to do, like \"click\" or \"search for\".","#FBBF24",false,8,Turn.Ignored);
-    ignored=words;
+    ignored=words;replaced=other?DateTime.UtcNow:DateTime.MinValue;
  }
  // The console lines a person cares about: the task, what the AI says, what was heard, and every problem.
  void ActivityLine(string tag,string s,string kind){

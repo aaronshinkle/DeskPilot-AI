@@ -119,12 +119,18 @@ impl SafetyAdmission {
             || matches!(entry, Some(TextEntryEvidence::UnknownFocus { .. }))
         {
             true
-        } else if gate::single_backspace(update) {
-            !gate::editable(&work.capture(work.capture_request.clone()).await?)
+        } else if gate::rubs_out(update) {
+            // For Delete only the strict answer of Windows counts, not that a window takes text.
+            !(work.desktop.in_text_box().await
+                || gate::single_backspace(update) && gate::editable(&work.capture(work.capture_request.clone()).await?))
         } else {
             (gate::requires_review(update) || work.final_under(update))
                 && !(work.enter_without_review && gate::runs_without_review(update))
         };
+        if !floor && gate::rubs_out(update) {
+            // The word "delete" alone made the check below ask all the same until 2026-12-27.
+            return Ok(AdmissionDecision::Allow);
+        }
         if !floor && work.enter_without_review && gate::long_writing(update) {
             return Ok(AdmissionDecision::Allow);
         }

@@ -161,6 +161,10 @@ impl DeskPilotApp {
         ui.ctx().request_repaint_after(Duration::from_millis(30));
     }
 
+    pub(super) fn filming(&self) -> bool {
+        self.shared().film != Film::Idle
+    }
+
     fn recordings() -> Option<PathBuf> {
         engine::config_folder().map(|dir| dir.join("recordings"))
     }

@@ -1,6 +1,6 @@
 [package]
 name = "deskpilot_engine"
-version = "0.7.0+64"
+version = "0.7.0+67"
 edition = "2024"
 publish = false
 

@@ -5,8 +5,12 @@
 mod commands;
 
 mod activity;
+/// ChatGPT through the Codex program. The same file as in the Windows version.
+#[path = "../../engine-dll/src/codex.rs"]
+mod codex;
 mod confirm;
 mod engine;
+mod found;
 mod front;
 mod hear;
 mod journal;

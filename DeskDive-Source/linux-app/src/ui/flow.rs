@@ -7,7 +7,7 @@ use crate::{
     pill::PillView,
     sound::Sound,
 };
-use deskpilot_app_core::{skills, speed::list_name, stats};
+use deskpilot_app_core::{catalog, skills, speed::list_name, stats};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const GO_ON: &str = "Continue the same task from where you paused. Stop if complete or blocked.";
@@ -58,7 +58,10 @@ impl DeskPilotApp {
                 let kind = if matches!(tag, "CLICK" | "CONFIRM") { LogKind::Warn } else { LogKind::System };
                 m.push_log(kind, format!("{tag}: {text}"));
             }
-            EngineEvent::Diary(text) => m.journal.write("ENGINE", &text),
+            EngineEvent::Diary(text) => {
+                m.journal.write("ENGINE", &text);
+                m.passed_over(&text, self.card_hovered);
+            }
             EngineEvent::Heard(text) => {
                 m.flush();
                 m.push_log(LogKind::System, format!("VOICE: Heard: {text}"));
@@ -94,6 +97,19 @@ impl DeskPilotApp {
                 m.last_error.clone_from(&text);
                 m.push_log(LogKind::Error, text);
             }
+            EngineEvent::Found(found) => {
+                let text = found.text(&m.key_saved);
+                if !text.is_empty() && m.found != found {
+                    m.push_log(LogKind::System, text);
+                }
+                m.found = found;
+                if m.provider_id == catalog::OLLAMA && !m.found.models.is_empty() && !m.found.models.contains(&m.model_slug) {
+                    m.model_slug = m.found.models[0].clone();
+                }
+            }
+            EngineEvent::Models => m.new_models = crate::model::read_new_models(&m.state_path),
+            EngineEvent::Picked { save: None, file } => m.import_skill(&file),
+            EngineEvent::Picked { save: Some(text), file } => m.write_skill(&file, &text),
             _ => {}
         }
     }
@@ -111,7 +127,7 @@ impl DeskPilotApp {
         m.worked |= running;
         if running && !m.rechecking || m.phase == "editing" {
             m.last_error.clear();
-            m.card = None;
+            m.hide_card();
         }
         if m.phase == "editing" {
             m.entry.clone_from(&m.active_prompt);
@@ -173,7 +189,7 @@ impl DeskPilotApp {
     }
 
     pub(super) fn resume(&mut self) {
-        self.model.card = None;
+        self.model.hide_card();
         if self.model.phase == "paused" {
             self.model.continuing = true;
             self.send_op(LiveVoiceOp::Resume);
@@ -183,6 +199,53 @@ impl DeskPilotApp {
     pub(super) fn pause(&mut self) {
         self.model.continuing = false;
         self.send_op(LiveVoiceOp::Pause);
+    }
+
+    /// Looks at the clock for tasks at a set time.
+    pub(super) fn clock(&mut self, ctx: &egui::Context) {
+        if self.model.planned.is_empty() && self.model.soon.is_none() {
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(if self.model.soon.is_some() { 250 } else { 1000 }));
+        let Some(now) = crate::model::moment() else { return };
+        let typing = self.typed_at.is_some_and(|at| at.elapsed() < Duration::from_secs(60));
+        let filming = self.filming();
+        let start = self.model.schedule_tick(&now, |m| {
+            let quick = m.busy(false, typing);
+            quick.or_else(|| filming.then_some("the screen is being recorded")).or_else(|| m.busy(crate::front::locked(), typing))
+        });
+        if let Some(task) = start {
+            self.start_planned(task, ctx);
+        }
+    }
+
+    /// Once and typed, whatever is chosen for the person's own tasks. What they typed stays.
+    pub(super) fn start_planned(&mut self, task: String, ctx: &egui::Context) {
+        let m = &mut self.model;
+        let voice = m.run_mode == RunMode::VoiceMode;
+        m.run_mode = RunMode::TextOnly;
+        let prompt = std::mem::replace(&mut m.prompt, task);
+        let times = std::mem::replace(&mut m.repeat_choice, "Once".into());
+        self.start_task(ctx);
+        self.model.prompt = prompt;
+        self.model.repeat_choice = times;
+        if voice && self.active_run.is_none() {
+            self.model.run_mode = RunMode::VoiceMode;
+        }
+    }
+
+    /// The screen does not go dark while a task works, or between the rounds of one.
+    pub(super) fn stay_awake(&mut self) {
+        let m = &self.model;
+        let works = m.run_mode != RunMode::VoiceMode || matches!(&*m.phase, "running" | "reviewing");
+        if m.keep_awake
+            && m.is_running_or_waiting()
+            && works
+            && self.woken.is_none_or(|at| at.elapsed() > Duration::from_secs(40))
+        {
+            self.woken = Some(Instant::now());
+            crate::front::stay_awake();
+        }
     }
 
     /// The task that is in the box of the pill.
@@ -322,7 +385,7 @@ impl DeskPilotApp {
         let hovered = std::mem::take(&mut self.card_hovered);
         if let Some(until) = m.card.as_ref().and_then(|c| c.until) {
             if Instant::now() >= until && !hovered {
-                m.card = None;
+                m.hide_card();
             } else {
                 let left = until.saturating_duration_since(Instant::now());
                 ctx.request_repaint_after(left.max(Duration::from_millis(200)));
@@ -406,8 +469,32 @@ impl DeskPilotApp {
     }
 
     pub(super) fn pill_actions(&mut self, act: PillActions, ctx: &egui::Context) {
+        if act.typed {
+            self.typed_at = Some(Instant::now());
+        }
+        if act.skip && self.model.soon.is_some() || act.close_card && self.model.soon.is_some() {
+            self.model.skip_soon();
+        } else if (act.ready || act.skip)
+            && let Some(task) = self.model.take_turn(act.ready)
+        {
+            self.model.run_mode = RunMode::TextOnly;
+            self.model.prompt = task;
+            self.start_task(ctx);
+        }
+        if act.leave {
+            self.model.hide_card();
+            if self.model.turn.take().is_some() {
+                self.model.push_log(LogKind::System, "Left as it is.");
+            }
+        }
+        if act.do_it
+            && let Some(words) = self.model.take_ignored()
+        {
+            self.model.push_log(LogKind::System, format!("New instruction: {words}"));
+            self.send_op(LiveVoiceOp::Command(words));
+        }
         if act.close_card || act.open_main {
-            self.model.card = None;
+            self.model.hide_card();
         }
         if act.open_main {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -455,7 +542,7 @@ impl DeskPilotApp {
             self.model.show_reply("failed");
         }
         if result == "stopped" {
-            self.model.card = None;
+            self.model.hide_card();
             self.speak("stopped");
         }
     }

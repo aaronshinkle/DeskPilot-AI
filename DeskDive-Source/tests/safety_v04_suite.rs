@@ -34,6 +34,9 @@ struct Desktop {
 }
 
 impl DesktopBackend for Desktop {
+    fn in_text_box(&self) -> BoxFuture<'_, bool> {
+        self.io.in_text_box()
+    }
     fn events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>> {
         self.monitors
             .lock()
@@ -492,6 +495,26 @@ async fn backspace_requires_positive_focused_control_evidence_and_no_modifier() 
             )
             .await;
             assert_eq!(desktop.io.applied.lock().unwrap().len(), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn delete_needs_no_question_only_where_windows_says_that_it_takes_text_away() {
+    for (key, asks) in [(vec!["Delete"], false), (vec!["Backspace"], false), (vec!["Shift", "Delete"], true), (vec!["Ctrl", "Delete"], true)] {
+        for sure in [false, true] {
+            // The window takes text, which is not enough for Delete.
+            let desktop = Arc::new(Desktop { focus: Some(("Firefox", "Inbox", Some(key[0] != "Backspace"))), ..Default::default() });
+            desktop.io.text_box.store(sure, std::sync::atomic::Ordering::Relaxed);
+            // The one of the real program: it asks by the word alone.
+            let control = desktop.start(Arc::new(deskdive::models::decider::LocalDecider::default())).await;
+            let step = Update::Ready(Action::Key { chord: key.iter().map(|key| key.to_string()).collect() });
+            if asks || !sure {
+                review(&control, step).await;
+                assert!(desktop.io.applied.lock().unwrap().is_empty(), "{key:?}");
+            } else {
+                assert!(matches!(submit(&control, step).await, ResultMsg::Executed { .. }), "{key:?}");
+            }
         }
     }
 }

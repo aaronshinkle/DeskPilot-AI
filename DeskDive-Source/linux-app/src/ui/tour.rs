@@ -32,6 +32,12 @@ DeskPilot needs an AI model to think for it. The models run at a company such as
 2. Sign up on its website, add a little credit and create a key.
 3. Paste the key into the API Keys window and save it.
 One OpenRouter key works for every model in the list. You can also use keys from the other companies in that window.
+# What is there already
+When it opens, DeskPilot looks for Codex, Ollama, Claude Code and saved keys. **API Keys** shows what it can use. Claude always needs an Anthropic API key, because a Claude plan may not be used by other programs.
+# With Ollama, free and private
+Models in Ollama run on your own computer, and no picture leaves it. DeskPilot can use those that see pictures and use tools. They are slower and make more mistakes than the big ones.
+# With a ChatGPT plan instead
+Install OpenAI's Codex program and run **codex login** once in a terminal. Then open **API Keys** and click **Use my ChatGPT plan**. No key is needed. Tasks then count towards the same limit as your work in Codex.
 # Good to know
 * You pay the AI company for what you use. DeskPilot itself charges nothing.
 * Set a spending limit on the company's website. It protects you if a task runs longer than you expected.
@@ -48,7 +54,7 @@ One OpenRouter key works for every model in the list. You can also use keys from
 > Open the web browser and search for today's weather forecast.
 The first one only looks at the screen, so it is the safest way to check that your key works.
 # If it asks you something
-Sometimes the AI stops and needs you, for example at a sign-in page. Do that part yourself, or change the task, and run it again."),
+Sometimes the AI needs you, for example at a sign-in page. A card at the pill then says **Your turn**. Do that part yourself and click **Ready**, and it looks at the screen and goes on. **Skip** goes on without that part, **Stop** leaves it."),
     page("START HERE", "How to stop it", "\
 Learn this before you give it anything important. Each of these ends the task:
 |Stop button|On the pill, and in the main window|
@@ -96,7 +102,7 @@ Answers and problems show in a card under the pill. An answer goes away by itsel
 The moving bar shows how loud it hears you. The microphone turns listening off and on. With a **slashed circle**, it does not listen."),
     page("EVERY DAY", "Voice Mode", "\
 1. Click **Voice Mode**, or the microphone on the pill, or press Ctrl+Alt+Space in any window.
-2. Wait until it says Listening. Then speak normally.
+2. Wait until it says Listening. Begin with what to do: open, go to, find, search for, click, write, show me. To ask anything else, say \"DeskPilot\" first.
 3. Pause when you are finished. It starts after about a second and a half of silence.
 # What understands you
 |Online|Sends your voice to OpenRouter and costs a little. Needs an OpenRouter key|
@@ -111,6 +117,9 @@ Voice Mode needs the program **arecord**, which is in the package alsa-utils.
 * **Text Only** turns the microphone off right away.
 * Say website names clearly, with the ending: \"go to wikipedia dot org\".
 * You can add to a task or correct it while it runs, and refer to what you asked before: \"keep going\", \"no, the other one\".
+* Other talk in the room is ignored. A card at the pill then shows what was heard, and **Do it** there takes it as an instruction.
+* **Undo that** takes back what it just typed or scrolled. A click cannot be taken back that way.
+* If it is about to do the wrong thing, say **don't** or **wait**. It holds the next click until you have finished your sentence.
 * Untick **Speak replies** if you don't want answers read aloud."),
     page("EVERY DAY", "Instant commands", "\
 Some short commands don't need the AI. DeskPilot does them at once, and they are free. Type or say one **on its own**:
@@ -134,6 +143,7 @@ The model is the AI that does the thinking. It decides how fast, how careful and
 |DeepSeek Flash|Very cheap and quick|
 |Claude Opus 5.6, GPT-6.3 Astra|For hard tasks. They cost much more|
 # Reading the prices
+New models at OpenRouter are added to the list by themselves, marked as new and not tried yet.
 \"$1/$5\" means one dollar per million tokens it reads and five per million it writes. A token is a piece of a word. Every step sends a picture, so reading is most of the cost.
 # Which one is best for you?
 Do the same task with two models, then open the **Scoreboard**. It shows how many clicks landed, the seconds per step and the average cost."),
@@ -150,7 +160,9 @@ With the two fastest settings, the AI may also send several steps at once, such 
 * Use the instant commands for scrolling and tabs.
 * Close pop-ups and cookie notices first, so the AI does not have to.
 * **Look things up without the browser** lets the AI read public pages as text.
-* With a Google Gemini key, try **Quick clicks**."),
+* With a Google Gemini key, try **Quick clicks**.
+# When the model does not answer
+Under **If no answer** you can choose a backup. It goes on with the task when your model does not answer three times in a row. It is off until you pick one, because it has its own price."),
     page("SPEED AND COST", "What it costs", "\
 You pay the AI company for each step. A short task with a small model usually costs a few cents or less. A long task with a top model can cost dollars.
 # Keep it low
@@ -171,6 +183,9 @@ Things that are true for every task. For example:
 * Never send an email. Leave it as a draft.
 # Skills
 A skill is a name plus steps. Write it once, then ask for it by name: \"do my morning setup\". Write the steps the way you would explain them to a new coworker.
+# Skill files
+**Export** saves a skill as a SKILL.md file, a plain text form that other AI programs use as well. **Import** reads one. **Open Folder** shows the skills folder: put a folder with a SKILL.md file in it, and the skill is used when your task names it or fits its description.
+! Only use skill files that you trust, and read them first. The AI follows their steps.
 ! These notes are sent to the AI service with your tasks. Never put passwords, card numbers or other secrets in them."),
     page("DO MORE", "Teach it by showing", "\
 Instead of writing a skill, you can do the task once and let the AI write it.
@@ -197,6 +212,16 @@ For a job that has to be done many times, such as handling a list one line at a 
 * three rounds in a row fail.
 Stop, Shift+Space, Escape and the emergency keys end all of it.
 ! Watch the first two or three rounds. A small mistake that is repeated 100 times is a big one."),
+    page("DO MORE", "Tasks at a set time", "\
+Let DeskPilot do something by itself, for example every weekday at 8.
+1. Click **Schedule**.
+2. Write the task, or name a skill: \"do my morning setup\".
+3. Tick the days, type the time and click **Add**.
+# When the time comes
+* A card at the pill counts down 10 seconds. **Skip** leaves it out for today.
+* DeskPilot must be open, and the computer on and unlocked. Nothing runs in the background.
+* If another task runs, the screen is locked or you are typing a task, it waits up to 30 minutes. After that it is left out for the day, and the console says so.
+! It uses your mouse and keyboard at that time, and costs as much as any other task. Try the task by hand first."),
     page("DO MORE", "Presets, earlier tasks, history", "\
 # Presets
 The buttons under the prompt box hold tasks you use often. Click one to put it in the box. **+ Save Prompt** makes one from what is in the box now. Hold Ctrl and click to run it at once. Right-click a preset to move or remove it. **Edit Presets** changes them all.
@@ -224,7 +249,7 @@ The **History** tab keeps your runs: what you asked, the steps, the result, the 
 DeskPilot is set up to work without interrupting you, so it asks very little.
 |It does not ask|Clicking, typing, pressing Enter, opening programs and websites|
 |It usually asks|Delete, Ctrl+Enter, Alt+F4, typed system commands, and buttons such as Send or Buy|
-When it asks, the card under the pill shows **Confirm** and **Cancel**. You have 60 seconds. After that, the step is not done.
+It asks before it presses a button that buys, pays, orders, sends or deletes, and before one that gives a website your account, such as **Continue as** or **Sign in with Google**. The card under the pill then shows **Confirm** and **Cancel**. You have 60 seconds. After that, the step is not done.
 ! Enter can send a message or a form, and DeskPilot does not ask first. If something must not be sent, say so: \"type the reply but do not send it\".
 # Use your own judgment for
 * Money, orders and bank accounts.
@@ -276,6 +301,7 @@ fn place(title: &str) -> Option<&'static str> {
         "Memory and skills" => "skills",
         "Teach it by showing" => "teach",
         "Repeating a task" => "repeat",
+        "Tasks at a set time" => "schedule",
         "Presets, earlier tasks, history" => "presets",
         "When something goes wrong" => "doctor",
         _ => return None,

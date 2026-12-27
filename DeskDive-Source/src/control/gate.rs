@@ -395,9 +395,16 @@ pub(crate) fn needs_card(label: &str) -> bool {
 /// deletes. Such a click carries the name of a real thing on the screen, and a page is full of
 /// headlines and answers that only talk about it. So a long name counts by its first two words.
 pub(crate) fn final_click(label: &str) -> bool {
-    const FINAL: [&str; 15] = [
-        "delete", "remove", "trash", "erase", "send", "purchase", "buy", "pay", "checkout", "eliminar",
-        "enviar", "pagar", "comprar", "unsend", "donate",
+    const FINAL: [&str; 38] = [
+        "delete", "remove", "trash", "erase", "send", "purchase", "buy", "pay", "checkout", "unsend", "donate",
+        "eliminar", "borrar", "enviar", "pagar", "comprar", "excluir", "apagar", "supprimer", "effacer", "envoyer",
+        "payer", "acheter", "löschen", "senden", "absenden", "bezahlen", "kaufen", "eliminare", "elimina", "inviare",
+        "invia", "acquista", "paga", "удалить", "отправить", "оплатить", "купить",
+    ];
+    // Written without spaces, so that these stand inside of longer words.
+    const WITHOUT_SPACES: [&str; 22] = [
+        "删除", "刪除", "移除", "清空", "支付", "付款", "转账", "轉帳", "发送", "發送", "购买", "購買", "削除", "送信", "支払",
+        "購入", "注文を確定", "提交订单", "삭제", "전송", "보내기", "결제",
     ];
     const SHORT: usize = 6;
     let label = label.to_lowercase();
@@ -405,10 +412,30 @@ pub(crate) fn final_click(label: &str) -> bool {
     if words.contains(&"submit") {
         return needs_card(&label);
     }
+    // A button has a few signs, a headline has many.
+    if label.chars().count() <= 12 && WITHOUT_SPACES.iter().any(|word| label.contains(word)) {
+        return true;
+    }
     // "Pay $1,299.00 now" is short.
     let plain: Vec<&str> = words.into_iter().filter(|word| !word.starts_with(|c: char| c.is_ascii_digit())).collect();
-    let (order, rest) = if plain.len() <= SHORT { (plain.len(), plain.len()) } else { (4, 2) };
+    let short = plain.len() <= SHORT;
+    let plain = without_opening(plain);
+    let (order, rest) = if short { (plain.len(), plain.len()) } else { (4.min(plain.len()), 2.min(plain.len())) };
     places_order(&plain[..order]) || shares_account(&plain) || plain[..rest].iter().any(|word| FINAL.contains(word))
+}
+
+/// "Click here to send this message to everyone" says what it does only after a few words.
+fn without_opening(mut words: Vec<&str>) -> Vec<&str> {
+    const OPENINGS: [&[&str]; 21] = [
+        &["click", "here", "to"], &["tap", "here", "to"], &["press", "here", "to"], &["click", "to"], &["tap", "to"], &["press", "to"],
+        &["i", "agree", "and"], &["agree", "and"], &["accept", "and"], &["confirm", "and"], &["save", "and"], &["continue", "and"],
+        &["proceed", "to"], &["continue", "to"], &["yes"], &["ok"], &["please"],
+        &["i", "understand"], &["go", "ahead", "and"], &["i", "want", "to"], &["and"],
+    ];
+    while let Some(opening) = OPENINGS.iter().find(|opening| words.len() > opening.len() && words.starts_with(opening)) {
+        words.drain(..opening.len());
+    }
+    words
 }
 
 /// Whether "send" is all that makes this label ask, and nothing in it is about money or deleting.
@@ -544,6 +571,14 @@ pub(super) fn effect(update: &Update) -> Effect {
             Effect::ReadOnly
         }
     }
+}
+
+/// Backspace or Delete alone. In a text box they only take text away, and there they need no
+/// question (the user decided so for Delete on 2026-12-27). Anywhere else they may delete a file or
+/// a message. With Shift or Ctrl they always ask.
+pub(super) fn rubs_out(update: &Update) -> bool {
+    matches!(update, Update::Ready(Action::Key { chord })
+        if matches!(chord.as_slice(), [key] if ["backspace", "delete", "del"].iter().any(|one| key.eq_ignore_ascii_case(one))))
 }
 
 pub(super) fn single_backspace(update: &Update) -> bool {
@@ -1005,6 +1040,20 @@ fn shell_line(line: &str) -> bool {
     })
 }
 
+/// Whether the things on the page can stand for its picture when this step was confirmed, and if so
+/// whether it goes to the keyboard. What erases needs the very same picture: what is selected may
+/// be known to nobody else.
+pub(super) fn readable(step: &ResolvedStep) -> Option<bool> {
+    match step {
+        ResolvedStep::Click { .. } | ResolvedStep::Move(_) | ResolvedStep::Drag { .. } => Some(false),
+        ResolvedStep::Key { chord } => {
+            (!chord.iter().any(|key| ["delete", "del", "backspace"].contains(&key.to_ascii_lowercase().as_str()))).then_some(true)
+        }
+        ResolvedStep::Text(text) => (!text.contains(['\x08', '\x7f'])).then_some(true),
+        _ => None,
+    }
+}
+
 // The human pointer can move independently of the target during confirmation.
 pub(super) fn recheck(
     before: &Observation,
@@ -1094,6 +1143,33 @@ pub(super) fn recheck(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two outside reviews of 0.7.0.65 found names that say late, or in another language, what they do.
+    #[test]
+    fn a_long_name_and_other_languages_ask_too_but_a_headline_does_not() {
+        for asks in [
+            "Click here to send this message to everyone in the group",
+            "Yes, delete my account and everything that belongs to it",
+            "I agree and pay $49.00 every month until I cancel it",
+            "Go ahead and buy all of the things in this list",
+            "Continue to pay with the card that ends in 4242",
+            "Please, yes, remove the old backups of this computer now",
+            "Envoyer", "Jetzt kaufen", "L\u{f6}schen", "Enviar mensaje", "\u{443}\u{434}\u{430}\u{43b}\u{438}\u{442}\u{44c}",
+            "\u{5220}\u{9664}", "\u{8cfc}\u{5165}\u{3059}\u{308b}", "\u{c0ad}\u{c81c}",
+        ] {
+            assert!(final_click(asks), "{asks}");
+        }
+        for free in [
+            "How to send large files without paying for it",
+            "Why people buy more in the winter than in the summer",
+            "Click here to read how the company will pay its workers",
+            "Yes", "OK", "Continue", "Click here to continue", "Save and close", "Please wait",
+            // Only a short name in these languages is a button.
+            "\u{4e3a}\u{4ec0}\u{4e48}\u{5f88}\u{591a}\u{4eba}\u{559c}\u{6b22}\u{5728}\u{7f51}\u{4e0a}\u{8d2d}\u{4e70}",
+        ] {
+            assert!(!final_click(free), "{free}");
+        }
+    }
 
     /// Nearly all clicks go by number or by place. Until 0.7.0.45 none of them ever asked.
     #[test]

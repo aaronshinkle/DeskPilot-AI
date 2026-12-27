@@ -3,6 +3,7 @@
 use crate::{
     activity::{self, MOST_ROWS, Row, Tone},
     engine::Extras,
+    found::Found,
     journal::{Journal, now},
     teach::TeachState,
     voice::{SpeechChoice, VoiceAvailability, probe_availability},
@@ -13,10 +14,12 @@ use deskpilot_app_core::{
         self, ENDLESS, KEEP_ROUNDS, MAX_ROUNDS, parse_times, repeat_end, round_name, round_prompt,
         trim_series_history,
     },
+    schedule::{self, Due, Moment, Planned},
+    skill_files::{self, SkillFile},
     skills, speed,
     state::{MAX_PRESETS, MAX_PROMPTS, MAX_RUNS, MAX_SKILLS, RunEntry, State},
     teach::extract_check_lines,
-    text::preset_label,
+    text::{self, preset_label},
 };
 use deskdive::learned::{Learned, Way};
 use serde_json::{Value, json};
@@ -70,12 +73,36 @@ impl BottomTab {
 /// The small card at the pill: the last answer, or why it stopped.
 #[derive(Clone, Debug)]
 pub struct Card {
-    pub title: &'static str,
+    pub title: String,
     pub text: String,
     pub tone: Tone,
-    pub resume: bool,
+    pub kind: CardKind,
     /// None: it stays until something happens or it is closed.
     pub until: Option<Instant>,
+}
+
+/// Which buttons a card has besides Open and Close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardKind {
+    Plain,
+    Resume,
+    /// The AI needs the person: Ready, Skip and Stop.
+    Turn,
+    /// A scheduled task starts in a moment: Skip.
+    Soon,
+    /// Heard, but not done: Do it.
+    Ignored,
+}
+
+/// What the AI is told when a task goes on after the person did their part, or wants to leave it out.
+pub fn handover(said: &str, done: bool) -> String {
+    let said: String = said.chars().take(600).collect();
+    let next = if done {
+        "The person has done their part now. Look at the screen and go on from there. If it is still not done, say NEEDS_INPUT again."
+    } else {
+        "The person wants you to leave that part out. Go on with the rest without it, and say at the end what was left out."
+    };
+    format!("\n(You already worked on this task and then stopped with this message: \"{said}\" {next} What you did before counts as done: do not begin again and do not repeat it.)")
 }
 
 /// What a run did and cost, from the engine's own records.
@@ -188,6 +215,37 @@ pub struct AppModel {
     pub speed: &'static str,
     /// The model that takes over while the chosen one gets nowhere. Empty: none.
     pub stronger: String,
+    /// The model that goes on when the chosen one does not answer. Empty: none.
+    pub backup: String,
+    /// Which AIs this computer can use already.
+    pub found: Found,
+    /// Name and note of the models that came out lately.
+    pub new_models: Vec<(String, String)>,
+
+    // Tasks at a set time
+    pub planned: Vec<Planned>,
+    /// The task whose card counts down, and when it starts.
+    pub soon: Option<(Planned, Instant)>,
+    /// Why a task that is due had to wait, as it was said last.
+    pub held: String,
+    pub show_schedule: bool,
+    pub plan_task: String,
+    pub plan_time: String,
+    pub plan_days: [bool; 7],
+    pub plan_note: String,
+    /// What the window Memory & Skills says that is not a mistake.
+    pub skills_note: String,
+
+    /// What the AI wanted from the person: the task, and its words.
+    pub turn: Option<(String, String)>,
+    /// Goes along with the present task, and with the one that starts next.
+    pub handover: String,
+    pub next_handover: String,
+    /// The words on the card "Heard, but not done", and when they replaced others.
+    pub ignored: String,
+    pub replaced: Option<Instant>,
+    /// Skills from files, as the open window shows them.
+    pub skill_files: Vec<SkillFile>,
 
     // Stage 5 Voice state
     pub speech_choice: SpeechChoice,
@@ -237,6 +295,7 @@ pub struct AppModel {
     pub extras: Extras,
     pub reply_card: bool,
     pub shift_space: bool,
+    pub keep_awake: bool,
     pub record_replays: bool,
     /// The pictures of the present run.
     pub replay: Option<PathBuf>,
@@ -267,6 +326,18 @@ pub const STRONGER_MODELS: [&str; 6] = [
     "anthropic/claude-opus-5.6",
     "openai/gpt-6.2-sol",
     "openai/gpt-6.3-astra",
+];
+
+/// For when the chosen model does not answer. Off until somebody picks one: each has its own price.
+pub const BACKUP_MODELS: [&str; 8] = [
+    "google/gemini-3.8-flash",
+    "openai/gpt-6.1-terra",
+    "openai/gpt-6-luna",
+    "anthropic/claude-haiku-5.5",
+    "anthropic/claude-sonnet-5.6",
+    "qwen/qwen4-max",
+    "google/gemini-4-neon",
+    "x-ai/grok-4.7",
 ];
 
 /// The name of that model at the service in use, or nothing when it cannot take over there.
@@ -333,6 +404,19 @@ pub fn timestamp_iso() -> String {
     format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
+/// The new models in the stored list. The list may be missing.
+pub fn read_new_models(state_path: &std::path::Path) -> Vec<(String, String)> {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let list = std::fs::read(state_path.with_file_name("model-prices.json")).unwrap_or_default();
+    speed::new_models(&list, since as i64)
+}
+
+/// Day and time on this computer, for the schedule.
+pub fn moment() -> Option<Moment> {
+    let now = now();
+    Moment::new(&now.date, &now.time)
+}
+
 /// The time on this computer, for the lists.
 pub fn local_time() -> String {
     let now = now();
@@ -391,6 +475,10 @@ impl AppModel {
         }
         let stronger = state.get("strongerModel", "");
         let stronger = STRONGER_MODELS.iter().find(|m| **m == stronger).map(|m| (*m).to_owned()).unwrap_or_default();
+        let backup = state.get("backupModel", "");
+        let backup = BACKUP_MODELS.iter().find(|m| **m == backup).map(|m| (*m).to_owned()).unwrap_or_default();
+        let planned = schedule::read(&state.data);
+        let new_models = read_new_models(&state_path);
         let voice_availability = probe_availability(speech_choice, false);
         let journal = match state_path.parent() {
             Some(dir) => Journal::open(dir.join("logs")),
@@ -414,7 +502,7 @@ impl AppModel {
             _ => BottomTab::Activity,
         };
         let on = |key: &str| state.flag(key, true);
-        let (reply_card, shift_space) = (on("replyCard"), on("shiftSpace"));
+        let (reply_card, shift_space, keep_awake) = (on("replyCard"), on("shiftSpace"), on("keepAwake"));
         let record_replays = on("recordReplays");
         let (speak_replies, click_sound) = (on("speakReplies"), on("clickSound"));
         let (saber_sound, tour_open) = (on("saberSound"), on("tour"));
@@ -478,6 +566,24 @@ impl AppModel {
             series_counter: 0,
             speed,
             stronger,
+            backup,
+            found: Found::default(),
+            new_models,
+            planned,
+            soon: None,
+            held: String::new(),
+            show_schedule: false,
+            plan_task: String::new(),
+            plan_time: "8:00 am".into(),
+            plan_days: [true, true, true, true, true, false, false],
+            plan_note: String::new(),
+            skills_note: String::new(),
+            turn: None,
+            handover: String::new(),
+            next_handover: String::new(),
+            ignored: String::new(),
+            replaced: None,
+            skill_files: Vec::new(),
             speech_choice,
             voice_availability,
             mic_level: 0.0,
@@ -509,6 +615,7 @@ impl AppModel {
             extras,
             reply_card,
             shift_space,
+            keep_awake,
             record_replays,
             replay: None,
             speak_replies,
@@ -620,15 +727,78 @@ impl AppModel {
         self.entry.clear();
         self.entry_open = false;
         self.figures = Figures::default();
+        self.turn = None;
+        self.soon = None;
+        self.ignored.clear();
     }
 
-    pub fn show_card(&mut self, title: &'static str, text: &str, tone: Tone, resume: bool, seconds: u64) {
+    pub fn show_card(&mut self, title: &str, text: &str, tone: Tone, resume: bool, seconds: u64) {
         let text = skills::scrub(text.trim());
         if !self.reply_card || text.is_empty() || !self.show_hud {
             return;
         }
         let until = (seconds > 0).then(|| Instant::now() + Duration::from_secs(seconds));
-        self.card = Some(Card { title, text: activity::short(&text, 320), tone, resume, until });
+        let kind = if resume { CardKind::Resume } else { CardKind::Plain };
+        self.card = Some(Card { title: title.into(), text: activity::short(&text, 320), tone, kind, until });
+        self.ignored.clear();
+    }
+
+    /// The card that was just shown gets these buttons.
+    pub fn card_is(&mut self, kind: CardKind) {
+        if let Some(card) = &mut self.card {
+            card.kind = kind;
+        }
+    }
+
+    pub fn hide_card(&mut self) {
+        self.card = None;
+        self.ignored.clear();
+    }
+
+    /// Heard, but taken for talk in the room. Without this it looks as if DeskPilot had not listened.
+    pub fn passed_over(&mut self, note: &str, hovered: bool) {
+        let Some(words) = note.strip_prefix("Not acted on, as it was not a clear instruction: ") else { return };
+        self.row(Tone::Warn, format!("Ignored: {words}. Start with what to do, like \"click\", \"search for\" or \"take off\"."), false);
+        // The main window is often behind the browser, so it is said at the pill too. A single word
+        // is mostly talk in the room. A card that waits for the person stays.
+        let words = words.trim().trim_matches('"').trim();
+        let waits = self.confirm.is_some()
+            || self.card.as_ref().is_some_and(|c| self.offline > 1 || matches!(c.kind, CardKind::Resume | CardKind::Turn | CardKind::Soon));
+        // So does one with the mouse on it: the person is about to click "Do it" for the words there.
+        let other = self.card.is_some() && !self.ignored.is_empty() && self.ignored != words;
+        if !words.contains(' ') || waits || other && hovered {
+            return;
+        }
+        let text = format!("“{words}” did not sound like an instruction. Click Do it, or say it again and start with what to do, like \"click\" or \"search for\".");
+        self.show_card("HEARD, BUT NOT DONE", &text, Tone::Warn, false, 8);
+        if self.card.is_none() {
+            return;
+        }
+        self.card_is(CardKind::Ignored);
+        self.ignored = words.into();
+        self.replaced = other.then(Instant::now);
+    }
+
+    /// "Do it" on that card. A click right after the words changed was meant for the ones before.
+    pub fn take_ignored(&mut self) -> Option<String> {
+        if self.replaced.is_some_and(|at| at.elapsed() < Duration::from_millis(800)) {
+            return None;
+        }
+        let words = std::mem::take(&mut self.ignored);
+        self.card = None;
+        (!words.is_empty() && self.running && self.run_mode == RunMode::VoiceMode).then_some(words)
+    }
+
+    /// Ready or Skip on the card "Your turn": the task to start again, if there is one.
+    pub fn take_turn(&mut self, done: bool) -> Option<String> {
+        if self.is_running_or_waiting() || self.is_teaching() {
+            return None;
+        }
+        let (task, said) = self.turn.take()?;
+        self.card = None;
+        self.next_handover = handover(&said, done);
+        self.push_log(LogKind::System, if done { "You did your part. Going on." } else { "Going on without that part." });
+        Some(task)
     }
 
     /// The card at the end of a request.
@@ -642,7 +812,15 @@ impl AppModel {
                 };
                 self.show_card("COULD NOT GO ON", &error, Tone::Bad, false, 0);
             }
-            "needs_input" => self.show_card("NEEDS YOU", &said, Tone::Warn, false, 0),
+            "needs_input" => {
+                let said = if said.is_empty() { "DeskPilot needs you to go on.".into() } else { said };
+                self.show_card("YOUR TURN", &said, Tone::Warn, false, 0);
+                // In a spoken session the person simply says it.
+                if self.run_mode != RunMode::VoiceMode {
+                    self.card_is(CardKind::Turn);
+                    self.turn = Some((self.active_prompt.clone(), said));
+                }
+            }
             "completed" if self.repeat_rounds == 0 => self.show_card("REPLY", &said, Tone::Ok, false, 14),
             _ => {}
         }
@@ -735,13 +913,34 @@ impl AppModel {
 
     pub fn select_provider(&mut self, provider_id: &str) {
         if self.provider_id != provider_id {
-            self.provider_id = provider_id.to_owned();
+            let before = std::mem::replace(&mut self.provider_id, provider_id.to_owned());
             if let Some(svc) = catalog::service(provider_id) {
-                if !catalog::fits(&self.model_slug, Some(svc)) {
-                    self.model_slug = svc.default.to_owned();
+                // A name without its maker belongs to the service it was chosen for.
+                let strange = !self.model_slug.contains('/') && before != provider_id;
+                if strange || svc.keyless() || !catalog::fits(&self.model_slug, Some(svc)) {
+                    self.model_slug = self.found.first(svc);
                 }
             }
             self.save_state();
+        }
+    }
+
+    /// The models of the chosen service: name and note.
+    pub fn available_models(&self) -> Vec<(String, String)> {
+        let svc = catalog::service(&self.provider_id);
+        let list = |all: &[catalog::Model]| -> Vec<_> {
+            let fit = all.iter().filter(|m| catalog::fits(m.slug, svc));
+            fit.map(|m| (m.slug.to_owned(), m.note.to_owned())).collect()
+        };
+        match svc {
+            Some(s) if s.id == catalog::OLLAMA => {
+                self.found.models.iter().map(|m| (m.clone(), "on this computer, free".to_owned())).collect()
+            }
+            Some(s) if !s.models.is_empty() => list(s.models),
+            Some(s) if s.id == "openrouter" => {
+                list(catalog::MODELS).into_iter().chain(self.new_models.iter().cloned()).collect()
+            }
+            _ => list(catalog::MODELS),
         }
     }
 
@@ -771,9 +970,11 @@ impl AppModel {
         self.draft_rules = self.state.rules.clone();
         self.draft_skills = self.state.skills.clone();
         self.skills_error.clear();
+        self.skills_note.clear();
         self.teach_check_lines.clear();
         self.teach_draft_unsaved = false;
         self.show_skills = true;
+        self.skill_files = skill_files::all(&self.skill_folder());
         self.draft_learned();
     }
 
@@ -883,8 +1084,127 @@ impl AppModel {
         }
     }
 
-    pub fn current_notes(&self) -> String {
-        skills::notes(&self.state.rules, &self.state.skills)
+    // === Tasks at a set time ===
+
+    /// Why a task cannot start at this moment. `locked`: the screen is.
+    pub fn busy(&self, locked: bool, typing: bool) -> Option<&'static str> {
+        Some(match () {
+            _ if self.is_running_or_waiting() => "another task is running",
+            _ if self.is_teaching() => "teaching is on",
+            _ if locked => "the screen is locked",
+            _ if typing => "you are typing a task",
+            _ if self.show_schedule || self.show_skills || self.show_api_keys => "a DeskPilot window is open",
+            _ => return None,
+        })
+    }
+
+    /// Looks at the clock. Returns the task that is to start now. `busy` is only asked when a task
+    /// is due.
+    pub fn schedule_tick(&mut self, now: &Moment, busy: impl FnOnce(&Self) -> Option<&'static str>) -> Option<String> {
+        if let Some((planned, at)) = self.soon.clone() {
+            if busy(self).is_some() {
+                self.soon = None;
+                self.hide_card();
+                return None;
+            }
+            let left = at.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                if let Some(card) = self.card.as_mut().filter(|c| c.kind == CardKind::Soon) {
+                    card.title = format!("SCHEDULED TASK IN {} S", left.as_secs_f32().ceil());
+                }
+                return None;
+            }
+            self.soon = None;
+            self.hide_card();
+            self.planned_done(&planned, now);
+            self.push_log(LogKind::System, format!("SCHEDULE: Starting: {}", text::preview(&planned.task, 160)));
+            return Some(planned.task);
+        }
+        let mut missed = Vec::new();
+        let mut due = None;
+        for one in &self.planned {
+            match one.due(now) {
+                Due::No => {}
+                Due::Missed => missed.push(one.clone()),
+                Due::Now => {
+                    due = Some(one.clone());
+                    break;
+                }
+            }
+        }
+        for one in missed {
+            let why = std::mem::take(&mut self.held);
+            let why = if why.is_empty() { "DeskPilot was not open" } else { &why };
+            let line = format!("SCHEDULE: Not started today: \"{}\" was planned for {}, but {why}.", text::preview(&one.task, 100), one.when());
+            self.push_log(LogKind::Warn, line);
+            self.planned_done(&one, now);
+        }
+        let due = due?;
+        if let Some(why) = busy(self) {
+            if self.held != why {
+                self.held = why.into();
+                self.push_log(LogKind::Warn, format!("SCHEDULE: \"{}\" is due and waits, because {why}.", text::preview(&due.task, 100)));
+            }
+            return None;
+        }
+        self.held.clear();
+        let task = due.task.clone();
+        self.soon = Some((due, Instant::now() + Duration::from_secs(schedule::NOTICE)));
+        self.show_card(&format!("SCHEDULED TASK IN {} S", schedule::NOTICE), &task, Tone::Accent, false, 0);
+        self.card_is(CardKind::Soon);
+        None
+    }
+
+    fn planned_done(&mut self, which: &Planned, now: &Moment) {
+        if let Some(one) = self.planned.iter_mut().find(|p| *p == which) {
+            one.done(now);
+        }
+        self.save_state();
+    }
+
+    /// Skip on the card that counts down: not today.
+    pub fn skip_soon(&mut self) {
+        let Some((planned, _)) = self.soon.take() else { return };
+        self.hide_card();
+        if let Some(now) = moment() {
+            self.planned_done(&planned, &now);
+        }
+        self.push_log(LogKind::System, format!("SCHEDULE: Skipped for today: {}", text::preview(&planned.task, 160)));
+    }
+
+    /// Add in the Schedule window.
+    pub fn add_planned(&mut self, now: &Moment) {
+        if self.planned.len() >= schedule::MOST {
+            self.plan_note = format!("Only {} scheduled tasks are allowed.", schedule::MOST);
+            return;
+        }
+        match Planned::new(&self.plan_task, &self.plan_time, self.plan_days, now) {
+            Err(why) => self.plan_note = why.into(),
+            Ok(new) => {
+                self.push_log(LogKind::System, format!("SCHEDULE: {}: {}", new.when(), text::preview(&new.task, 160)));
+                self.planned.push(new);
+                self.plan_task.clear();
+                self.plan_note.clear();
+                self.save_state();
+            }
+        }
+    }
+
+    /// The person's rules and skills, and the skill files that fit this task.
+    pub fn notes_for(&mut self, task: &str) -> String {
+        let files = skill_files::all(&self.skill_folder());
+        let more = skill_files::choose(&files, &self.state.skills, task, self.run_mode == RunMode::VoiceMode);
+        if !more.is_empty() {
+            let names: Vec<_> = more.iter().map(|(name, _)| name.as_str()).collect();
+            self.push_log(LogKind::System, format!("MEMORY: Skill files for this task: {}.", names.join(", ")));
+        }
+        let all: Vec<_> = self.state.skills.iter().cloned().chain(more).collect();
+        skills::notes(&self.state.rules, &all)
+    }
+
+    /// Where a person puts skill files: one folder for each, with a SKILL.md in it.
+    pub fn skill_folder(&self) -> PathBuf {
+        self.state_path.with_file_name("skills")
     }
 
     pub fn skills_badge_count(&self) -> usize {
@@ -1326,6 +1646,8 @@ impl AppModel {
             .data
             .insert("pace".into(), json!(self.speed));
         self.state.data.insert("strongerModel".into(), json!(self.stronger));
+        self.state.data.insert("backupModel".into(), json!(self.backup));
+        schedule::write(&mut self.state.data, &self.planned);
         self.state
             .data
             .insert("speechChoice".into(), json!(self.speech_choice.id()));
@@ -1337,6 +1659,7 @@ impl AppModel {
             ("readPages", json!(self.extras.read_pages)),
             ("replyCard", json!(self.reply_card)),
             ("shiftSpace", json!(self.shift_space)),
+            ("keepAwake", json!(self.keep_awake)),
             ("recordReplays", json!(self.record_replays)),
             ("speakReplies", json!(self.speak_replies)),
             ("clickSound", json!(self.click_sound)),
@@ -1353,19 +1676,6 @@ impl AppModel {
                 format!("Failed to save {}: {e}", self.state_path.display()),
             );
         }
-    }
-
-    pub fn available_models(&self) -> Vec<&'static catalog::Model> {
-        let svc = catalog::service(&self.provider_id);
-        if let Some(s) = svc {
-            if !s.models.is_empty() {
-                return s.models.iter().collect();
-            }
-        }
-        catalog::MODELS
-            .iter()
-            .filter(|m| catalog::fits(m.slug, svc))
-            .collect()
     }
 }
 
@@ -1515,7 +1825,7 @@ mod tests {
         m.draft_rules = "Always double-check before clicking Send.".into();
         m.draft_skills = vec![("Morning Check".into(), "Open mail and read top 3.".into())];
         assert!(m.save_skills_modal().is_ok());
-        let notes = m.current_notes();
+        let notes = m.notes_for("");
         assert!(notes.contains("Always double-check before clicking Send."));
         assert!(notes.contains("Skill \"Morning Check\""));
 
@@ -1613,12 +1923,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut m = AppModel::load(dir.path().join("gui-state.json"));
         let or_models = m.available_models();
-        assert!(or_models.iter().any(|x| x.slug == "openai/gpt-6.1-terra"));
-        assert!(or_models.iter().any(|x| x.slug == "openai/gpt-6.1-terra-pro"));
+        assert!(or_models.iter().any(|x| x.0 == "openai/gpt-6.1-terra"));
+        assert!(or_models.iter().any(|x| x.0 == "openai/gpt-6.1-terra-pro"));
 
         m.select_provider("openai");
         let oai_models = m.available_models();
-        assert!(oai_models.iter().any(|x| x.slug == "openai/gpt-6.1-terra"));
-        assert!(oai_models.iter().any(|x| x.slug == "openai/gpt-6.1-terra-pro"));
+        assert!(oai_models.iter().any(|x| x.0 == "openai/gpt-6.1-terra"));
+        assert!(oai_models.iter().any(|x| x.0 == "openai/gpt-6.1-terra-pro"));
     }
 }

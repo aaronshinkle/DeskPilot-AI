@@ -450,8 +450,37 @@ impl Driver for Win32Desktop {
         controls::under(point).await
     }
 
-    async fn press(&self, point: (i32, i32), name: String) -> bool {
-        controls::press(point, name).await
+    async fn press(&self, point: (i32, i32), control: super::aim::Control) -> bool {
+        controls::press(point, control).await
+    }
+
+    async fn thing(&self, point: (i32, i32)) -> Option<super::sight::Thing> {
+        controls::thing(point).await
+    }
+
+    async fn sight(&self, points: Vec<(i32, i32)>) -> Option<super::sight::Sight> {
+        controls::sight(points).await
+    }
+
+    async fn list_open(&self, typed: String) -> bool {
+        controls::list_open(typed).await
+    }
+
+    async fn still_in_text_box(&self) -> bool {
+        controls::still_in_text_box().await
+    }
+
+    fn modifier_held(&self) -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT};
+        [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].iter().any(|key| unsafe { GetAsyncKeyState((*key).into()) < 0 })
+    }
+
+    async fn in_text_box(&self) -> bool {
+        controls::in_text_box().await
+    }
+
+    async fn slider_in_use(&self) -> Option<(Rect, [f64; 3], u64)> {
+        controls::slider_in_use().await
     }
 
     fn controls_known(&self) -> bool {

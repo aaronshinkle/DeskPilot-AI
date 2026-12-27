@@ -949,6 +949,14 @@ impl Driver for X11Desktop {
     fn controls_known(&self) -> bool {
         names::ready()
     }
+    #[cfg(any(feature = "tray", feature = "wayland"))]
+    async fn slider_in_use(&self) -> Option<(Rect, [f64; 3], u64)> {
+        names::slider_in_use().await
+    }
+    #[cfg(any(feature = "tray", feature = "wayland"))]
+    async fn sight(&self, points: Vec<(i32, i32)>) -> Option<super::sight::Sight> {
+        names::sight(points).await
+    }
     fn in_front_at(&self, point: (i32, i32)) -> bool {
         self.is_front_at(point).unwrap_or(false)
     }

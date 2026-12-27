@@ -48,7 +48,7 @@ fn ask(
         tokio::select! {
             _ = stop.changed() => Err("cancelled".into()),
             r = async {
-                let _codex = crate::codex::wire(&mut app, root).await?;
+                let _codex = crate::codex::wire(&mut app, root, &crate::codex::told()).await?;
                 deskdive::embedded::describe(&app, &store, ledger, parts).await.map_err(|e| e.to_string())
             } => {
                 let (text, cost) = r?;

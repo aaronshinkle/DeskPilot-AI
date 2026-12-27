@@ -501,6 +501,9 @@ impl Codec for Protocol {
             _ => false,
         }
     }
+    fn other(&self) -> bool {
+        matches!(self, Self::OpenAI { stronger, backup, .. } if backup.now().or_else(|| stronger.now()).is_some())
+    }
     fn note(&self, result: &ResultMsg) {
         if let Self::OpenAI { effort, stronger, backup, .. } = self {
             // A result means that the model had answered.

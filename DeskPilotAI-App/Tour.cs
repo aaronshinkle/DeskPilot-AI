@@ -279,7 +279,7 @@ It compares your models: finished tasks, clicks that landed, seconds per step an
 * Type passwords yourself. Never write one in a task."},
   new TourPage{Group="STAY SAFE",Title="What it does without asking",Text=@"DeskPilot is set up to work without interrupting you, so it asks very little.
 |It does not ask|Clicking, typing, pressing Enter, opening programs and websites|
-|It usually asks|Delete, Ctrl+Enter, Alt+F4, typed system commands, and buttons such as Send or Buy|
+|It usually asks|Delete (not when it only clears text in a text box), Ctrl+Enter, Alt+F4, typed system commands, and buttons such as Send or Buy|
 It asks before it presses a button that buys, pays, orders, sends or deletes, and before one that gives a website your account, such as **Continue as** or **Sign in with Google**. Then a card with **Confirm** and **Cancel** appears. You have 60 seconds. After that, the step is not done.
 ! Enter can send a message or a form, and DeskPilot does not ask first. If something must not be sent, say so: ""type the reply but do not send it"".
 # Use your own judgment for

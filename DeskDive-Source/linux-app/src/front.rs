@@ -36,6 +36,47 @@ pub fn step_aside() -> Front {
     Front::default()
 }
 
+/// The person is not there, and the AI would only see the lock screen.
+#[cfg(target_os = "linux")]
+pub fn locked() -> bool {
+    use std::process::{Command, Stdio};
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_lowercase();
+    let says = |program: &str, args: &[&str]| {
+        let done = Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output();
+        done.ok().filter(|d| d.status.success()).map(|d| String::from_utf8_lossy(&d.stdout).to_lowercase())
+    };
+    // Each desktop has its own lock screen, and answers under its own name.
+    let own = [("cinnamon", "org.cinnamon.ScreenSaver"), ("mate", "org.mate.ScreenSaver"), ("gnome", "org.gnome.ScreenSaver"), ("kde", "org.freedesktop.ScreenSaver")];
+    if let Some((_, name)) = own.iter().find(|(d, _)| desktop.contains(d)) {
+        let path = format!("/{}", name.replace('.', "/"));
+        let method = format!("{name}.GetActive");
+        let args = ["call", "--session", "--timeout", "1", "--dest", name, "--object-path", &path, "--method", &method];
+        if let Some(answer) = says("gdbus", &args) {
+            return answer.contains("true");
+        }
+    }
+    let session = std::env::var("XDG_SESSION_ID").unwrap_or_else(|_| "self".into());
+    says("loginctl", &["show-session", &session, "-p", "LockedHint"]).is_some_and(|a| a.contains("yes"))
+}
+#[cfg(not(target_os = "linux"))]
+pub fn locked() -> bool {
+    false
+}
+
+/// For the desktop this is the same as a moved mouse: the time until the screen goes dark begins anew.
+pub fn stay_awake() {
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(|| {
+        use x11rb::{connection::Connection as _, protocol::xproto::{ConnectionExt as _, ScreenSaver}};
+        if let Ok((conn, _)) = x11rb::connect(None) {
+            let _ = conn.force_screen_saver(ScreenSaver::RESET);
+            // Waits until the screen has it: the connection closes right after.
+            let _ = conn.get_input_focus().ok().map(|c| c.reply());
+            let _ = conn.flush();
+        }
+    });
+}
+
 /// Shows our main window again after a task.
 pub fn come_back(window: u32) {
     #[cfg(target_os = "linux")]

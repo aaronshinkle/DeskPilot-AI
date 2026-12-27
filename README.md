@@ -11,7 +11,7 @@
 
 **DeskPilot AI is a free, open-source AI desktop agent for Windows and Linux. Type or say a task in plain English, and it looks at your screen, moves the mouse, clicks and types in any app, step after step, until the job is done.**
 
-[![Windows](https://img.shields.io/badge/Windows%2011%20x64-v0.7.0.64-0078D6?logo=windows&logoColor=white)](https://github.com/aaronshinkle/DeskPilot-AI/releases/latest)
+[![Windows](https://img.shields.io/badge/Windows%2011%20x64-v0.7.0.68-0078D6?logo=windows&logoColor=white)](https://github.com/aaronshinkle/DeskPilot-AI/releases/latest)
 [![Linux](https://img.shields.io/badge/Linux%20x64%20(X11)-v0.8.0.19%20test%20build-FCC624?logo=linux&logoColor=black)](https://github.com/aaronshinkle/DeskPilot-AI/releases/tag/v0.8.0.19-linux)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 [![No admin](https://img.shields.io/badge/install-no%20admin%20required-success)](#quick-start)
@@ -57,7 +57,7 @@ Everyday jobs you can hand over by typing or speaking:
 
 - **Any app, not just the browser.** It works on the whole desktop: browsers, File Explorer, Calculator, chat programs and other Windows apps.
 - **Bring your own model.** One OpenRouter key covers most models, or use a direct key from OpenAI, Anthropic, Google Gemini, xAI, DeepSeek or Mistral. Switch models with one click, and see seconds per step for each model on the **Scoreboard**.
-- **Voice that stays on your PC.** Windows 0.7.0.64 and Linux 0.8.0.19 include **NVIDIA Parakeet** speech recognition, about 0.4 seconds per sentence, plus Whisper. Nothing extra to download, and with local speech your voice never leaves your computer.
+- **Voice that stays on your PC.** Windows 0.7.0.68 and Linux 0.8.0.19 include **NVIDIA Parakeet** speech recognition, about 0.4 seconds per sentence, plus Whisper. Nothing extra to download, and with local speech your voice never leaves your computer.
 - **You stay in control.** A floating pill shows the status and has **Stop**. `Escape`, `Ctrl+Alt+Shift+Escape` or `Shift+Space` also stop a task. **Moving or clicking your mouse never stops a run by accident**, so you can keep using your computer while it works.
 - **Keeps going.** It works through multi-step tasks until the goal is done or you stop it, waits out lost connections for up to 5 minutes, and retries when the AI service is busy or goes silent.
 - **Remembers.** It notes how a task was done and short tips for websites that did not work as expected, and gets those notes next time. The notes stay on your PC.
@@ -73,7 +73,7 @@ Everyday jobs you can hand over by typing or speaking:
 
 ### Windows
 
-1. **Download** `DeskPilotAI-0.7.0.64-win-x64.zip` (about 900 MB, because the Parakeet speech model is included) from the [latest release](https://github.com/aaronshinkle/DeskPilot-AI/releases/latest).
+1. **Download** `DeskPilotAI-0.7.0.68-win-x64.zip` (about 900 MB, because the Parakeet speech model is included) from the [latest release](https://github.com/aaronshinkle/DeskPilot-AI/releases/latest).
 2. **Extract** it to a folder of your own, such as `Documents\DeskPilotAI`. No admin rights are needed.
 3. **Run** `DeskPilotAI.exe`. Windows may warn you because the program is not signed.
 4. **Add your key:** click **API Keys** and paste a key. One [OpenRouter key](https://openrouter.ai/keys) covers most models.
@@ -100,12 +100,20 @@ Needs Linux Mint 22 or newer (or Ubuntu 24.04+) with an **X11** login session, 6
 
 | Platform | Version | Release | Package |
 | --- | --- | --- | --- |
-| Windows 11 x64 (.NET Framework 4.8) | **0.7.0.64** (preview, Latest) | [v0.7.0.64](https://github.com/aaronshinkle/DeskPilot-AI/releases/tag/v0.7.0.64) | `DeskPilotAI-0.7.0.64-win-x64.zip` |
+| Windows 11 x64 (.NET Framework 4.8) | **0.7.0.68** (preview, Latest) | [v0.7.0.68](https://github.com/aaronshinkle/DeskPilot-AI/releases/tag/v0.7.0.68) | `DeskPilotAI-0.7.0.68-win-x64.zip` |
 | Linux x64, X11 session, glibc 2.39+ (Linux Mint 22+ / Ubuntu 24.04+) | **0.8.0.19** (test build) | [v0.8.0.19-linux](https://github.com/aaronshinkle/DeskPilot-AI/releases/tag/v0.8.0.19-linux) | `DeskPilotAI-0.8.0.19-linux-x64.tar.gz` |
 
 Every release includes a `SHA256SUMS.txt` so you can check your download.
 
 ## Features
+
+### New in Windows 0.7.0.65 to 0.7.0.68
+
+- **Faster.** Shorter waits after clicks, up to six steps from one answer, and several messages, clients or orders opened and read together. An answer that repeats itself without end is cut and asked again.
+- **Reads tables on web pages** and clicks their rows by number. Lists in a box of their own, such as a mailbox, name the entries that are out of sight.
+- **Knows what it opened.** A message that says the same as the one before it is passed on to the AI too, so it is not opened again and again.
+- **Your Confirm counts, also when something moves on the page.** The same window, button, place, words and prices count. If one of them changed, it asks again.
+- **Safer.** An approval counts only for the button that was there when the card came up, never for another one with the same name. Buttons with long names, in other languages or drawn by the page itself ask as well, and so does a button that only says "Order". Delete no longer asks when the cursor is in a text box with text.
 
 ### New in Windows 0.7.0.48 to 0.7.0.64
 
@@ -214,9 +222,9 @@ deskpilot_engine.dll (Rust)          engine in the same process (Rust)
 
 ## Source
 
-- `main`: this README plus the source of Windows 0.7.0.64 (`DeskPilotAI-App` and `DeskDive-Source`) and Linux 0.8.0.19 (`DeskDive-Source/linux-app`). Developer docs: [HANDOFF.md](HANDOFF.md), [DEBUGGING.md](DEBUGGING.md), [WHERE-WE-ARE.md](WHERE-WE-ARE.md).
+- `main`: this README plus the source of Windows 0.7.0.68 (`DeskPilotAI-App` and `DeskDive-Source`) and Linux 0.8.0.20 (`DeskDive-Source/linux-app`). Linux 0.8.0.20 has not been tried on a Linux computer yet, so the Linux download is still 0.8.0.19. Developer docs: [HANDOFF.md](HANDOFF.md), [DEBUGGING.md](DEBUGGING.md), [WHERE-WE-ARE.md](WHERE-WE-ARE.md).
 - [`v0.8.0.6-linux`](https://github.com/aaronshinkle/DeskPilot-AI/tree/v0.8.0.6-linux): the earlier Linux 0.8.0.6 Rust source.
-- Older versions stay available: [`v0.6.7`](https://github.com/aaronshinkle/DeskPilot-AI/releases/tag/v0.6.7), [`v0.7.0.7-preview`](https://github.com/aaronshinkle/DeskPilot-AI/tree/v0.7.0.7-preview), [`v0.7.0.11-preview`](https://github.com/aaronshinkle/DeskPilot-AI/tree/v0.7.0.11-preview), [`v0.7.0.34`](https://github.com/aaronshinkle/DeskPilot-AI/releases/tag/v0.7.0.34), [`v0.7.0.42`](https://github.com/aaronshinkle/DeskPilot-AI/releases/tag/v0.7.0.42), [`v0.7.0.47`](https://github.com/aaronshinkle/DeskPilot-AI/releases/tag/v0.7.0.47).
+- Older versions stay available: [`v0.6.7`](https://github.com/aaronshinkle/DeskPilot-AI/releases/tag/v0.6.7), [`v0.7.0.7-preview`](https://github.com/aaronshinkle/DeskPilot-AI/tree/v0.7.0.7-preview), [`v0.7.0.11-preview`](https://github.com/aaronshinkle/DeskPilot-AI/tree/v0.7.0.11-preview), [`v0.7.0.34`](https://github.com/aaronshinkle/DeskPilot-AI/releases/tag/v0.7.0.34), [`v0.7.0.42`](https://github.com/aaronshinkle/DeskPilot-AI/releases/tag/v0.7.0.42), [`v0.7.0.47`](https://github.com/aaronshinkle/DeskPilot-AI/releases/tag/v0.7.0.47), [`v0.7.0.64`](https://github.com/aaronshinkle/DeskPilot-AI/releases/tag/v0.7.0.64).
 
 ## Build from source
 

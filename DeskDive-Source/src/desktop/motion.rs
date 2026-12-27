@@ -57,6 +57,7 @@ pub fn forget() {
 }
 
 /// The PC began to speak. "This one" means what is on the screen now.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn cue() {
     if let Some(watch) = watch().as_mut()
         && let Some((_, frame)) = watch.current.clone()
@@ -178,6 +179,8 @@ pub(crate) fn take(full: Instant) -> Vec<Earlier> {
         .map(|(at, frame)| (full.saturating_duration_since(at), frame))
         .filter(|(age, _)| *age >= Duration::from_millis(60))
         .collect();
+    // One that is sent as the picture of a voice needs no second copy.
+    let before: Vec<_> = before.into_iter().filter(|(_, frame)| !cues.iter().any(|(_, cue)| Arc::ptr_eq(cue, frame))).collect();
     let count = before.len().min(SENT);
     let cues = cues.into_iter().map(|(at, frame)| (full.saturating_duration_since(at), true, frame));
     let mut all: Vec<Earlier> = (0..count)

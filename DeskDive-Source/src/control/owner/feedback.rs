@@ -360,6 +360,26 @@ impl DesktopBackend for ActionFeedback {
         self.desktop.under(point)
     }
 
+    fn thing(&self, point: (i32, i32)) -> BoxFuture<'_, Option<crate::desktop::sight::Thing>> {
+        self.desktop.thing(point)
+    }
+
+    fn sight(&self, points: Vec<(i32, i32)>) -> BoxFuture<'_, Option<crate::desktop::sight::Sight>> {
+        self.desktop.sight(points)
+    }
+
+    fn list_open(&self, typed: String) -> BoxFuture<'_, bool> {
+        self.desktop.list_open(typed)
+    }
+
+    fn in_text_box(&self) -> BoxFuture<'_, bool> {
+        self.desktop.in_text_box()
+    }
+
+    fn slider_in_use(&self) -> BoxFuture<'_, Option<(crate::desktop::Rect, [f64; 3], u64)>> {
+        self.desktop.slider_in_use()
+    }
+
     fn controls_known(&self) -> bool {
         self.desktop.controls_known()
     }

@@ -85,6 +85,29 @@ pub(crate) fn unasked(label: &str) -> Option<String> {
     })
 }
 
+/// The same before a value is set by the next step of a group, when the model has not read the hint
+/// above yet. Once for each control: after that it is meant.
+pub(crate) fn unread(label: &str) -> Option<String> {
+    let label = label.trim();
+    let hint = unasked(label)?;
+    with(|kin| kin.told.insert(format!("value of {label}"))).then(|| {
+        crate::diary::note("The value for it came in the same answer. Not set, asking the AI first.");
+        format!("Nothing was set, and the steps after this one were not done.{hint} If it is right, click it and type the value again.")
+    })
+}
+
+/// The model set it in a step of its own, after it had read the hint: it is meant.
+pub(crate) fn meant(label: &str) {
+    with(|kin| kin.told.insert(format!("value of {}", label.trim())));
+}
+
+/// Written behind the name of an entry that was clicked before.
+pub(crate) const OPENED: &str = " [opened]";
+
+pub(crate) fn was_opened(name: &str) -> bool {
+    with(|kin| kin.opened.iter().any(|other| other == name))
+}
+
 pub(crate) fn clicked(name: &str) {
     with(|kin| kin.clicked(name));
 }
@@ -122,8 +145,15 @@ mod tests {
         start("Set the volume to 80% and Night light: on");
         assert!(unasked("Volume").is_none() && unasked("Night light").is_none() && unasked("").is_none());
         assert!(unasked("Brightness").unwrap().contains("do not contain \"Brightness\""));
+        assert!(unread("Volume").is_none() && unread("Brightness").unwrap().starts_with("Nothing was set") && unread("Brightness").is_none(), "once");
+        meant("Contrast");
+        assert!(unread("Contrast").is_none() && unread("Balance").is_some());
         start("");
         assert!(unasked("Brightness").is_none());
+        clicked("Library, Two books are due");
+        assert!(was_opened("Library, Two books are due") && !was_opened("Library, New books"));
+        start("");
+        assert!(!was_opened("Library, Two books are due"));
         // Tick boxes and plain buttons are no entries.
         kin.clicked("box: Mira Olsen, Photos");
         kin.clicked("Reply");

@@ -1,6 +1,8 @@
 //! In-process Rust engine bridge: config, credentials, async health check, and task runs.
 use crate::{
+    codex,
     confirm::Cards,
+    found::{self, Found},
     front,
     model::{HealthLevel, HealthStatus},
     session::{self, Job, Listener},
@@ -72,6 +74,12 @@ pub enum EngineEvent {
     WatchdogStop(StopTrigger),
     ForceStopped(String),
     MicLevel(f32),
+    /// Which AIs this computer can use already.
+    Found(Found),
+    /// The list of models is new.
+    Models,
+    /// A file that the person picked: a skill to read, or where to write one.
+    Picked { save: Option<String>, file: PathBuf },
     TeachDraft { name: String, steps: String },
     TeachError(String),
 }
@@ -131,7 +139,7 @@ pub fn apply_provider_model(service_id: &str, model_slug: &str) -> Result<String
     let (path, current) = ensure_config()?;
     let svc = catalog::service(service_id)
         .ok_or_else(|| format!("Unknown service: {service_id}"))?;
-    let model = model_slug.trim();
+    let model = &*catalog::direct_name(model_slug, svc);
     if model.is_empty() {
         return Err("Model name cannot be empty".into());
     }
@@ -140,8 +148,8 @@ pub fn apply_provider_model(service_id: &str, model_slug: &str) -> Result<String
         kind: svc.kind.to_owned(),
         endpoint: Some(svc.endpoint.to_owned()),
         model: Some(model.to_owned()),
-        api_key_env: Some(svc.key_env.to_owned()),
-        credential_name: Some(svc.id.to_owned()),
+        api_key_env: (!svc.keyless()).then(|| svc.key_env.to_owned()),
+        credential_name: (!svc.keyless()).then(|| svc.id.to_owned()),
         ..current.providers.get(svc.id).cloned().unwrap_or_default()
     };
     let edit = if current.providers.contains_key(svc.id) {
@@ -233,7 +241,7 @@ pub fn refresh_key_status() -> HashMap<String, bool> {
         .ok()
         .and_then(|path| EnvFileStore::new(path).names().ok())
         .unwrap_or_default();
-    for svc in catalog::SERVICES {
+    for svc in catalog::SERVICES.iter().filter(|s| !s.keyless()) {
         let env_present = std::env::var(svc.key_env)
             .ok()
             .is_some_and(|v| !v.trim().is_empty());
@@ -311,18 +319,30 @@ pub fn spawn_health_check(
             let svc = catalog::service(&service_id).unwrap_or(&catalog::SERVICES[0]);
             let keys = refresh_key_status();
             let has_key = keys.get(svc.id).copied().unwrap_or(false);
-            if has_key {
+            // There is no address to ask: Codex starts together with a task.
+            let plan = svc.id == catalog::CHATGPT;
+            if plan {
+                match found::codex() {
+                    Some(_) => notes.push("Codex found, no key needed".into()),
+                    None => problems.push("Codex was not found on this computer".into()),
+                }
+            } else if svc.keyless() {
+                notes.push(format!("{} needs no key", svc.id));
+            } else if has_key {
                 notes.push(format!("{} key saved", svc.id));
             } else {
                 problems.push(format!("{} API key not set", svc.id));
             }
 
             // Probe provider endpoint (using /models when base URL returns 404, e.g. OpenRouter).
-            let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(6))
-                .build();
+            let client = (!plan).then(|| {
+                reqwest::Client::builder()
+                    .timeout(Duration::from_secs(6))
+                    .build()
+            });
             match client {
-                Ok(c) => {
+                None => {}
+                Some(Ok(c)) => {
                     let base = svc.endpoint.trim_end_matches('/');
                     let mut ok = false;
                     let code_str;
@@ -351,7 +371,7 @@ pub fn spawn_health_check(
                         problems.push(format!("{} unreachable ({code_str})", svc.id));
                     }
                 }
-                Err(e) => problems.push(format!("HTTP client error: {e}")),
+                Some(Err(e)) => problems.push(format!("HTTP client error: {e}")),
             }
 
             if problems.is_empty() {
@@ -385,6 +405,8 @@ pub struct RunPace {
     pub step_groups: bool,
     /// The model that takes over while the chosen one gets nowhere. Empty: none.
     pub stronger: String,
+    /// The model that goes on with the task when the chosen one does not answer. Empty: none.
+    pub backup: String,
     /// Names the person says that speech recognition gets wrong.
     pub names: Vec<String>,
     /// Where to remember how tasks were done. None while that is off.
@@ -456,6 +478,7 @@ impl RunPace {
             route: speed::route(speed),
             step_groups: speed::step_groups(speed),
             stronger: String::new(),
+            backup: String::new(),
             names: Vec::new(),
             learned: None,
             replay: None,
@@ -470,6 +493,7 @@ impl RunPace {
         }
         pace::choose(&self.effort, self.route);
         pace::stronger(&self.stronger);
+        pace::backup(&self.backup);
         pace::apply(app, &self.effort);
         self.extras.apply(app);
     }
@@ -491,21 +515,24 @@ fn short_command(prompt: String, other_in_front: bool) -> (String, bool) {
 }
 
 /// True when the stored model list is missing, damaged or more than a week old.
-fn list_is_old(list: &Path) -> bool {
-    const WEEK: Duration = Duration::from_secs(7 * 24 * 3600);
+pub const HOUR: Duration = Duration::from_secs(3600);
+pub const WEEK: Duration = Duration::from_secs(7 * 24 * 3600);
+
+fn list_is_old(list: &Path, most: Duration) -> bool {
     let changed = fs::metadata(list).and_then(|m| m.modified()).ok();
-    changed.is_none_or(|at| at.elapsed().is_ok_and(|age| age > WEEK))
+    changed.is_none_or(|at| at.elapsed().is_ok_and(|age| age > most))
         || ModelList::read(&fs::read(list).unwrap_or_default()).is_empty()
 }
 
 /// Fetches OpenRouter's public model list now and then. It tells which thinking levels each model
-/// accepts. No key is sent. Without the list a safe level is used, so a failure is not reported.
-pub fn spawn_model_list(list: PathBuf) {
+/// accepts, and which models are new. No key is sent. Without the list a safe level is used, so a
+/// failure is not reported. `most`: how old the list may be.
+pub fn spawn_model_list(list: PathBuf, most: Duration, tx: mpsc::Sender<EngineEvent>, ctx: egui::Context) {
     if cfg!(test) {
         return;
     }
     std::thread::spawn(move || {
-        if !list_is_old(&list) {
+        if !list_is_old(&list, most) {
             return;
         }
         let Ok(rt) = tokio::runtime::Builder::new_current_thread()
@@ -523,8 +550,22 @@ pub fn spawn_model_list(list: PathBuf) {
             reply.ok()?.error_for_status().ok()?.json().await.ok()
         });
         if let Some(bytes) = answer.as_ref().and_then(ModelList::shrink) {
-            let _ = deskpilot_app_core::file::write(&list, &bytes);
+            if deskpilot_app_core::file::write(&list, &bytes).is_ok() {
+                let _ = tx.send(EngineEvent::Models);
+                ctx.request_repaint();
+            }
         }
+    });
+}
+
+/// Looks for AIs on this computer, away from the window.
+pub fn spawn_found(tx: mpsc::Sender<EngineEvent>, ctx: egui::Context) {
+    if cfg!(test) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _ = tx.send(EngineEvent::Found(found::look()));
+        ctx.request_repaint();
     });
 }
 
@@ -714,6 +755,8 @@ impl ActiveRun {
                     let cfg_dir = cfg_path
                         .parent()
                         .ok_or_else(|| "Missing config directory".to_owned())?;
+                    // ChatGPT through the Codex program. It lives as long as this run.
+                    let _codex = codex::wire(&mut app, cfg_dir, &found::codex().unwrap_or_default()).await?;
                     let store = EnvFileStore::new(cfg_dir.join("env"));
                     let run_dir = cfg_dir.join("run");
                     let _ = fs::create_dir_all(&run_dir);
@@ -745,6 +788,7 @@ impl ActiveRun {
                         return Ok(("stopped".to_owned(), "Stopped before start.".to_owned()));
                     }
 
+                    desktop::motion::forget();
                     // Before the desktop is opened: it notes which terminals are there.
                     desktop::terminal::guard(true);
                     let desk: Arc<dyn DesktopBackend> = desktop::platform_desktop()
@@ -785,6 +829,7 @@ impl ActiveRun {
                     let settings = ControlConfig {
                         review_timeout: Duration::from_secs(60),
                         settle: true,
+                        chances: 5,
                         learned: run_pace.learned.clone(),
                         notes: pace::notes(&notes, app.control.action_block_enabled),
                         ..ControlConfig::from(&app)
@@ -999,10 +1044,11 @@ pub fn spawn_describe_lesson(
             };
 
             let result: Result<(String, String), String> = rt.block_on(async move {
-                let (cfg_path, app) = ensure_config()?;
+                let (cfg_path, mut app) = ensure_config()?;
                 let cfg_dir = cfg_path
                     .parent()
                     .ok_or_else(|| "Missing config directory".to_owned())?;
+                let _codex = codex::wire(&mut app, cfg_dir, &found::codex().unwrap_or_default()).await?;
                 let store = EnvFileStore::new(cfg_dir.join("env"));
                 let ledger = Arc::new(
                     JsonlLedger::new(telemetry_dir(cfg_dir))
@@ -1146,13 +1192,14 @@ mod tests {
         let pace = |speed: &str| RunPace::new(speed, "openrouter", "google/gemini-3.8-flash", &list);
         // Not fetched yet: a level every model with a choice accepts.
         assert_eq!(pace("fastest").effort, "low");
-        assert!(list_is_old(&list));
+        assert!(list_is_old(&list, WEEK));
         fs::write(
             &list,
             br#"[{"id":"google/gemini-3.8-flash","p":1,"c":1,"e":"minimal,low,high"}]"#,
         )
         .unwrap();
-        assert!(!list_is_old(&list));
+        assert!(!list_is_old(&list, WEEK));
+        assert!(list_is_old(&list, Duration::ZERO));
         assert_eq!(pace("fastest").effort, "minimal");
         assert_eq!(pace("balanced").effort, "low");
         assert_eq!(pace("careful"), RunPace::default());
@@ -1178,7 +1225,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
 
         fs::write(&list, "{ damaged").unwrap();
-        assert!(list_is_old(&list));
+        assert!(list_is_old(&list, WEEK));
         assert_eq!(pace("fastest").effort, "low");
     }
 

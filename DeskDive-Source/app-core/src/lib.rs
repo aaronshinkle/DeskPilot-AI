@@ -3,7 +3,9 @@
 pub mod catalog;
 pub mod file;
 pub mod repeat;
+pub mod schedule;
 pub mod shortcut;
+pub mod skill_files;
 pub mod skills;
 pub mod speed;
 pub mod state;

@@ -1,4 +1,4 @@
-DeskPilot AI for Linux 0.8.0.19
+DeskPilot AI for Linux 0.8.0.20
 
 One program with the window, the floating pill and the engine built in.
 
@@ -6,7 +6,7 @@ Needs: Linux Mint 22 or newer with Cinnamon (X11 login, not Wayland), 64-bit Int
 No admin or root password required.
 
 How to run it
-1. Copy DeskPilotAI-0.8.0.19-linux-x64.tar.gz to your Linux computer (for example Downloads).
+1. Copy DeskPilotAI-0.8.0.20-linux-x64.tar.gz to your Linux computer (for example Downloads).
 2. Right-click it and choose "Extract Here".
 3. Open the extracted folder and run:
 
@@ -22,6 +22,32 @@ How to run it
    much better then. Firefox only needs to be closed and opened once after the first task.
 
 Coming from an older version: your settings, history and keys stay. Just run the new one.
+
+New in 0.8.0.20: everything the Windows version learned up to 0.7.0.67
+   Speed     The AI may do up to six steps with one answer, and the waits after each step are
+             shorter. An answer that never ends is cut off.
+   Pages     The AI reads whole tables and long paragraphs, clicks a row by its number, and sees
+             which entry is selected, which box is ticked and which button is switched off.
+             It remembers what it read in a list that scrolls.
+   Clicks    It can hold the mouse button and keys, drag exactly, set a slider to a number, and
+             follow things that move. A last look right before a click keeps it from pressing
+             something else when the page moved.
+   Confirm   Your Confirm counts although something else on the page moves. Buttons such as
+             "Continue as ..." and "Sign in with Google" ask first now.
+   Your turn When the AI needs you, for example to sign in, the card has Ready, Skip and Stop.
+             Ready goes on with the same task.
+   Voice     Words that are not an instruction are ignored, and a card says so. "Do it" on the
+             card does them anyway. "Don't" and "wait" hold the next click. "Undo that" takes back
+             what it just typed or scrolled. It listens while it works.
+   Schedule  A new button: do a task at a set time on the days you choose.
+   Backup    "If no answer": another model goes on when yours does not answer three times.
+   Skills    Skills as files (SKILL.md): import, export and a folder for them.
+   No key    API Keys shows Codex (your ChatGPT plan) and Ollama when they are on this computer.
+             Both work without a key.
+   Models    New models at OpenRouter show up in the list by themselves.
+   Screen    It does not go dark while a task runs. A box turns that off.
+   Repair    A model chosen with a key from OpenAI, Google or xAI itself was saved under a name
+             that these companies do not know. It is right now.
 
 New in 0.8.0.19
    Approval  The card also comes when the AI picks Send, Delete or Buy by its number, and for
@@ -138,10 +164,23 @@ Please try these. They need a real Linux screen and could not be tested where th
 12. Voice Mode: say a task, then "keep going". Text Only must switch the microphone off.
 13. Open the run in History and press Play. The pill must not be in the pictures.
 14. Close the window during a task: no key or mouse button may stay pressed.
+New in 0.8.0.20:
+15. "Go to a page with a sign-in, and sign in." The card must say YOUR TURN. Sign in and press
+    Ready: it must go on from there.
+16. Schedule: plan a task for two minutes from now. The card counts down 10 seconds, then it runs.
+    Once more with the screen locked: it must wait until you unlock it.
+17. Voice Mode: say something that is no instruction, like "that was a nice day". A card must say
+    that it was heard but not done.
+18. Move a slider on a settings page: "Set the volume slider to 40."
+19. Let a task run longer than your screen takes to go dark. It must stay on.
+20. With Codex or Ollama installed: API Keys must show it at the top.
 
 If something goes wrong, click "Debug Report" and give that one file to any AI.
 
-Not in the Linux version yet: choosing the reading voice inside DeskPilot.
+Not in the Linux version yet: choosing the reading voice inside DeskPilot, changing the volume or
+pausing a film by voice, hearing the sound of the computer, boxes inside a web page that scroll by
+themselves, and the entries of drop-down lists in the list for the AI. Delete in a text box still
+asks first.
 
 In a terminal (the same program)
    ./deskpilot --version

@@ -1168,12 +1168,15 @@ impl Owner {
             post_action: PostAction::Automatic,
             settle: None,
             ahead: false,
+            sure: false,
+            fresh: None,
             turned: false,
             looks: vec![],
             again: false,
             moves: false,
             entry: None,
             enter_without_review: self.config.enter_without_review,
+            skipped: false,
             browser_keys: false,
             verify: self.models.verify.clone(),
             motor: self.models.motor.clone(),
@@ -1490,8 +1493,13 @@ impl Owner {
             ) {
                 self.record_outcome(CommandOutcome::AppliedUnverified);
             }
+            let told = approval.as_ref().zip(result.as_ref().ok()).map(|(approval, message)| (approval.review_id(), message.clone()));
             match run.advance(result, self.status.state) {
                 std::ops::ControlFlow::Continue(next) => {
+                    // Whoever waits for the answer to the card hears of it also in the middle of a group.
+                    if let Some((review, message)) = told {
+                        let _ = self.outcomes.send((review, Ok(message)));
+                    }
                     self.block = Some(run);
                     self.admit(next, reply);
                     return;
@@ -1647,7 +1655,9 @@ impl Owner {
                 || (approval.is_some()
                     && reply.tool.is_none()
                     && matches!(update, Update::Ready(Action::Key { .. } | Action::Text(_)))));
-        work.ahead = self.block.is_none() && super::settle::ahead();
+        // After the last step of a group it is the model's turn as well.
+        work.ahead = self.block.as_ref().is_none_or(block::BlockRun::last) && super::settle::ahead();
+        work.sure = self.block.as_ref().is_some_and(block::BlockRun::finds_next) && super::settle::ahead();
         let presentation = (entering || instant).then(|| (self.scene(), self.hud_context()));
         let cues = self.feedback();
         let fragment = matches!(update, Update::Begin(_) | Update::Delta(_));
@@ -1690,21 +1700,26 @@ impl Owner {
                         return Ok(ResultMsg::Failed(reason));
                     }
                 }
-                // A click looks for its target by itself.
-                if let Some(before) = &before
-                    && clicked.is_none()
-                    && super::settle::outdated(&work.ctx.session_id, before, &update)
+                // What the user confirmed was compared with what they saw. It is not asked twice.
+                if acts && pin.is_none() && super::settle::due(&work.ctx.session_id, &update)
                 {
-                    crate::diary::note("The screen went on changing after the AI's picture. The step was not done.");
-                    return Ok(ResultMsg::Failed(
-                        "Not done: the screen was still changing when your picture was taken. Nothing is wrong with this kind of step. Look at the new picture and choose it again if it still fits.".into(),
-                    ));
+                    let now = work.look().await?;
+                    if super::settle::outdated(&work.ctx.session_id, before.as_ref(), &now, &update) {
+                        crate::diary::note("The screen went on changing after the AI's picture. The step was not done.");
+                        // The AI is told to look at the new picture, so it has to get one.
+                        let _ = work.capture(work.capture_request.clone()).await;
+                        return Ok(ResultMsg::Failed(
+                            "Not done: the screen was still changing when your picture was taken. Nothing is wrong with this kind of step. Look at the new picture and choose it again if it still fits.".into(),
+                        ));
+                    }
+                    work.fresh = Some(now);
                 }
                 let result = work
                     .execute(update, instant, pin.as_ref(), before.as_mut())
                     .await;
-                // The next answer needs a picture that is known, or it is refused as well.
-                if matches!(result, Err(ControlError::Desktop(DesktopError::StaleObservation(_)))) {
+                // The next answer needs a picture that is known, or it is refused as well. And what was
+                // withheld came after the last picture.
+                if matches!(result, Err(ControlError::Desktop(DesktopError::StaleObservation(_) | DesktopError::Withheld(_) | DesktopError::KeyWithheld(_)))) {
                     let _ = work.capture(work.capture_request.clone()).await;
                 }
                 let result = match result {
@@ -1714,10 +1729,15 @@ impl Owner {
                             "Not done: \"{name}\" is under the mouse now, and the user has to confirm that first. Nothing was pressed or dropped there. If the task needs it, choose it again: the user is then asked. If not, look at the new picture and choose something else."
                         ))
                     }
+                    Err(ControlError::Desktop(DesktopError::KeyWithheld(why))) => ResultMsg::Failed(why),
                     result => result?,
                 };
                 if instant {
                     work.last = None;
+                    return Ok(result);
+                }
+                if work.skipped {
+                    // Nothing was pressed, so there is nothing to see and nothing that failed.
                     return Ok(result);
                 }
                 if waits

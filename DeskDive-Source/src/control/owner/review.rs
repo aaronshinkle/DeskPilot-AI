@@ -213,6 +213,13 @@ impl Owner {
                     ));
                 }
                 work.recheck_entry(entry.as_ref()).await?;
+                let things = work.things_under(&pin).await;
+                // What the user is about to see. Afterwards only this counts, not every pixel.
+                let page = match gate::readable(&pin.step) {
+                    Some(_) => work.wait(async { Ok::<_, ModelError>(work.desktop.sight(super::super::work::places(&pin)).await) }).await?,
+                    None => None,
+                };
+                crate::desktop::guard::asked(pin.observation_id, things, page);
                 work.present_review(scene, context, prompt, pin.preview(), timeout)
                     .await?;
                 Ok(pin)
@@ -333,7 +340,7 @@ impl Owner {
                     ));
                 };
                 let after = work.capture(work.capture_request.clone()).await?;
-                gate::recheck(&before, &after, &pin).map_err(ControlError::ReviewRejected)?;
+                work.still_agreed(&before, &after, &pin).await?;
                 work.recheck_entry(entry.as_ref()).await?;
                 work.wait(work.overlay.present_hud(scene, context)).await?;
                 // Keep the original evidence, withdrawal and deadline live

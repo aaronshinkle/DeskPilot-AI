@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     activity::{self, Tone},
-    model::{CLICK_CHECKS, STRONGER_MODELS, stronger_for},
+    model::{BACKUP_MODELS, CLICK_CHECKS, STRONGER_MODELS, stronger_for},
     pill::tone_color,
     sound::Sound,
 };
@@ -406,6 +406,7 @@ impl DeskPilotApp {
         let before = self.model.extras.clone();
         let x = &mut self.model.extras;
         let mut stronger = None;
+        let mut backup = None;
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Clicks:").size(11.5).color(p.text_muted));
             let now = CLICK_CHECKS.iter().find(|c| c.0 == x.click_check).unwrap_or(&CLICK_CHECKS[0]);
@@ -436,6 +437,20 @@ impl DeskPilotApp {
                 })
                 .response
                 .on_hover_text(tip);
+            ui.label(RichText::new("If no answer:").size(11.5).color(p.text_muted));
+            let name = |slug: &str| slug.split_once('/').map_or("No backup", |(_, name)| name).to_owned();
+            egui::ComboBox::from_id_salt("backup_combo")
+                .width(170.0)
+                .selected_text(name(&self.model.backup))
+                .show_ui(ui, |ui| {
+                    for slug in std::iter::once("").chain(BACKUP_MODELS) {
+                        if ui.selectable_label(self.model.backup == slug, name(slug)).clicked() {
+                            backup = Some(slug);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("When your model does not answer three times in a row, this one goes on with the task. It uses the same service and key, and has its own price.");
             ui.checkbox(&mut x.read_pages, "Look things up without the browser").on_hover_text("The AI may read public web pages as text. That takes about a second instead of many clicks. It is never signed in, and every page shows in the console.");
             ui.checkbox(&mut x.quick, "Quick clicks (Gemini Decision 2)").on_hover_text("The AI plans several clicks at once by name, and a small fast model from Google finds them. Needs your own Google Gemini key, and Google charges for each use. The names of buttons and links on the screen go to Google.");
         });
@@ -448,6 +463,19 @@ impl DeskPilotApp {
                 (LogKind::Warn, format!("If stuck: {slug}. It is not used with your present model, because it needs the same service and must be a different model."))
             } else {
                 (LogKind::Info, format!("If stuck: {slug} takes over after three steps without any effect, until things work again. It costs more per step."))
+            };
+            self.model.push_log(kind, text);
+        }
+        if let Some(slug) = backup.filter(|slug| *slug != self.model.backup) {
+            self.model.backup = slug.into();
+            self.model.save_state();
+            let later = if self.model.is_running_or_waiting() { " Takes effect at the next task." } else { "" };
+            let (kind, text) = if slug.is_empty() {
+                (LogKind::Info, format!("If no answer: keep trying my model.{later}"))
+            } else if stronger_for(slug, &self.model.provider_id, &self.model.model_slug).is_empty() {
+                (LogKind::Warn, format!("If no answer: {slug}. It is not used with your present model, because it needs the same service and must be a different model."))
+            } else {
+                (LogKind::Info, format!("If no answer: {slug} goes on with the task when your model does not answer three times in a row. It has its own price.{later}"))
             };
             self.model.push_log(kind, text);
         }
@@ -476,11 +504,12 @@ impl DeskPilotApp {
             changed |= pill.changed();
             let card = ui.checkbox(&mut m.reply_card, "Reply card").on_hover_text("A small card at the pill with the last answer, or with the reason when a task pauses or fails");
             if card.changed() {
-                m.card = None;
+                m.hide_card();
                 changed = true;
             }
             changed |= ui.checkbox(&mut m.record_replays, "Record replays").on_hover_text("Saves a small picture of the screen every second while a task runs, to look at in the history. They stay on this computer. The newest 20 runs are kept").changed();
             changed |= ui.checkbox(&mut m.shift_space, "Shift+Space starts/stops").on_hover_text("In any window: stops a running task. Otherwise starts what you typed, or opens the box to type a task. In Voice Mode it starts listening. Typing capitals with Shift held does not count.").changed();
+            changed |= ui.checkbox(&mut m.keep_awake, "Keep screen awake").on_hover_text("The screen does not go dark while a task runs or repeats. Afterwards everything is as before").changed();
             let speak = ui.checkbox(&mut m.speak_replies, "Speak replies").on_hover_text("After a task, read the answer aloud. A natural voice came with DeskPilot");
             if speak.changed() {
                 changed = true;

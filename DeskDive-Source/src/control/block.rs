@@ -17,12 +17,16 @@ pub struct ActionBlock(Vec<ActionBlockStep>);
 
 impl ActionBlock {
     const FEW: usize = 3;
+    /// A control from the numbered list is looked for again before it is clicked.
+    const LISTED: usize = 6;
     pub(crate) const MANY: usize = 10;
 
     /// Longer groups only make sense while later clicks can be found by name.
     pub fn most() -> usize {
         if crate::models::motor::quick::on() {
             Self::MANY
+        } else if crate::desktop::listing::on() {
+            Self::LISTED
         } else {
             Self::FEW
         }
@@ -209,6 +213,19 @@ impl BlockRun {
         let step = self.remaining.next()?;
         self.now = step.clone();
         Some(super::Update::Ready(step.into()))
+    }
+
+    /// Whether nothing follows the step that is being done.
+    pub fn last(&self) -> bool {
+        self.remaining.as_slice().is_empty()
+    }
+
+    /// Whether the next step is a click on a control of the numbered list. What sends, pays or deletes
+    /// waits until everything has shown.
+    pub fn finds_next(&self) -> bool {
+        matches!(self.remaining.as_slice().first(), Some(ActionBlockStep::Click { target: Target::Point(point), button: MouseButton::Left, count: 1 })
+            if crate::desktop::listing::chosen(*point).is_some()
+                && !crate::desktop::aim::named(*point).is_some_and(|name| super::gate::final_click(&name)))
     }
 
     /// Where the text of this step has to show.

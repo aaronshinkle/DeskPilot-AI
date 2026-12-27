@@ -25,6 +25,9 @@ static WORKED: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 
 pub(super) const DONE: &str = "Nothing changed this time. The same place was clicked right before, and that click did change something here. So it is probably selected or done already, even if only a light background shows it. Do not click it again. Look closely, with a zoom if needed, and go on with the next step";
 
+/// A control of the list was clicked and looks the same as before.
+pub(super) const HIT: &str = "The click did go to what you chose, so it may be selected or active already. Then do not click it again, go on with the next step. ";
+
 /// Whether this click only repeated one that had worked. After every step.
 pub(super) fn repeated(at: Option<(i32, i32)>, still: bool) -> bool {
     const SAME: i32 = 12;
@@ -34,6 +37,33 @@ pub(super) fn repeated(at: Option<(i32, i32)>, still: bool) -> bool {
         *worked = at.filter(|_| !still);
     }
     again
+}
+
+/// Places without a control that were clicked in vain, and how often, since the screen last changed.
+static DEAD: Mutex<Vec<((i32, i32), u32)>> = Mutex::new(Vec::new());
+
+/// After every step: a click on something that no list names, and whether the screen stayed as it
+/// was. On 2026-12-27 a model wanted to look something up and clicked a line of text beside a page
+/// sixty times. "No effect" was said each time, and named what it could click instead.
+pub(super) fn nothing_there(at: Option<(i32, i32)>, still: bool) -> Option<String> {
+    const TOLD: u32 = 3;
+    let mut dead = DEAD.lock().unwrap_or_else(|broken| broken.into_inner());
+    if !still {
+        dead.clear();
+        return None;
+    }
+    let at = at?;
+    let near = |place: &(i32, i32)| (place.0 - at.0).abs() <= NEAR && (place.1 - at.1).abs() <= NEAR;
+    let place = dead.iter().position(|(place, _)| near(place)).unwrap_or_else(|| {
+        dead.push((at, 0));
+        dead.len() - 1
+    });
+    dead[place].1 += 1;
+    let times = dead[place].1;
+    (times >= TOLD).then(|| {
+        crate::diary::note(format!("{times} clicks at the same place, which is no control, changed nothing. Told the AI to go another way."));
+        format!("This place was clicked {times} times and nothing on the screen changed. It is only text or a picture here, or it is locked, and one more click will not change that. Do not click there again, also not a little beside it. If you wanted to look something up there, it cannot be reached this way: use a control of the list, such as Back or a tab, or go on with what is on the screen and what you know already.")
+    })
 }
 
 /// The last key and how often in a row it changed nothing at all.
@@ -63,6 +93,7 @@ pub(super) fn pressed(chord: Option<&[String]>, still: bool) -> Option<String> {
 
 /// Another turn begins: a click at the same place is a new one.
 pub(super) fn begins() {
+    DEAD.lock().unwrap_or_else(|broken| broken.into_inner()).clear();
     *IDLE.lock().unwrap_or_else(|broken| broken.into_inner()) = None;
     *WORKED.lock().unwrap_or_else(|broken| broken.into_inner()) = None;
 }
@@ -100,6 +131,20 @@ mod tests {
         assert!(pressed(None, true).is_none() && pressed(Some(&back), true).is_none() && pressed(Some(&back), true).is_none());
         // Nobody sees that it gets louder.
         assert!((0..5).all(|_| pressed(Some(&key("VolumeUp")), true).is_none()));
+    }
+
+    #[test]
+    fn a_place_where_nothing_can_be_clicked_is_named_the_third_time() {
+        let click = |x, y| nothing_there(Some((x, y)), true);
+        assert!(nothing_there(None, false).is_none());
+        assert!(click(200, 300).is_none() && click(210, 295).is_none());
+        // A key in between that changed nothing, and another place, do not start it again.
+        assert!(nothing_there(None, true).is_none() && click(200, 500).is_none());
+        assert!(click(195, 310).unwrap().starts_with("This place was clicked 3 times"));
+        assert!(click(200, 300).unwrap().contains("4 times"));
+        // Something changed: it may work now.
+        assert!(nothing_there(None, false).is_none() && click(200, 300).is_none());
+        begins();
     }
 
     #[test]

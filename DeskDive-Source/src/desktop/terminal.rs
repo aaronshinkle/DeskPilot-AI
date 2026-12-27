@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static GUARDED: AtomicBool = AtomicBool::new(false);
 static WANTED: AtomicBool = AtomicBool::new(false);
 
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) const REFUSED: &str = "This terminal was open before the task and something may be running in it, so nothing was pressed. The user did not ask for it. Use another window. If the task needs a terminal, open a new one with Ctrl+Alt+T.";
 
 /// Before the desktop of a run is opened. Off unless the program that runs the engine wants it.
@@ -25,10 +26,12 @@ pub fn heard(request: &str) {
     }
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn guarded() -> bool {
     GUARDED.load(Ordering::Acquire)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn closed() -> bool {
     guarded() && !WANTED.load(Ordering::Acquire)
 }

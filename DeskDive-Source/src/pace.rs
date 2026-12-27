@@ -69,12 +69,43 @@ const STEPS: &str = "When you already know the next steps, send up to three toge
 /// While clicks can be found by name. Must not contradict the description of action_block.
 const LONG_STEPS: &str = "Every answer of yours takes the user about two seconds, so put steps that belong together into one action_block: filling in several fields or choices you can see, going on with Next, closing one thing and opening the next. The screen is given time to settle after every step by itself, so do not send a wait after a click unless something plays or loads for longer, and then put that wait into the same group as the click. Only the picture after the last step of a group reaches you. So a click that opens something you must read, such as a room, a message or a tab, is always the last of its group. Send a single step only when you must see its result before you can decide the next one, and when a step sends a message, pays, orders or deletes: look at the result of the earlier steps first, then do it alone. Submit may end the group that filled in its form or answer.";
 
-fn grouping(step_groups: bool, by_name: bool) -> &'static str {
-    match (step_groups, by_name) {
-        (false, _) => "",
+/// Where the words of a page can be read, what every step of a group brought up is told as well.
+const READS: &str = " To read several entries of a list that stays on the screen, such as messages, clients or orders, never open one per answer: click them one after the other in one action_block. What each of them brought up is then given to you in writing, all at once.";
+
+fn grouping(step_groups: bool, by_name: bool, reads: bool) -> String {
+    let text = match (step_groups, by_name) {
+        (false, _) => return String::new(),
         (true, false) => STEPS,
         (true, true) => LONG_STEPS,
+    };
+    if !reads {
+        return text.into();
     }
+    // Must not contradict what follows.
+    let most = format!("send up to {} together", crate::control::ActionBlock::most());
+    let text = text
+        .replace("send up to three together", &most)
+        .replace("a click that opens something you must read is the last of its group", LOOKS)
+        .replace("a click that opens something you must read, such as a room, a message or a tab, is always the last of its group", LOOKS);
+    text + READS
+}
+
+const LOOKS: &str = "a click that opens something you must look at, such as a room or a drawing, is the last of its group";
+
+static GROUPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ALONE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The AI clicked something by itself that it could have sent together with the step before. Now and
+/// then it is reminded of that.
+pub fn alone() -> Option<&'static str> {
+    use std::sync::atomic::Ordering::Relaxed;
+    const REMINDER: &str = "Several times now you sent a click alone although what it was on already stood in the list before. When you know the next steps already, send them together as one action_block.";
+    let times = GROUPS.load(Relaxed).then(|| ALONE.fetch_add(1, Relaxed) + 1)?;
+    due(times).then_some(REMINDER)
+}
+
+fn due(times: u32) -> bool {
+    times % 4 == 2
 }
 
 /// The notes for a run: the person's own rules and skills first, then ours.
@@ -86,7 +117,9 @@ const ALIKE: &str = " When the user names something by what it is or what it say
 
 pub fn notes(own: &str, step_groups: bool) -> String {
     let covered = if cfg!(windows) { COVERED } else { "" };
-    let steps = grouping(step_groups, crate::models::motor::quick::on());
+    let steps = grouping(step_groups, crate::models::motor::quick::on(), crate::desktop::listing::on());
+    GROUPS.store(step_groups, std::sync::atomic::Ordering::Relaxed);
+    ALONE.store(0, std::sync::atomic::Ordering::Relaxed);
     let hears = if crate::audio::played::on() { HEARS } else { "" };
     format!("{own}\n{HINTS}{covered} {steps}{ALIKE}{WATCHES}{hears}").trim().into()
 }
@@ -185,11 +218,21 @@ mod tests {
     /// Two instructions that contradict each other made the model group its steps only now and then.
     #[test]
     fn grouping_is_described_in_one_way_only() {
-        let long = grouping(true, true);
+        let long = grouping(true, true, false);
         assert!(long.contains("action_block") && long.contains("sends a message, pays, orders or deletes"));
         assert!(!long.contains("only appears after an earlier step") && !long.contains("up to three"));
-        assert!(grouping(true, false).contains("only appears after an earlier step"));
-        assert_eq!(grouping(false, true), "");
+        assert!(grouping(true, false, false).contains("only appears after an earlier step"));
+        assert_eq!(grouping(false, true, true), "");
+        for by_name in [false, true] {
+            let text = grouping(true, by_name, true);
+            assert!(text.contains(LOOKS) && text.ends_with(READS) && !text.contains("you must read"), "{text}");
+        }
+    }
+
+    #[test]
+    fn clicks_that_could_have_come_together_are_mentioned_now_and_then() {
+        let told: Vec<u32> = (1..12).filter(|times| super::due(*times)).collect();
+        assert_eq!(told, [2, 6, 10]);
     }
 
     #[test]

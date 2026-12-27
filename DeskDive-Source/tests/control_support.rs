@@ -101,6 +101,16 @@ pub struct Harness {
     pub controls: Mutex<Vec<deskdive::desktop::aim::Control>>,
     /// An open menu lies over the window in front.
     pub menu_open: AtomicBool,
+    /// The drop-down list closed by itself while its entry was typed.
+    pub list_closed: AtomicBool,
+    /// The slider that has the keyboard, if Windows tells.
+    pub slider: Mutex<Option<(Rect, [f64; 3])>>,
+    /// Which one it is.
+    pub slider_id: AtomicU64,
+    /// Everything on the page, if Windows tells.
+    pub sight: Mutex<Option<deskdive::desktop::sight::Sight>>,
+    /// Windows says that the keyboard is in a text box with text.
+    pub text_box: AtomicBool,
     /// Actions change nothing on the screen.
     pub no_effect: AtomicBool,
     pub windows: Mutex<Option<Vec<deskdive::desktop::FocusCandidate>>>,
@@ -211,6 +221,27 @@ impl DesktopBackend for Harness {
     }
     fn in_front_at(&self, _: (i32, i32)) -> bool {
         !self.menu_open.load(Ordering::Relaxed)
+    }
+    fn slider_in_use(&self) -> BoxFuture<'_, Option<(Rect, [f64; 3], u64)>> {
+        let id = self.slider_id.load(Ordering::Relaxed);
+        Box::pin(std::future::ready(self.slider.lock().unwrap().map(|(place, range)| (place, range, id))))
+    }
+    fn sight(&self, points: Vec<(i32, i32)>) -> BoxFuture<'_, Option<deskdive::desktop::sight::Sight>> {
+        Box::pin(async move {
+            let mut sight = self.sight.lock().unwrap().clone()?;
+            sight.taken = tokio::time::Instant::now();
+            for point in points {
+                let thing = self.thing(point).await;
+                sight.under.push(thing);
+            }
+            Some(sight)
+        })
+    }
+    fn in_text_box(&self) -> BoxFuture<'_, bool> {
+        Box::pin(std::future::ready(self.text_box.load(Ordering::Relaxed)))
+    }
+    fn list_open(&self, _typed: String) -> BoxFuture<'_, bool> {
+        Box::pin(std::future::ready(!self.list_closed.load(Ordering::Relaxed)))
     }
     fn list_windows(
         &self,

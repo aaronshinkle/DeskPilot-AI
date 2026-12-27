@@ -275,7 +275,7 @@ async fn session(
     let root = path.parent().ok_or("config directory")?;
     let _claim = DesktopClaim::try_acquire(&root.join("run")).map_err(|_| "desktop in use")?;
     // ChatGPT through the Codex program. It lives as long as this session.
-    let _codex = codex::wire(&mut app, root).await?;
+    let _codex = codex::wire(&mut app, root, &codex::told()).await?;
     let ledger = Arc::new(JsonlLedger::new(root.join("telemetry")).map_err(|_| "telemetry")?);
     let store = EnvFileStore::new(root.join("env"));
     let costs = deskdive::telemetry::usage::auxiliary_usage_sink(ledger.clone());

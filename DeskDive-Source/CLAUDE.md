@@ -1,28 +1,27 @@
 # DeskPilot AI on Linux: handoff
 
-For any AI (Claude Code, Codex, Gemini or another) or person who goes on with this work. Written on 2026-12-24 by the Claude that works on the owner's Linux computer. It is also the file `CLAUDE.md` in the source. What the owner tells you in the chat comes before anything in this file.
+For any AI (Claude Code, Codex, Gemini or another) or person who goes on with this work. Written on 2026-12-24 by the Claude that works on the owner's Linux computer, brought up to 0.8.0.20 on 2026-12-27 by the Claude on the owner's Windows PC. It is also the file `CLAUDE.md` in the source. What the owner tells you in the chat comes before anything in this file.
 
 DeskPilot AI does tasks on a computer by looking at the screen and using the mouse and keyboard, led by an AI model the owner chooses. It has two versions with one engine:
 
 | | Windows | Linux |
 |---|---|---|
-| Version | 0.7.0.40, public on GitHub (`aaronshinkle/DeskPilot-AI`) | **0.8.0.19**, installed on the owner's Linux Mint 22.3 laptop |
+| Version | 0.7.0.67, installed on the owner's PC. GitHub (`aaronshinkle/DeskPilot-AI`) has an older one | **0.8.0.20**, built on Windows, **not started on Linux yet**. The laptop (Linux Mint 22.3) had 0.8.0.19 |
 | Window | C#/WPF, `DeskPilotAI-App` | Rust (egui), folder `linux-app/` |
 | Engine | Rust, `src/` | the same `src/`, branch `linux-work` |
 
 ## 1. Getting the code
 
-The code is in the two `.bundle` files beside this one. They hold the whole history. A bundle is a git repository in one file.
+The code is in the `.bundle` file beside this one. It holds the whole history of both versions: branch `linux-work` for Linux, `feature/one-program` for the Windows engine. A bundle is a git repository in one file.
 
 ```
 git clone -b linux-work deskpilot-linux.bundle DeskDive-Source
-git clone deskpilot-github-windows.bundle github-windows     # only for reading and comparing
 cd DeskDive-Source
 ```
 
-They are the owner's own copy. `PROGRESS.md` and the history name folders of the owner's computers, so do not publish them.
+It is the owner's own copy. `PROGRESS.md` and the history name folders of the owner's computers, so do not publish it. The Windows window (C#) is not in it; its public source is on GitHub.
 
-The program itself is in the nine `.part` files. `bash join-parts.sh` joins, checks and unpacks them. (Dropbox takes at most 150 MB a file from the tool that uploaded them.)
+The program itself is in `DeskPilotAI-0.8.0.20-linux-x64.tar.gz`. `bash install.sh .` in that folder checks it, backs up the old one and installs it.
 
 ## 2. Where it stands
 
@@ -38,7 +37,7 @@ Works, seen with a real AI (Gemini 3.8 Flash over OpenRouter):
 | Practice pages: 6 of 6 switches in 18 s, the right shop item in 24 s | hidden desktop, 0.8.0.16 |
 | Recording, usage, tutorial pointer, names box, icon, start in an empty home without downloads | hidden desktop, 0.8.0.16 and 0.8.0.17 |
 
-Automatic tests: engine 1,642 passed, app-core 43, window 103 (0.8.0.19). **Two always fail**, and did before: `isolated_xvfb` in `platform_suite` (the engine's own pill waits for a click) and `bench_writes_real_capture_reports_and_only_runs_gui_when_requested` in `cli_suite`. The DeskPilot window uses neither.
+Automatic tests of 0.8.0.20 on Windows: engine library 510 passed, app-core 56, window 110, none failed; all of them compile for Linux. On Linux with 0.8.0.19: engine 1,642 passed, app-core 43, window 103. **Two always fail**, and did before: `isolated_xvfb` in `platform_suite` (the engine's own pill waits for a click) and `bench_writes_real_capture_reports_and_only_runs_gui_when_requested` in `cli_suite`. The DeskPilot window uses neither.
 
 **Never tried:** the owner's own voice, Shift+Space on the real keyboard (made key presses are ignored on purpose), Whisper stepping in for Parakeet, a stronger model taking over in a real run, a full-screen program over the pill, any computer other than the owner's.
 
@@ -47,6 +46,22 @@ Automatic tests: engine 1,642 passed, app-core 43, window 103 (0.8.0.19). **Two 
 2. A build made on this computer needs glibc 2.39: Linux Mint 22, Ubuntu 24.04 or newer. Only the build with Zig on Windows (see `linux/build.sh`) also runs on Mint 21; `whisper-server` needs 2.38 in any case.
 3. Wayland: it can look but not click. The login must be X11.
 4. The program and the speech files are 1.25 GB. The owner wants all of it in one package.
+
+### 0.8.0.20: read this first
+
+It was written and built on the Windows PC on 2026-12-27, because the owner asked for the Linux version to be brought up to Windows 0.7.0.67. **None of the new parts has run on a real X11 screen.** Start here, not from 0.8.0.19, and use 0.8.0.21 for your next build.
+
+| New on Linux | Where | What to look at first |
+|---|---|---|
+| The run loop as on Windows: ignored words, hold on "don't", up to six steps in an answer | `linux-app/src/session.rs` | A spoken task with a correction in the middle |
+| States over AT-SPI: ticked, selected, switched off, sliders, table rows, paragraphs | `src/desktop/x11/names.rs`, `x11.rs`, shared rules in `src/desktop/shape.rs` and `roles.rs` | `DESKPILOT_NAMES=1` writes the list for the AI into the log. Only for pages of your own |
+| What was on the screen at the question, compared when the person confirms | `sight()` in `src/desktop/x11.rs`, `src/desktop/sight.rs` | Confirm on a page where something moves |
+| Card kinds: Your turn, Heard but not done, Scheduled task | `linux-app/src/model.rs` (`CardKind`), `pill.rs`, `ui/flow.rs` | README, checks 15 to 17 |
+| Schedule, skill files, keyless services | `linux-app/src/ui/plan.rs`, `found.rs`, `app-core/src/schedule.rs`, `skill_files.rs` | `locked()` in `front.rs` on Cinnamon |
+| ChatGPT plan through the Codex program | `engine-dll/src/codex.rs`, included by `linux-app/src/main.rs` | Needs `codex login`. Never tried on Linux |
+| The screen stays on | `stay_awake()` in `linux-app/src/front.rs` | A task longer than the screen timeout |
+
+Not taken over: scrolling boxes inside a page and entries of drop-down lists in the numbered list, Delete without a question in a text box, volume, media and PC sound.
 
 ## 3. What was done on Linux, version by version
 
@@ -58,6 +73,7 @@ Automatic tests: engine 1,642 passed, app-core 43, window 103 (0.8.0.19). **Two 
 | 0.8.0.15 | A second try presses the button through accessibility (`src/desktop/press.rs`). Long requests are numbered (`src/parts.rs`) |
 | 0.8.0.16 | Everything of Windows 0.7.0.40 (below), all speech in the package, Parakeet as the default |
 | 0.8.0.17 | The icon of the Windows version; `make-icons.sh` |
+| 0.8.0.20 | Everything of Windows 0.7.0.41 to 0.7.0.67, made on Windows |
 | 0.8.0.19 | The card also for buttons picked by number and for Place order; 16 findings of the code review |
 | 0.8.0.18 | Films end with DeskPilot, closing stops the task first, two tabs of one name |
 

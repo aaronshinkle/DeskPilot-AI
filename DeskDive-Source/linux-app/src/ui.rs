@@ -16,6 +16,7 @@ use crate::{
     },
     watchdog::{EmergencyWatchdog, StopTrigger},
 };
+use std::collections::HashMap;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -37,6 +38,7 @@ mod flow;
 mod panels;
 #[cfg(test)]
 mod picture;
+mod plan;
 mod tools;
 mod tour;
 
@@ -59,6 +61,10 @@ pub struct DeskPilotApp {
     /// Shift+Space wants to start this once Shift is up, or at the latest then.
     start_when_shift_is_up: Option<(String, Instant)>,
     card_hovered: bool,
+    /// When something was last typed into a task box.
+    typed_at: Option<Instant>,
+    /// When the screen was last kept from going dark.
+    woken: Option<Instant>,
     /// The picture of a run that is shown: which one, and the picture itself.
     replay_shown: Option<(std::path::PathBuf, Option<egui::TextureHandle>)>,
     replay_at: usize,
@@ -135,6 +141,8 @@ impl DeskPilotApp {
             sounds,
             start_when_shift_is_up: None,
             card_hovered: false,
+            typed_at: None,
+            woken: None,
             replay_shown: None,
             replay_at: 1,
             replay_plays: None,
@@ -215,6 +223,8 @@ impl DeskPilotApp {
             self.model.prompt.clone_from(&last);
             raw_prompt = last;
         }
+        // Only for the task that goes on, and for all its rounds.
+        self.model.handover = std::mem::take(&mut self.model.next_handover);
         let round_prompt = match self.model.plan_run(&raw_prompt) {
             Ok(p) => p,
             Err(e) => {
@@ -269,6 +279,8 @@ impl DeskPilotApp {
             return;
         }
         self.prepare_stop_keys();
+        self.model.handover.clear();
+        self.model.next_handover.clear();
         self.model.run_mode = RunMode::VoiceMode;
         self.model.pending_text_only = false;
         self.model.pending_voice_after_stop = false;
@@ -473,7 +485,10 @@ impl DeskPilotApp {
         for fact in self.model.facts(&engine::config_text()).into_iter().skip(2) {
             self.model.journal.write("RUN", &fact);
         }
-        let notes = self.model.current_notes();
+        // The person sees their own words in the lists, without this.
+        let mut prompt = prompt;
+        prompt.push_str(&self.model.handover);
+        let notes = self.model.notes_for(&prompt);
         let voice = self.model.run_mode == RunMode::VoiceMode;
         let list = self.model.model_list_path();
         let mut run_pace =
@@ -485,10 +500,12 @@ impl DeskPilotApp {
         run_pace.replay = self.model.replay.clone();
         run_pace.stronger =
             crate::model::stronger_for(&self.model.stronger, &self.model.provider_id, &self.model.model_slug);
+        run_pace.backup =
+            crate::model::stronger_for(&self.model.backup, &self.model.provider_id, &self.model.model_slug);
         run_pace.names = self.model.names();
         run_pace.learned = self.model.remembers().then(|| self.model.learned().file().to_owned());
         // For the next run. This one uses the list that is there.
-        engine::spawn_model_list(list);
+        engine::spawn_model_list(list, engine::WEEK, self.tx.clone(), ctx.clone());
         let level = match &*run_pace.effort {
             "" => "the model decides",
             "none" => "off",
@@ -702,6 +719,7 @@ impl DeskPilotApp {
         }
         let mut open = self.model.show_api_keys;
         let mut refresh_health = false;
+        let mut chosen = false;
         egui::Window::new("API Keys").anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .collapsible(false)
@@ -726,8 +744,28 @@ impl DeskPilotApp {
                 }
                 ui.add_space(8.0);
                 ScrollArea::vertical().max_height(430.0).show(ui, |ui| {
-                    for svc in catalog::SERVICES {
+                    // What works without a key comes first, once it was found.
+                    let found = self.model.found.clone();
+                    let first = |s: &&catalog::Service| s.keyless() && found.ready(s, &HashMap::new());
+                    let services = catalog::SERVICES.iter();
+                    for svc in services.clone().filter(first).chain(services.filter(|s| !first(s))) {
                         let saved = self.model.key_saved.get(svc.id).copied().unwrap_or(false);
+                        if svc.keyless() {
+                            Self::card_frame(p).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(svc.label).strong().size(13.0).color(p.text_primary));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let ready = self.model.found.ready(svc, &self.model.key_saved);
+                                        let col = if ready { p.ok } else { p.text_muted };
+                                        ui.label(RichText::new(self.model.found.state(svc)).size(11.5).strong().color(col));
+                                    });
+                                });
+                                chosen |= self.keyless(ui, svc, p);
+                            });
+                            ui.add_space(6.0);
+                            continue;
+                        }
                         Self::card_frame(p).show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -807,7 +845,10 @@ impl DeskPilotApp {
                     }
                 });
             });
-        self.model.show_api_keys = open;
+        self.model.show_api_keys = open && !chosen;
+        if chosen {
+            self.apply_selected_model(ctx);
+        }
         if refresh_health {
             self.trigger_health_check(ctx);
         }
@@ -874,6 +915,10 @@ impl DeskPilotApp {
                             );
                         });
                 }
+                if !self.model.skills_note.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(&self.model.skills_note).size(12.0).strong().color(p.accent));
+                }
                 ui.add_space(8.0);
                 ScrollArea::vertical().max_height(430.0).show(ui, |ui| {
                     let rules_len = self.model.draft_rules.chars().count();
@@ -922,11 +967,13 @@ impl DeskPilotApp {
                             {
                                 self.model.add_draft_skill();
                             }
+                            self.import_button(ui, ctx);
                         });
                     });
                     ui.add_space(6.0);
 
                     let mut remove_idx: Option<usize> = None;
+                    let mut export_idx: Option<usize> = None;
                     for (idx, (name, steps)) in self.model.draft_skills.iter_mut().enumerate() {
                         Self::card_frame(p).show(ui, |ui| {
                             ui.horizontal(|ui| {
@@ -940,6 +987,9 @@ impl DeskPilotApp {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if ui.button("Remove").clicked() {
                                         remove_idx = Some(idx);
+                                    }
+                                    if ui.button("Export").on_hover_text("Save as a SKILL.md file").clicked() {
+                                        export_idx = Some(idx);
                                     }
                                     let col = if steps_len > MAX_NOTE { p.danger } else { p.text_muted };
                                     ui.label(
@@ -961,7 +1011,12 @@ impl DeskPilotApp {
                     }
                     if let Some(i) = remove_idx {
                         self.model.draft_skills.remove(i);
+                    } else if let Some(i) = export_idx {
+                        self.export_skill(i, ctx);
                     }
+
+                    ui.add_space(12.0);
+                    self.skill_file_list(ui, p);
 
                     ui.add_space(12.0);
                     ui.label(RichText::new("Names You Say").strong().size(13.0).color(p.text_primary));
@@ -1086,10 +1141,13 @@ impl DeskPilotApp {
         if !self.startup_health_sent {
             self.startup_health_sent = true;
             self.trigger_health_check(ctx);
-            engine::spawn_model_list(self.model.model_list_path());
+            engine::spawn_model_list(self.model.model_list_path(), engine::HOUR, self.tx.clone(), ctx.clone());
+            engine::spawn_found(self.tx.clone(), ctx.clone());
         }
         self.drain_events(ctx);
         self.start_waiting_task(ctx);
+        self.clock(ctx);
+        self.stay_awake();
 
         // Between-rounds Repeat countdown with stop-key watchdog acting as bridge.
         if let Some(until) = self.model.repeat_waiting_until {
@@ -1184,6 +1242,7 @@ impl DeskPilotApp {
                                 self.model.key_notice =
                                     engine::key_file_problem().unwrap_or_default();
                                 self.model.show_api_keys = true;
+                                engine::spawn_found(self.tx.clone(), ctx.clone());
                             }
                             let sk_count = self.model.skills_badge_count();
                             let sk_label = if sk_count > 0 {
@@ -1196,6 +1255,7 @@ impl DeskPilotApp {
                             if skills.clicked() {
                                 self.model.open_skills_modal();
                             }
+                            self.schedule_button(ui);
                         });
                     });
 
@@ -1279,15 +1339,10 @@ impl DeskPilotApp {
                                 .width(320.0)
                                 .selected_text(&self.model.model_slug)
                                 .show_ui(ui, |ui| {
-                                    for m in models {
-                                        if ui
-                                            .selectable_label(
-                                                self.model.model_slug == m.slug,
-                                                format!("{}  —  {}", m.slug, m.note),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.model.model_slug = m.slug.to_owned();
+                                    for (slug, note) in models {
+                                        let line = format!("{slug}  —  {note}");
+                                        if ui.selectable_label(self.model.model_slug == slug, line).clicked() {
+                                            self.model.model_slug = slug;
                                         }
                                     }
                                 });
@@ -1395,6 +1450,9 @@ impl DeskPilotApp {
                                 .hint_text("Describe what you want DeskPilot AI to do..."),
                         );
                         self.spot("task", resp.rect);
+                        if resp.changed() {
+                            self.typed_at = Some(Instant::now());
+                        }
                         if resp.has_focus()
                             && ui.input(|i| !i.modifiers.shift && i.key_pressed(egui::Key::Enter))
                             && !self.model.running
@@ -1816,6 +1874,7 @@ impl DeskPilotApp {
 
         self.render_api_keys_modal(ctx, &p);
         self.render_skills_modal(ctx, &p);
+        self.render_schedule(ctx, &p);
         self.render_scores(ctx, &p);
         self.render_tools(ctx, &p);
         self.render_tour(ctx, &p);
@@ -1902,6 +1961,8 @@ impl DeskPilotApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::CardKind;
+    use deskpilot_app_core::{schedule::{Moment, Planned}, skill_files::{self, SkillFile}};
     use std::sync::MutexGuard;
 
     /// A window without a screen, engine or microphone, and with its own empty settings.
@@ -2087,6 +2148,26 @@ mod tests {
             t.app.model.show_scores = true;
             shoot(&mut t, &format!("{look}-scores"), size);
             t.app.model.show_scores = false;
+            let now = Moment::new("2026-12-28", "07:00:00").unwrap();
+            t.app.model.planned = vec![
+                Planned::new("Do my morning setup", "8:00 am", [true, true, true, true, true, false, false], &now).unwrap(),
+                Planned::new("Open the weather page and tell me whether it will rain today", "17:30", [true; 7], &now).unwrap(),
+            ];
+            t.app.model.show_schedule = true;
+            shoot(&mut t, &format!("{look}-schedule"), size);
+            t.app.model.show_schedule = false;
+            t.app.model.found = crate::found::Found { codex: true, ollama: true, models: vec!["qwen3-vl:8b".into()], claude: true };
+            t.app.model.show_api_keys = true;
+            shoot(&mut t, &format!("{look}-keys"), size);
+            t.app.model.show_api_keys = false;
+            t.app.model.open_skills_modal();
+            t.app.model.draft_skills = vec![("morning setup".into(), "Open the mail and the calendar.".into())];
+            t.app.model.skill_files = vec![
+                SkillFile { name: "weekly report".into(), description: "Writes the report".into(), ..Default::default() },
+                SkillFile { folder: "old".into(), problem: "It has no name.".into(), ..Default::default() },
+            ];
+            shoot(&mut t, &format!("{look}-skills"), size);
+            t.app.model.show_skills = false;
             t.app.model.history_open = Some(0);
             shoot(&mut t, &format!("{look}-run"), size);
             t.app.model.history_open = None;
@@ -2094,10 +2175,10 @@ mod tests {
         }
         // The pill in its different states, one under the other.
         let card = crate::model::Card {
-            title: "REPLY",
+            title: "REPLY".into(),
             text: "The total is 4,210 dollars. It is in the last line of the report for quarter 4.".into(),
             tone: crate::activity::Tone::Ok,
-            resume: false,
+            kind: crate::model::CardKind::Plain,
             until: None,
         };
         for light in [false, true] {
@@ -2453,6 +2534,9 @@ mod tests {
             t.app.model.open_teach_draft("Caf\u{e9} \u{2192}".into(), "1. Go\nCHECK: sure?".into());
             t.draw();
             t.app.model.show_skills = false;
+            t.app.model.show_schedule = true;
+            t.draw();
+            t.app.model.show_schedule = false;
             for state in [TeachState::Watching, TeachState::Paused, TeachState::Writing] {
                 t.app.model.teach_state = state;
                 t.draw();
@@ -2544,7 +2628,7 @@ mod tests {
         t.state("running");
         t.pause("NoProgress");
         let card = t.app.model.card.clone().unwrap();
-        assert!(card.resume && card.text.contains("NoProgress"));
+        assert!(card.kind == CardKind::Resume && card.text.contains("NoProgress"));
         t.draw();
         t.app.resume();
         assert_eq!(t.next_op(), Some(LiveVoiceOp::Resume));
@@ -2556,6 +2640,169 @@ mod tests {
         t.pause("Review(TargetChanged)");
         assert_eq!(t.next_op(), Some(LiveVoiceOp::Resume));
         assert!(t.app.model.running && t.results().is_empty());
+    }
+
+    /// The AI stops for something only the person can do. They do it, and the same task goes on.
+    #[test]
+    fn your_turn_goes_on_with_the_same_task() {
+        let mut t = Test::new();
+        let ctx = t.ctx.clone();
+        let ready = PillActions { ready: true, ..Default::default() };
+        t.run("book the room");
+        t.state("running");
+        t.send(EngineEvent::Answer("Please sign in first. NEEDS_INPUT".into()));
+        t.send(EngineEvent::Turn("needs_input".into()));
+        t.finish("needs_input");
+        let card = t.app.model.card.clone().unwrap();
+        assert_eq!((&*card.title, card.kind), ("YOUR TURN", CardKind::Turn));
+        t.draw();
+        // Something else was typed in the meantime.
+        t.app.model.prompt = "another idea".into();
+        t.app.pill_actions(ready, &ctx);
+        let (prompt, _, _) = t.app.launched.last().unwrap();
+        assert!(prompt.starts_with("book the room\n(You already worked on this task"), "{prompt}");
+        assert!(prompt.contains("Please sign in first.") && prompt.contains("done their part now"), "{prompt}");
+        assert!(t.app.model.card.is_none() && t.app.model.running);
+        assert_eq!(t.app.model.state.prompts[0], "book the room", "the person never sees the addition");
+        t.send(EngineEvent::Answer("Still a sign-in page. NEEDS_INPUT".into()));
+        t.send(EngineEvent::Turn("needs_input".into()));
+        t.finish("needs_input");
+        t.app.pill_actions(PillActions { skip: true, ..Default::default() }, &ctx);
+        assert!(t.app.launched.last().unwrap().0.contains("leave that part out"));
+        t.send(EngineEvent::Turn("needs_input".into()));
+        t.finish("needs_input");
+        t.app.pill_actions(PillActions { leave: true, ..Default::default() }, &ctx);
+        t.app.pill_actions(ready, &ctx);
+        assert_eq!(t.started().len(), 3, "Stop leaves it");
+        // The next task knows nothing of all that.
+        t.run("something else");
+        assert_eq!(t.app.launched.last().unwrap().0, "something else");
+        t.finish("completed");
+    }
+
+    #[test]
+    fn words_that_were_ignored_show_at_the_pill_and_can_still_be_done() {
+        let mut t = Test::new();
+        let ctx = t.ctx.clone();
+        let heard = |words: &str| EngineEvent::Diary(format!("Not acted on, as it was not a clear instruction: \"{words}\""));
+        let do_it = PillActions { do_it: true, ..Default::default() };
+        t.voice();
+        t.state("ready");
+        t.send(heard("hello"));
+        assert!(t.app.model.card.is_none(), "one word is talk in the room");
+        t.send(heard("the second one there"));
+        let card = t.app.model.card.clone().unwrap();
+        assert!(card.kind == CardKind::Ignored && card.text.contains("\u{201C}the second one there\u{201D}"));
+        assert!(t.app.model.activity.iter().any(|r| r.text.starts_with("Ignored: ")));
+        t.draw();
+        t.app.pill_actions(do_it, &ctx);
+        assert_eq!(t.next_op(), Some(LiveVoiceOp::Command("the second one there".into())));
+        assert!(t.app.model.card.is_none());
+        // Other words take their place: a click right then was meant for the first ones.
+        t.send(heard("that one here"));
+        t.send(heard("no the other one"));
+        t.app.pill_actions(do_it, &ctx);
+        assert!(t.app.model.card.is_some() && t.ops().is_empty());
+        // The mouse is on the card: it stays as it is.
+        t.app.card_hovered = true;
+        t.send(heard("somebody talks on"));
+        assert_eq!(t.app.model.ignored, "no the other one");
+        t.stop();
+        t.finish("stopped");
+        assert!(t.app.model.take_ignored().is_none());
+    }
+
+    #[test]
+    fn a_task_at_a_set_time_waits_counts_down_and_starts_once() {
+        let mut t = Test::new();
+        let at = |time: &str| Moment::new("2026-12-28", time).unwrap();
+        t.app.model.plan_task = "do my morning setup".into();
+        t.app.model.add_planned(&at("07:00:00"));
+        assert_eq!((t.app.model.planned.len(), &*t.app.model.plan_note), (1, ""));
+        assert!(t.app.model.schedule_tick(&at("07:59:59"), |_| panic!("not due yet")).is_none());
+        // In the way: said once.
+        for _ in 0..2 {
+            assert!(t.app.model.schedule_tick(&at("08:00:01"), |_| Some("the screen is locked")).is_none());
+        }
+        assert_eq!(t.log().matches("is due and waits, because the screen is locked").count(), 1);
+        assert!(t.app.model.schedule_tick(&at("08:01:00"), |m| m.busy(false, false)).is_none());
+        let card = t.app.model.card.clone().unwrap();
+        assert_eq!((&*card.title, card.kind), ("SCHEDULED TASK IN 10 S", CardKind::Soon));
+        t.draw();
+        // The ten seconds are over.
+        t.app.model.soon.as_mut().unwrap().1 = Instant::now();
+        let task = t.app.model.schedule_tick(&at("08:01:10"), |m| m.busy(false, false)).unwrap();
+        assert_eq!(task, "do my morning setup");
+        t.app.model.prompt = "half a thought".into();
+        t.app.model.repeat_choice = "5".into();
+        t.app.start_planned(task, &t.ctx.clone());
+        assert_eq!(t.app.launched.last().unwrap().0, "do my morning setup", "once, although 5 rounds are chosen");
+        assert_eq!((&*t.app.model.prompt, &*t.app.model.repeat_choice), ("half a thought", "5"));
+        t.finish("completed");
+        assert!(t.app.model.schedule_tick(&at("08:02:00"), |_| panic!("done for today")).is_none());
+        // Kept, also that it was done.
+        let kept = AppModel::load(t.app.model.state_path.clone()).planned;
+        assert_eq!(kept, t.app.model.planned);
+        // The next day the computer is switched on too late.
+        let late = Moment::new("2026-12-29", "09:00:00").unwrap();
+        assert!(t.app.model.schedule_tick(&late, |_| panic!("too late")).is_none());
+        assert!(t.log().contains("Not started today") && t.log().contains("DeskPilot was not open"));
+    }
+
+    #[test]
+    fn a_scheduled_task_can_be_skipped() {
+        let mut t = Test::new();
+        let now = crate::model::moment().unwrap();
+        t.app.model.planned = vec![Planned::new("water the plants", "00:00", [true; 7], &now).unwrap()];
+        // As if it had been planned long ago, and its time is now.
+        t.app.model.soon = Some((t.app.model.planned[0].clone(), Instant::now() + Duration::from_secs(9)));
+        t.app.pill_actions(PillActions { skip: true, ..Default::default() }, &t.ctx.clone());
+        assert!(t.app.model.soon.is_none() && t.started().is_empty());
+        assert!(t.log().contains("Skipped for today: water the plants"));
+    }
+
+    #[test]
+    fn services_without_a_key_work_and_their_names_stay_apart() {
+        let mut t = Test::new();
+        t.send(EngineEvent::Found(crate::found::Found { codex: true, ollama: true, models: vec!["eyes:8b".into()], claude: false }));
+        assert!(t.log().contains("Found on this computer: Codex (your ChatGPT plan), Ollama with eyes:8b"));
+        let m = &mut t.app.model;
+        m.select_provider(catalog::OLLAMA);
+        assert_eq!(m.model_slug, "eyes:8b");
+        assert_eq!(m.available_models(), [("eyes:8b".to_owned(), "on this computer, free".to_owned())]);
+        engine::apply_provider_model(catalog::OLLAMA, "eyes:8b").unwrap();
+        let config = engine::config_text();
+        assert!(config.contains("eyes:8b") && config.contains("127.0.0.1:11434"), "{config}");
+        m.select_provider("openrouter");
+        assert!(m.model_slug.contains('/'), "{}", m.model_slug);
+        m.select_provider(catalog::CHATGPT);
+        assert!(!m.model_slug.contains(':'), "{}", m.model_slug);
+        // OpenAI itself does not know the name with its own name in front.
+        engine::apply_provider_model("openai", "openai/gpt-6.1-terra").unwrap();
+        let config = deskdive::config::AppConfig::from_toml_str(&engine::config_text()).unwrap();
+        assert_eq!(config.providers["openai"].model.as_deref(), Some("gpt-6.1-terra"));
+    }
+
+    #[test]
+    fn skills_come_from_files_and_go_into_files() {
+        let mut t = Test::new();
+        let folder = t.app.model.skill_folder().join("report");
+        std::fs::create_dir_all(&folder).unwrap();
+        let text = skill_files::write("weekly report", "Open the sheet and add up the hours.", "");
+        std::fs::write(folder.join("SKILL.md"), &text).unwrap();
+        t.run("write the weekly report");
+        assert!(t.log().contains("Skill files for this task: weekly report"), "{}", t.log());
+        t.finish("completed");
+        assert!(!t.app.model.notes_for("open the weather").contains("add up the hours"));
+        t.app.model.open_skills_modal();
+        assert_eq!(t.app.model.skill_files.len(), 1);
+        t.send(EngineEvent::Picked { save: None, file: folder.join("SKILL.md") });
+        assert_eq!(t.app.model.draft_skills[0].0, "weekly report");
+        let out = t.dir.path().join("out.md");
+        t.send(EngineEvent::Picked { save: Some(text.clone()), file: out.clone() });
+        assert_eq!(std::fs::read_to_string(out).unwrap(), text);
+        t.send(EngineEvent::Picked { save: None, file: t.dir.path().join("none.md") });
+        assert!(t.app.model.skills_error.starts_with("This file cannot be used."));
     }
 
     #[test]

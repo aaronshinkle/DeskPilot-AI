@@ -225,7 +225,43 @@ pub const SERVICES: &[Service] = &[
         default: "mistral-5-flash",
         models: &[],
     },
+    // These two last, and without a key. The engine puts the real address in when a task starts.
+    Service {
+        id: CHATGPT,
+        label: "ChatGPT plan (through Codex)",
+        kind: "openai-compat",
+        endpoint: "http://127.0.0.1:1/v1",
+        key_env: "",
+        key_url: "https://developers.openai.com/codex/cli",
+        vendor: Some("openai"),
+        default: "gpt-6.1-terra",
+        models: &[
+            Model { slug: "openai/gpt-6.1-terra", note: "ChatGPT plan; quick" },
+            Model { slug: "openai/gpt-6-luna", note: "ChatGPT plan; smallest, spares the limit" },
+            Model { slug: "openai/gpt-5.6-luna", note: "ChatGPT plan; small, older" },
+            Model { slug: "openai/gpt-6.1-sol", note: "ChatGPT plan; mid-range" },
+            Model { slug: "openai/gpt-6.2-sol", note: "ChatGPT plan; mid-range, newer" },
+            Model { slug: "openai/gpt-6-sol", note: "ChatGPT plan; mid-range, older" },
+            Model { slug: "openai/gpt-6-astra", note: "ChatGPT plan; top, older" },
+            Model { slug: "openai/gpt-6.2-astra", note: "ChatGPT plan; top" },
+            Model { slug: "openai/gpt-6.3-astra", note: "ChatGPT plan; newest top model, uses the limit fastest" },
+        ],
+    },
+    Service {
+        id: OLLAMA,
+        label: "Ollama (models on this computer)",
+        kind: "ollama",
+        endpoint: "http://127.0.0.1:11434",
+        key_env: "",
+        key_url: "https://ollama.com/download",
+        vendor: Some("ollama"),
+        default: "qwen3-vl:8b",
+        models: &[],
+    },
 ];
+/// ChatGPT through the Codex program, with the plan it is signed in to.
+pub const CHATGPT: &str = "chatgpt";
+pub const OLLAMA: &str = "ollama";
 /// Label, task.
 pub const PRESETS: &[(&str, &str)] = &[
     (
@@ -252,6 +288,8 @@ pub const VENDORS: &[(&str, &str)] = &[
     ("anthropic", "anthropic"),
     ("claude", "anthropic"),
     ("openai", "openai"),
+    ("chatgpt", "openai"),
+    ("ollama", "ollama"),
     ("qwen", "qwen"),
     ("dashscope", "qwen"),
     ("xai", "x-ai"),
@@ -335,6 +373,25 @@ pub fn fits(slug: &str, service: Option<&Service>) -> bool {
         (Some((maker, _)), Some(v)) => maker.eq_ignore_ascii_case(v),
     }
 }
+impl Service {
+    /// It works without an API key.
+    pub fn keyless(&self) -> bool {
+        self.key_env.is_empty()
+    }
+}
+/// The name a service itself uses for a model of the list. Only OpenRouter knows "maker/model".
+pub fn direct_name(slug: &str, service: &Service) -> String {
+    let slug = slug.trim();
+    let Some(maker) = service.vendor.filter(|_| service.id != OLLAMA) else {
+        return slug.into();
+    };
+    let name = match slug.split_once('/') {
+        Some((front, name)) if front.eq_ignore_ascii_case(maker) => name,
+        _ => slug,
+    };
+    // Anthropic itself writes claude-opus-5-5.
+    if service.id == "anthropic" { name.replace('.', "-") } else { name.into() }
+}
 /// The colour to show for a dark-theme colour.
 pub fn colour(dark: &str, light: bool) -> &str {
     if !light {
@@ -357,10 +414,12 @@ mod tests {
                 .iter()
                 .all(|m| slug(m.slug) && fits(m.slug, service("openrouter")))
         );
-        assert_eq!((MODELS.len(), SERVICES.len(), PRESETS.len()), (27, 7, 4));
+        assert_eq!((MODELS.len(), SERVICES.len(), PRESETS.len()), (27, 9, 4));
         for s in SERVICES {
+            let here = s.endpoint.starts_with("http://127.0.0.1:");
+            assert_eq!(here, s.keyless(), "{}", s.id);
             assert!(
-                s.endpoint.starts_with("https://") && s.key_url.starts_with("https://"),
+                (here || s.endpoint.starts_with("https://")) && s.key_url.starts_with("https://"),
                 "{}",
                 s.id
             );
@@ -377,6 +436,22 @@ mod tests {
         let xai = service("xai");
         assert!(fits("X-AI/grok-4.7", xai) && fits("grok-4.7", xai));
         assert!(!fits("google/gemini-3.8-flash", xai) && !fits("grok-4.7", None));
+    }
+    #[test]
+    fn a_direct_service_gets_its_own_names() {
+        for (slug, id, name) in [
+            ("openai/gpt-6.1-terra", "openrouter", "openai/gpt-6.1-terra"),
+            ("openai/gpt-6.1-terra", "openai", "gpt-6.1-terra"),
+            ("gpt-6.1-terra", "openai", "gpt-6.1-terra"),
+            ("OpenAI/gpt-6.1-terra", CHATGPT, "gpt-6.1-terra"),
+            ("anthropic/claude-opus-5.6", "anthropic", "claude-opus-5-6"),
+            ("claude-haiku-5-5", "anthropic", "claude-haiku-5-5"),
+            ("google/gemini-3.8-flash", "gemini", "gemini-3.8-flash"),
+            ("someone/model:8b", OLLAMA, "someone/model:8b"),
+            ("qwen3-vl:8b", OLLAMA, "qwen3-vl:8b"),
+        ] {
+            assert_eq!(direct_name(slug, service(id).unwrap()), name, "{slug} {id}");
+        }
     }
     #[test]
     fn colours() {

@@ -61,6 +61,8 @@ struct Item {
     tick: bool,
     /// Switched off for now.
     locked: bool,
+    /// Selected, as a file or a row is.
+    picked: bool,
     /// Of a switch, a tick box or a round button.
     state: Option<bool>,
     /// What a drop-down list is set to.
@@ -81,8 +83,14 @@ pub struct Drops {
     pub hidden: Vec<String>,
     /// Where controls are that the program has switched off for now.
     pub locked: Vec<Rect>,
+    /// Where entries of a list are that are selected now, such as files.
+    pub picked: Vec<Rect>,
+    /// Texts that were too long for a name, by their place among the texts: a whole paragraph.
+    pub long: Vec<(usize, String)>,
     /// Boxes inside the page that scroll by themselves: how far, and how much of them is visible.
     pub inner: Vec<(Rect, (f64, f64))>,
+    /// The page itself, when it scrolls.
+    pub sheet: Option<Rect>,
 }
 
 struct Board {
@@ -102,6 +110,8 @@ struct Board {
     covered: Option<(f64, f64, f64)>,
     /// What the model was shown last. Its numbers start at `FIRST`.
     shown: Vec<Item>,
+    /// The controls of the list before that.
+    earlier: Vec<u64>,
     /// The tick boxes that were on when they were last seen, also those scrolled out of sight.
     ticked: Vec<String>,
 }
@@ -113,10 +123,11 @@ static BOARD: Mutex<Board> = Mutex::new(Board {
     ids: Vec::new(),
     states: Vec::new(),
     texts: Vec::new(),
-    drops: Drops { lists: Vec::new(), hidden: Vec::new(), locked: Vec::new(), inner: Vec::new() },
+    drops: Drops { lists: Vec::new(), hidden: Vec::new(), locked: Vec::new(), picked: Vec::new(), long: Vec::new(), inner: Vec::new(), sheet: None },
     page: None,
     covered: None,
     shown: Vec::new(),
+    earlier: Vec::new(),
     ticked: Vec::new(),
 });
 
@@ -168,6 +179,12 @@ pub fn page(part: Option<(f64, f64)>) {
 /// The drop-down lists of the same reading, just before its controls.
 pub fn drops(drops: Drops) {
     board().drops = drops;
+}
+
+/// Whether the model had this control in its list one picture earlier already, so that both steps
+/// could have come in one answer.
+pub(crate) fn known_before(id: u64) -> bool {
+    id != 0 && board().earlier.contains(&id)
 }
 
 /// Something was clicked, or a new task began: what was seen of the page may be out of date.
@@ -256,6 +273,7 @@ pub async fn text(screen: Rect) -> Option<String> {
         {
             let mut board = board();
             if board.read == board.asked {
+                board.earlier = board.shown.iter().map(|item| item.id).collect();
                 board.shown = choose(&board.controls, &board.ids, &board.states, &board.texts, &board.drops, screen);
                 let set = board.shown.iter().filter(|item| item.state.is_some()).count();
                 crate::diary::note(format!(
@@ -268,18 +286,37 @@ pub async fn text(screen: Rect) -> Option<String> {
                     let Board { ticked, shown, .. } = &mut *board;
                     account(ticked, shown)
                 };
-                let more = rest(board.page, board.covered, super::seen::whole()) + &unseen(&board.drops.hidden) + &kept + &boxes(&board.drops.inner, screen) + &super::kin::hint(board.shown.iter().map(|item| item.name.as_str()));
+                let more = rest(board.page, board.covered, super::seen::whole()) + &pages(&board.texts) + &unseen(&board.drops.hidden) + &kept + &boxes(&board.drops.inner, screen) + &super::shelf::text(&board.drops.inner, &entries(&board.shown, screen)) + &super::kin::hint(board.shown.iter().map(|item| item.name.as_str()));
                 return describe(&board.shown).map(|text| text + &more + &super::site::known());
             }
             if over(start) {
                 // The numbers of an older list would mean something else by now.
                 board.shown.clear();
-                crate::diary::note("The picture goes out without a list of controls: Windows took too long.");
+                crate::diary::note(format!("The picture goes out without a list of controls: {} took too long.", super::sight::SYSTEM));
                 return None;
             }
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+/// A list that is spread over several pages, by its own words: "Page 1 of 2", "1-25 of 48". On
+/// 2026-12-27 the highest debt was looked for on the first page only.
+fn pages(texts: &[Words]) -> String {
+    let number = |word: &str| -> Option<u64> { word.replace([',', '.'], "").parse().ok() };
+    let goes_on = texts.iter().map(|(text, _)| text.trim()).filter(|text| text.len() <= 60).find(|text| {
+        let spaced = text.to_lowercase().replace(['-', '\u{2013}', '\u{2014}', '/'], " - ");
+        let words: Vec<&str> = spaced.split(|c: char| c.is_whitespace() || "()|:".contains(c)).filter(|word| !word.is_empty()).collect();
+        let of = |word: &str| ["of", "-"].contains(&word);
+        words.windows(4).any(|w| w[0] == "page" && of(w[2]) && number(w[1]).zip(number(w[3])).is_some_and(|(now, all)| now < all))
+            || words.windows(5).any(|w| {
+                ["-", "to"].contains(&w[1]) && w[3] == "of"
+                    && number(w[0]).zip(number(w[2])).zip(number(w[4])).is_some_and(|((from, to), all)| from <= to && to < all)
+            })
+    });
+    goes_on.map_or(String::new(), |text| {
+        format!("\nThere are more pages: it says \"{text}\". For the highest, the lowest, a number of things or all of them, look at every page before you decide.")
+    })
 }
 
 /// What stands behind a number of the newest list.
@@ -476,6 +513,24 @@ pub(crate) fn ticks(point: NormPoint) -> bool {
     board().shown.iter().any(|item| item.at == point && item.tick)
 }
 
+/// Whether what stands at `point` in the model's list was the only one of its name there and has
+/// company since. Ticking a message brought up a second menu "Move to", and the click that was
+/// planned before went to the other one, which moves the open message.
+pub(crate) async fn joined(point: NormPoint, screen: Rect) -> Option<String> {
+    settled().await?;
+    twin(&board(), point, screen)
+}
+
+fn twin(board: &Board, point: NormPoint, screen: Rect) -> Option<String> {
+    let item = board.shown.iter().find(|item| item.at == point)?;
+    let count = |items: &[Item]| items.iter().filter(|other| other.name == item.name && other.tick == item.tick).count();
+    if item.name.starts_with('(') || count(&board.shown) != 1 {
+        return None;
+    }
+    let now = choose(&board.controls, &board.ids, &board.states, &board.texts, &board.drops, screen);
+    (count(&now) > 1).then(|| item.name.clone())
+}
+
 /// The only control with exactly this name by the newest reading.
 pub(crate) async fn only(name: &str) -> Option<(u64, (i32, i32))> {
     settled().await?;
@@ -533,7 +588,19 @@ pub(crate) async fn words() -> Vec<String> {
     if !on() || settled().await.is_none() {
         return Vec::new();
     }
-    board().texts.iter().map(|(text, _)| text.clone()).collect()
+    whole(&board()).into_iter().map(|(text, _)| text).collect()
+}
+
+/// The texts of the window with their paragraphs in full. A message that is read by its words
+/// alone would end after its first eighty letters.
+fn whole(board: &Board) -> Vec<Words> {
+    let mut texts = board.texts.clone();
+    for (index, text) in &board.drops.long {
+        if let Some(short) = texts.get_mut(*index) {
+            short.0.clone_from(text);
+        }
+    }
+    texts
 }
 
 /// The same as lines from top to bottom, with what stands side by side in one line.
@@ -541,23 +608,31 @@ pub(crate) async fn lines() -> Vec<String> {
     if !on() || settled().await.is_none() {
         return Vec::new();
     }
-    in_lines(&board().texts)
+    let board = board();
+    let boxes: Vec<Rect> = board.drops.inner.iter().map(|(at, _)| *at).chain(board.drops.sheet).collect();
+    in_lines(&whole(&board), &boxes)
 }
 
-fn in_lines(texts: &[Words]) -> Vec<String> {
-    let mut all: Vec<&Words> = texts.iter().collect();
-    all.sort_by_key(|(_, at)| (at.y + at.height as i32 / 2, at.x));
-    let mut lines: Vec<(i32, Vec<&Words>)> = Vec::new();
-    for words in all {
+/// Boxes that scroll by themselves stand side by side, as a list of messages and the open one do.
+/// Each gets its own lines, or every entry would be a new line as soon as the other box moves.
+fn in_lines(texts: &[Words], boxes: &[Rect]) -> Vec<String> {
+    let own = |at: &Rect| {
+        let inside = boxes.iter().filter(|one| aim::contains(one, aim::center(at)));
+        inside.min_by_key(|one| u64::from(one.width) * u64::from(one.height)).map(|one| (one.x, one.y))
+    };
+    let mut all: Vec<(Option<(i32, i32)>, &Words)> = texts.iter().map(|words| (own(&words.1), words)).collect();
+    all.sort_by_key(|(own, (_, at))| (*own, at.y + at.height as i32 / 2, at.x));
+    let mut lines: Vec<(Option<(i32, i32)>, i32, Vec<&Words>)> = Vec::new();
+    for (own, words) in all {
         let middle = words.1.y + words.1.height as i32 / 2;
         match lines.last_mut() {
-            Some((y, line)) if middle - *y <= 6 => line.push(words),
-            _ => lines.push((middle, vec![words])),
+            Some((other, y, line)) if *other == own && middle - *y <= 6 => line.push(words),
+            _ => lines.push((own, middle, vec![words])),
         }
     }
     lines
         .into_iter()
-        .map(|(_, mut line)| {
+        .map(|(_, _, mut line)| {
             line.sort_by_key(|(_, at)| at.x);
             line.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(" | ")
         })
@@ -602,6 +677,19 @@ fn nears(controls: &[Control], texts: &[Words]) -> Vec<String> {
             words.sort_by_key(|(_, (_, at))| (at.y, at.x));
             let all: Vec<String> = words.iter().map(|(_, (text, _))| text.chars().take(40).collect()).collect();
             near[index] = all.join(" | ");
+        }
+        // Two menus "Move to" in two tool bars: the button next to each tells them apart.
+        for &index in group.iter().filter(|&&index| near[index].is_empty()).collect::<Vec<_>>() {
+            let c = &controls[index].bounds;
+            let beside = controls.iter().filter(|other| other.name.trim() != name && aim::named_at_all(&other.name)).filter_map(|other| {
+                let o = &other.bounds;
+                let level = gap(c.y, c.y + c.height as i32, o.y, o.y + o.height as i32) == 0 && o.height <= 2 * c.height;
+                let across = gap(c.x, c.x + c.width as i32, o.x, o.x + o.width as i32);
+                (level && across > 0 && across <= UP).then_some((across, other.name.trim()))
+            });
+            if let Some((_, other)) = beside.min() {
+                near[index] = other.chars().take(40).collect();
+            }
         }
     }
     near
@@ -666,7 +754,7 @@ fn choose(controls: &[Control], ids: &[u64], states: &[Option<bool>], texts: &[W
             continue;
         }
         let id = ids.get(index).copied().unwrap_or(0);
-        chosen.push((Item { name, at: point, id, opens: control.opens, tick: control.tick, locked: drops.locked.contains(&control.bounds), state: states.get(index).copied().flatten(), value: drop.map(|(_, value)| value.clone()), near: near[index].clone() }, control.bounds));
+        chosen.push((Item { name, at: point, id, opens: control.opens, tick: control.tick, locked: drops.locked.contains(&control.bounds), picked: drops.picked.contains(&control.bounds), state: states.get(index).copied().flatten(), value: drop.map(|(_, value)| value.clone()), near: near[index].clone() }, control.bounds));
         if chosen.len() == MOST {
             break;
         }
@@ -698,6 +786,17 @@ fn unseen(hidden: &[String]) -> String {
     format!("\nThe open list also has entries that are out of sight and cannot be clicked: {}{more}. To choose one of them, type its name with type_text and then press Enter.", names.join(", "))
 }
 
+/// What can be an entry of a list, with its center in pixels.
+fn entries(shown: &[Item], screen: Rect) -> Vec<(&str, (i32, i32))> {
+    let plain = |name: &str| name.chars().count() >= 6 && !name.ends_with(FIELD) && !name.ends_with(DROP) && !name.starts_with('(') && !name.starts_with(SLIDER);
+    let pixel = |part: f64, from: i32, long: u32| from + (part * f64::from(long)).round() as i32;
+    shown
+        .iter()
+        .filter(|item| !item.tick && item.state.is_none() && plain(&item.name))
+        .map(|item| (item.name.as_str(), (pixel(item.at.x, screen.x, screen.width), pixel(item.at.y, screen.y, screen.height))))
+        .collect()
+}
+
 /// A box with its own scroll bar looks complete to a model, and scrolling elsewhere moves the page.
 fn boxes(inner: &[(Rect, (f64, f64))], screen: Rect) -> String {
     const SOME: usize = 4;
@@ -709,7 +808,11 @@ fn boxes(inner: &[(Rect, (f64, f64))], screen: Rect) -> String {
         if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
             continue;
         }
-        let left = if *at >= 98.5 { "It is at its end." } else { "It goes on below: scroll down with the mouse over it to see the rest." };
+        let left = match *at {
+            ..1.5 => "It goes on below: scroll down with the mouse over it to see the rest.",
+            98.5.. => "It is at its end; the rest is above: what you see is not all. Scroll up with the mouse over it.",
+            _ => "It goes on above and below: scroll with the mouse over it to see the rest.",
+        };
         text += &format!("\nThe box around ({x:.2},{y:.2}) scrolls by itself and shows {:.0}% of what is in it. {left}", size.max(1.0));
     }
     text
@@ -725,6 +828,13 @@ fn describe(shown: &[Item]) -> Option<String> {
     if shown.iter().any(|item| item.state.is_some()) {
         text += " [on] and [off] tell how a switch or choice is set now: one click turns it over, so leave alone what is already right.";
     }
+    if shown.iter().any(|item| item.picked) {
+        text += " [selected] is what is selected now: cutting, copying, deleting and the like is done to exactly these and to nothing else. So check that none is missing or too many before you do it, and never select again what is selected already.";
+    }
+    let opened = |item: &Item| item.state.is_none() && !item.picked && super::kin::was_opened(&item.name);
+    if shown.iter().any(opened) {
+        text += " [opened] is an entry that you clicked before in this task. What was in it was told to you then, so do not open it again to read it: look at the others.";
+    }
     if shown.iter().any(|item| item.locked) {
         text += " [disabled] is switched off by the page: clicks on it do nothing until something else is done first. Look for that: a box with rules or terms that must be scrolled to its end, an empty field, an unticked box, a video or a wait.";
     }
@@ -737,11 +847,14 @@ fn describe(shown: &[Item]) -> Option<String> {
     if shown.iter().any(|item| !item.near.is_empty()) {
         text += " After a / stand the words next to a control that shares its name with others. Give them in its name too.";
     }
-    for (index, Item { name, at, state, near, value, locked, .. }) in shown.iter().enumerate() {
+    for (index, item) in shown.iter().enumerate() {
+        let Item { name, at, state, near, value, locked, picked, .. } = item;
         let near = if near.is_empty() { String::new() } else { format!(" / {near}") };
         let state = match state {
             Some(true) => " [on]",
             Some(false) => " [off]",
+            None if *picked => " [selected]",
+            None if opened(item) => super::kin::OPENED,
             None => "",
         };
         let value = value.as_ref().map_or(String::new(), |value| format!(" = \"{}\"", value.chars().filter(|c| !c.is_control()).take(NAME).collect::<String>()));
@@ -753,6 +866,30 @@ fn describe(shown: &[Item]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_that_goes_on_says_so() {
+        let on = |text: &str| pages(&[("Clients".into(), Rect { x: 0, y: 0, width: 9, height: 9 }), (text.into(), Rect { x: 0, y: 9, width: 9, height: 9 })]);
+        for more in ["Page 1 of 2", "page 3 / 12", "1-25 of 48", "1\u{2013}25 of 1,204", "Showing 1 to 10 of 57 entries", "(Page 2 of 9)"] {
+            assert!(on(more).contains(more), "{more}");
+        }
+        for end in ["Page 2 of 2", "26-48 of 48", "1-9 of 9", "4 of 5 stars", "Page 7", "10 of 12 done", "12/27/2026", ""] {
+            assert_eq!(on(end), "", "{end}");
+        }
+    }
+
+    /// It cut four pictures of five and was sure that it had all of them.
+    #[test]
+    fn the_list_tells_which_files_are_selected() {
+        let screen = Rect { x: 0, y: 0, width: 1000, height: 1000 };
+        let row = |i: i32| Rect { x: 0, y: i * 20, width: 300, height: 18 };
+        let files: Vec<Control> = (0..3).map(|i| Control { opens: true, tick: false, text: false, name: format!("IMG_{i}.jpg"), bounds: row(i) }).collect();
+        let text = |picked: Vec<Rect>| describe(&choose(&files, &[1, 2, 3], &[], &[], &Drops { picked, ..Drops::default() }, screen)).unwrap();
+        let two = text(vec![row(0), row(2)]);
+        let line = |name: &str| two.lines().find(|line| line.contains(name)).unwrap().contains("[selected]");
+        assert!(line("IMG_0") && !line("IMG_1") && line("IMG_2"), "{two}");
+        assert!(two.contains("to exactly these") && !text(vec![]).contains("[selected]"));
+    }
 
     #[test]
     fn a_button_that_leaves_is_pressed_only_when_the_model_speaks_of_it() {
@@ -851,7 +988,13 @@ mod tests {
     fn a_table_is_read_line_by_line() {
         let at = |text: &str, x: i32, y: i32| (text.to_owned(), Rect { x, y, width: 50, height: 16 });
         let texts = [at("Alden", 0, 30), at("North", 100, 32), at("400", 200, 29), at("Brook", 0, 60), at("South", 100, 60), at("Rain", 0, 0)];
-        assert_eq!(in_lines(&texts), ["Rain", "Alden | North | 400", "Brook | South"]);
+        assert_eq!(in_lines(&texts, &[]), ["Rain", "Alden | North | 400", "Brook | South"]);
+        let mut board = Board { asked: 0, read: 0, earlier: vec![], ticked: vec![], drops: Drops::default(), controls: vec![], ids: vec![], states: vec![], texts: texts.to_vec(), page: None, covered: None, shown: vec![] };
+        board.drops.long = vec![(3, "Brook, and all that stands after it".into()), (99, "nowhere".into())];
+        assert_eq!(in_lines(&whole(&board), &[]), ["Rain", "Alden | North | 400", "Brook, and all that stands after it | South"]);
+        // A list and the open message: a line of the one says nothing about the other.
+        let boxes = [Rect { x: 90, y: 20, width: 300, height: 60 }, Rect { x: -10, y: -10, width: 90, height: 100 }];
+        assert_eq!(in_lines(&texts, &boxes), ["Rain", "Alden", "Brook", "North | 400", "South"]);
     }
 
     #[test]
@@ -887,7 +1030,7 @@ mod tests {
     #[test]
     fn a_row_is_found_again_after_the_page_was_built_anew() {
         let find = |id: u64, name: Option<&str>, planned: (i32, i32), controls: &[Control], ids: &[u64]| {
-            let board = Board { asked: 0, read: 0, ticked: vec![], drops: Drops::default(), controls: controls.to_vec(), ids: ids.to_vec(), states: vec![], texts: vec![], page: None, covered: None, shown: vec![] };
+            let board = Board { asked: 0, read: 0, earlier: vec![], ticked: vec![], drops: Drops::default(), controls: controls.to_vec(), ids: ids.to_vec(), states: vec![], texts: vec![], page: None, covered: None, shown: vec![] };
             super::find(id, name, "", planned, &board)
         };
         let first = [control("Archive Sale", 100, 100, false), control("Archive Key", 100, 200, false), control("Archive News", 100, 300, false)];
@@ -925,11 +1068,11 @@ mod tests {
         let texts: Vec<_> = (0..3).map(|i| words(&format!("Letter {i}"), 50, 102 + i * 30, 90)).collect();
         assert_eq!(nears(&rows, &texts), ["Letter 0", "Letter 1", "Letter 2"]);
         // The first line is gone and all are new controls: the words tell which one was meant.
-        let up = Board { asked: 0, read: 0, ticked: vec![], drops: Drops::default(), controls: rows[..2].to_vec(), ids: vec![8, 9], states: vec![], page: None, covered: None, shown: vec![],
+        let up = Board { asked: 0, read: 0, earlier: vec![], ticked: vec![], drops: Drops::default(), controls: rows[..2].to_vec(), ids: vec![8, 9], states: vec![], page: None, covered: None, shown: vec![],
             texts: vec![words("Letter 1", 50, 102, 90), words("Letter 2", 50, 132, 90)] };
         assert_eq!(super::find(3, Some("Delete"), "Letter 2", aim::center(&rows[2].bounds), &up), Place::At(aim::center(&rows[1].bounds)));
         // The number of another article does not count against its words.
-        let item = |near: &str| Item { name: "Add to cart".into(), value: None, at: NormPoint { x: 0.5, y: 0.5 }, id: 0, opens: false, tick: false, locked: false, state: None, near: near.into() };
+        let item = |near: &str| Item { name: "Add to cart".into(), value: None, at: NormPoint { x: 0.5, y: 0.5 }, id: 0, opens: false, tick: false, locked: false, picked: false, state: None, near: near.into() };
         let shown = [item("Blue Backpack M | $31 4.4 stars"), item("Red Bottle N | $73 3.1 stars")];
         assert!(alike(&shown[0], "Add to cart") && alike(&shown[0], "Add to cart / Blue Backpack M") && alike(&shown[0], "Blue backpack M"));
         assert!(!alike(&shown[1], "Add to cart (Blue Backpack M)"));
@@ -942,6 +1085,20 @@ mod tests {
         let keys = [mail("Seven"), mail("Eight"), mail("Nine"), mail("Multiply by"), mail("Backspace"), mail("Minus")];
         assert_eq!(["8", "eight", "\u{d7}", "\u{2212}", "5"].map(|said| instead(&keys, said)), [Some(1), Some(1), Some(3), Some(5), None]);
         assert!(!alike(&keys[2], "8") && alike(&keys[1], "8") && alike(&keys[3], "*") && !alike(&keys[4], "-"));
+        // Without words, the button beside it says which one it is. A tall box beside it does not.
+        let wide = |name: &str, x: i32, y: i32, height: u32| Control { bounds: Rect { x, y, width: 80, height }, ..control(name, x, y, false) };
+        let bars = [wide("Move to", 300, 10, 20), wide("Search mail", 200, 10, 20), wide("Move to", 700, 60, 20), wide("Reply", 600, 60, 20), wide("Messages", 500, 0, 600)];
+        assert_eq!(nears(&bars, &[]), ["Search mail", "", "Reply", "", ""]);
+        // The list had one of them. After a tick there are two.
+        let shown = choose(&bars[1..], &[], &[], &[], &Drops::default(), SCREEN);
+        let menu = shown.iter().find(|item| item.name == "Move to").unwrap().at;
+        let mut board = Board { shown, controls: bars[1..].to_vec(), ..up };
+        assert_eq!(twin(&board, menu, SCREEN), None);
+        board.controls = bars.to_vec();
+        assert_eq!(twin(&board, menu, SCREEN).as_deref(), Some("Move to"));
+        assert_eq!(twin(&board, NormPoint { x: 0.9, y: 0.9 }, SCREEN), None, "not from the list");
+        board.shown = choose(&bars, &[], &[], &[], &Drops::default(), SCREEN);
+        assert_eq!(twin(&board, menu, SCREEN), None, "it knew both");
         // One of its kind needs no words.
         assert_eq!(nears(&[control("Save", 10, 10, false)], &[words("File", 10, 0, 20)]), [""]);
     }
@@ -957,13 +1114,14 @@ mod tests {
         let rules = Rect { x: SCREEN.x + SCREEN.width as i32 / 4, y: SCREEN.y, width: SCREEN.width / 2, height: SCREEN.height / 2 };
         let text = boxes(&[(rules, (0.0, 20.0))], SCREEN);
         assert!(text.contains("around (0.50,0.25)") && text.contains("20%") && text.contains("goes on below"), "{text}");
-        assert!(boxes(&[(rules, (100.0, 20.0))], SCREEN).contains("at its end"));
+        assert!(boxes(&[(rules, (100.0, 20.0))], SCREEN).contains("at its end; the rest is above"));
+        assert!(boxes(&[(rules, (40.0, 20.0))], SCREEN).contains("above and below"));
         assert_eq!(boxes(&[(rules, (0.0, 100.0))], SCREEN), "");
     }
 
     #[test]
     fn what_was_ticked_and_scrolled_away_is_still_told() {
-        let item = |name: &str, on: Option<bool>| Item { name: name.into(), value: None, at: NormPoint { x: 0.5, y: 0.5 }, id: 0, opens: false, tick: on.is_some(), locked: false, state: on, near: String::new() };
+        let item = |name: &str, on: Option<bool>| Item { name: name.into(), value: None, at: NormPoint { x: 0.5, y: 0.5 }, id: 0, opens: false, tick: on.is_some(), locked: false, picked: false, state: on, near: String::new() };
         let mut ticked = Vec::new();
         assert_eq!(account(&mut ticked, &[item("Bread", Some(true)), item("Museum", Some(true)), item("Bill", Some(false))]), "");
         let below = account(&mut ticked, &[item("Museum", Some(true)), item("Walks", Some(true)), item("Move", None)]);

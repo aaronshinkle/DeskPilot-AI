@@ -30,10 +30,10 @@ impl List {
         };
     }
 
-    /// Whether Enter has to follow this text.
+    /// Whether Enter has to follow this text. It only counts as chosen when that was pressed.
     fn typed(&mut self, text: &str, may: bool) -> bool {
         let open = may && matches!(self, Self::Open(_)) && !text.trim().is_empty() && !text.contains(['\n', '\r', '\t']);
-        *self = if open { Self::Chosen } else { Self::None };
+        *self = Self::None;
         open
     }
 
@@ -53,6 +53,11 @@ pub(super) fn clicked(at: (i32, i32), list: bool) {
 /// `may`: whether Enter needs no question here.
 pub(super) fn typed(text: &str, may: bool) -> bool {
     list().typed(text, may)
+}
+
+/// Enter was pressed into the open list.
+pub(super) fn chosen() {
+    *list() = List::Chosen;
 }
 
 pub(super) fn pressed(chord: &[String]) -> bool {
@@ -75,13 +80,19 @@ mod tests {
         list.clicked((90, 40), false);
         assert!(!list.typed("Call", true) && !list.pressed(&enter));
         list.clicked((90, 80), true);
-        assert!(list.typed("30 minutes", true) && list.pressed(&enter) && !list.pressed(&enter));
+        assert!(list.typed("30 minutes", true));
+        list = List::Chosen;
+        assert!(list.pressed(&enter) && !list.pressed(&enter));
+        // The list had closed by itself, so nothing was pressed. The Enter of the model counts.
+        list.clicked((90, 80), true);
+        assert!(list.typed("30 minutes", true) && !list.pressed(&enter));
         // Where Enter is asked for, it is left to the model and the question.
         list.clicked((90, 80), true);
         assert!(!list.typed("30 minutes", false) && !list.pressed(&enter));
         // Something else came in between.
         list.clicked((90, 80), true);
         assert!(list.typed("30 minutes", true));
+        list = List::Chosen;
         list.clicked((90, 40), false);
         assert!(!list.typed("Room 4", true) && !list.pressed(&enter));
         // Closed by a second click, or left with a key.

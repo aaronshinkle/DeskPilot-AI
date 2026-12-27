@@ -3,7 +3,8 @@
 //! model then spends a whole extra round looking again or repeats the click.
 use super::{work::Work, *};
 
-const POLL: Duration = Duration::from_millis(80);
+/// Between two looks. With 80 ms a change was seen up to a tenth of a second after it was there.
+const POLL: Duration = Duration::from_millis(30);
 /// Share of the screen that must differ to count as more than a hover effect or a small advert.
 const LARGE: f32 = 0.12;
 const GRID: (u32, u32) = (32, 20);
@@ -21,9 +22,29 @@ const NEARLY: Duration = Duration::from_millis(120);
 
 /// The picture the model got early, and the session it belongs to. Only the step after it is checked, so nothing that never rests
 /// can hold up a task.
-static EARLY: std::sync::Mutex<Option<(String, Observation)>> = std::sync::Mutex::new(None);
+static EARLY: std::sync::Mutex<Option<(String, Observation, Early)>> = std::sync::Mutex::new(None);
 
-fn early() -> std::sync::MutexGuard<'static, Option<(String, Observation)>> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Early {
+    /// Something had changed and was almost at rest.
+    Resting,
+    /// Something small had changed. That may have been all, or a page is still to come.
+    Small,
+    /// Nothing at all had changed yet. Whatever changes now is most likely what the click did.
+    Quiet,
+}
+
+/// When a click has changed nothing for so long, the AI may begin with that. It answers later than
+/// the full wait would have ended, and before its step the screen is compared once more.
+/// Of 2,080 measured clicks that changed something, 12 showed the first of it after more than 200 ms
+/// and 7 after more than 300 ms.
+const QUIET: Duration = Duration::from_millis(330);
+/// The same when only something small has changed and then rested, for as long as `NEARLY`. Inside a
+/// group this holds before a click that finds its control by itself: of 3,218 clicks, everything that
+/// changed at all began within 200 ms, except for five.
+const SOON: Duration = Duration::from_millis(180);
+
+fn early() -> std::sync::MutexGuard<'static, Option<(String, Observation, Early)>> {
     EARLY.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
@@ -35,14 +56,40 @@ pub(super) fn ahead() -> bool {
 }
 
 /// Whether the model planned on a picture that was taken early and is not true any more. A screen
-/// that never rests is no reason to refuse: the next picture would be just as old.
-pub(super) fn outdated(session: &str, now: &Observation, step: &Update) -> bool {
-    let Some((_, seen)) = early().take_if(|(owner, _)| owner == session) else {
+/// that never rests is no reason to refuse: the next picture would be just as old. `seen` is the
+/// picture that the model got.
+pub(super) fn outdated(session: &str, seen: Option<&Observation>, now: &Observation, step: &Update) -> bool {
+    let Some((_, first, how)) = early().take_if(|(owner, ..)| owner == session) else {
         return false;
     };
-    let moves = moved(&seen, now) >= LARGE;
+    let seen = seen.unwrap_or(&first);
+    let share = moved(seen, now);
+    let moves = share >= LARGE;
     stirs(session, now, moves, false);
-    moves && !(quick(step) && (live(session) || crate::desktop::holding()))
+    // The same click again would take back what came a moment later, however small that is: the
+    // number at a shopping cart.
+    if how == Early::Quiet && share > 0. && matches!(step, Update::Ready(Action::Click { .. })) {
+        return true;
+    }
+    let restless = live(session) || crate::desktop::holding();
+    moves && !(restless && (quick(step) || place(seen) == place(now)))
+}
+
+/// Whether the screen needs a look before this step, because the AI began before all waiting was
+/// over. A click looks for its target by itself, so only a short wait counts there. Until
+/// 2026-12-27 other steps were compared with the very picture that the AI had.
+pub(super) fn due(session: &str, step: &Update) -> bool {
+    let harmless = match step {
+        // Nothing is pressed, and the next picture tells the rest.
+        Update::Ready(Action::Scroll { .. } | Action::Move { .. } | Action::Wait(_)) => true,
+        // These do not depend on what is on the screen.
+        Update::SemanticAction { intent, .. } => ["open_url", "launch_app", "focus_window"].contains(&intent.as_str()),
+        _ => false,
+    };
+    let click = matches!(step, Update::Ready(Action::Click { .. }));
+    !harmless
+        && !(live(session) && quick(step))
+        && early().as_ref().is_some_and(|(owner, _, how)| owner == session && !(click && *how == Early::Resting))
 }
 
 /// Steps of a game. What is typed, and keys that send or erase, go to whatever has the focus, so
@@ -219,11 +266,15 @@ impl Patience {
         }
     }
 
-    const CLICK: Self = Self::new(900, 400, 300, 1800);
+    pub(super) const CLICK: Self = Self::new(900, 400, 300, 1800);
     const ENTER: Self = Self::new(1200, 600, 300, 1800);
     const PAGE: Self = Self::new(2500, 2500, 500, 4000);
     /// A program or a folder that was double-clicked.
     pub(super) const OPENS: Self = Self::PAGE;
+    /// Into a text field: it lights up at once or not at all.
+    pub(super) const FIELD: Self = Self::new(300, 160, 200, 1200);
+    /// A drop-down list or a tick box shows what it does at once.
+    pub(super) const SWITCH: Self = Self::new(500, 240, 300, 1800);
     const QUICK: Self = Self::new(400, 200, 200, 1200);
     const TYPED: Self = Self::new(150, 100, 200, 800);
     /// With the button held, what is followed goes on moving: the next picture must come soon.
@@ -254,6 +305,17 @@ impl Patience {
             _ => Self::CLICK,
         }
     }
+}
+
+/// Whether the click went into the browser in front, not to the taskbar or another window. Programs
+/// that are made of web pages, and pages installed as programs, are the same to Windows and react the same.
+fn in_a_page(before: Option<&Observation>, clicked: Option<(i32, i32)>) -> bool {
+    let web = |window: &&crate::desktop::WindowInfo| {
+        let class = window.app.as_deref().unwrap_or_default().to_ascii_lowercase();
+        super::instant::is_browser(Some(window)) || class.starts_with("chrome_widgetwin_") || class == "mozillawindowclass"
+    };
+    let window = before.and_then(|before| before.active_window.as_ref());
+    window.filter(web).and_then(|window| window.bounds).zip(clicked).is_some_and(|(bounds, (x, y))| bounds.contains(x, y))
 }
 
 /// Sample points spread over one block of the grid.
@@ -377,9 +439,10 @@ pub(super) fn written(before: &Observation, after: &Observation, field: Rect) ->
 }
 
 /// One line for the debug log, so that the limits above can be judged by real tasks.
-fn describe(waited: Duration, first: Option<Duration>, most: f32, looks: u32, why: &str) -> String {
+fn describe(waited: Duration, first: Option<Duration>, latest: Option<Duration>, most: f32, looks: u32, why: &str) -> String {
     let first = first.map_or("Nothing changed".into(), |at| {
-        format!("First change after {} ms", at.as_millis())
+        let latest = latest.filter(|latest| *latest > at).map_or(String::new(), |latest| format!(", the last one after {} ms", latest.as_millis()));
+        format!("First change after {} ms{latest}", at.as_millis())
     });
     format!(
         "Waited {} ms for the screen, because {why}. {first}, at most {:.1}% of it, {looks} looks.",
@@ -402,6 +465,8 @@ impl Work {
     ) -> Option<(Observation, bool)> {
         let mut patience = self.settle?;
         let (mut first, mut most, mut looks) = (None, 0f32, 0);
+        // When anything was different from the look before, for the log only.
+        let mut latest = None;
         let mut last: Option<Observation> = None;
         let mut large: Option<Instant> = None;
         // How often much changed in quick succession. A slow animation does that, and after a click
@@ -412,9 +477,13 @@ impl Work {
         let mut ticked: Option<Instant> = None;
         let was_empty = before.is_none_or(empty);
         let mut film = Film::default();
-        early().take_if(|(owner, _)| *owner == self.ctx.session_id);
+        early().take_if(|(owner, ..)| *owner == self.ctx.session_id);
         // Opening a page or a program takes its time, and typing is quick already.
-        let ahead = self.ahead && matches!(patience, Patience::CLICK | Patience::ENTER | Patience::QUICK);
+        let ahead = self.ahead && matches!(patience, Patience::CLICK | Patience::ENTER | Patience::QUICK | Patience::FIELD | Patience::SWITCH);
+        // Only in a web page. A program that starts may show nothing for longer than the AI needs, and
+        // a second click would start it twice.
+        let page = patience == Patience::CLICK && in_a_page(before, clicked);
+        let quiet = ahead && page;
         // Enter in a browser mostly opens a page. Until it comes only the address bar changes.
         if patience == Patience::ENTER
             && before.is_some_and(|before| super::instant::is_browser(before.active_window.as_ref()))
@@ -432,9 +501,14 @@ impl Work {
             if part > 0. {
                 first.get_or_insert(now.saturating_duration_since(since));
             }
-            let stirred = last.as_ref().is_some_and(|last| moved(last, &frame) >= LARGE);
+            let shift = last.as_ref().map_or(0., |last| moved(last, &frame));
+            if shift > 0. {
+                latest = Some(now.saturating_duration_since(since));
+            }
+            let stirred = shift >= LARGE;
             if stirred || (large.is_none() && part >= LARGE) {
-                bursts = if large.is_some_and(|at| now <= at + patience.calm) { bursts + 1 } else { 1 };
+                // On a busy PC the looks come far apart, so an animation stays one once it was seen.
+                bursts = if bursts > 1 || large.is_some_and(|at| now <= at + patience.calm) { bursts + 1 } else { 1 };
                 large = Some(now);
             }
             let calm = if ahead && !(clicked.is_some() && bursts > 1) { patience.calm.min(NEARLY) } else { patience.calm };
@@ -463,7 +537,12 @@ impl Work {
                 None if ticked.is_some_and(|at| at + TICKED < since + patience.small) => {
                     (ticked.unwrap_or(now) + TICKED, "a mark appeared where the click was")
                 }
+                None if small && page && (quiet || self.sure) => {
+                    let rested = since + SOON.max(latest.unwrap_or_default().max(first.unwrap_or_default()) + NEARLY);
+                    (rested.min(since + patience.small), "only something small changed")
+                }
                 None if small => (since + patience.small, "only something small changed"),
+                None if quiet => (since + patience.still.min(QUIET), "nothing happened"),
                 None => (since + patience.still, "nothing happened"),
             };
             let (end, why) = if plays { (now, "only a film goes on") } else { (end, why) };
@@ -474,10 +553,15 @@ impl Work {
                     }
                 }
                 let waited = now.saturating_duration_since(since);
-                crate::diary::note(describe(waited, first, most, looks, why));
+                crate::diary::note(describe(waited, first, latest, most, looks, why));
                 let turned = !plays && large.is_some_and(|at| now >= at + calm);
                 if ahead && !plays && waited < patience.cap {
-                    *early() = last.clone().map(|last| (self.ctx.session_id.clone(), last));
+                    let how = match (quiet && large.is_none(), small) {
+                        (false, _) => Early::Resting,
+                        (true, true) => Early::Small,
+                        (true, false) => Early::Quiet,
+                    };
+                    *early() = last.clone().map(|last| (self.ctx.session_id.clone(), last, how));
                 }
                 return last.map(|last| (last, turned));
             }
@@ -630,7 +714,7 @@ mod tests {
     fn a_wait_is_described_without_what_was_on_the_screen() {
         let ms = Duration::from_millis;
         assert_eq!(
-            describe(ms(412), Some(ms(83)), 0.004, 5, "only something small changed"),
+            describe(ms(412), Some(ms(83)), Some(ms(83)), 0.004, 5, "only something small changed"),
             "Waited 412 ms for the screen, because only something small changed. First change after 83 ms, at most 0.4% of it, 5 looks."
         );
     }

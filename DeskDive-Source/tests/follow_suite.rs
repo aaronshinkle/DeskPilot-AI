@@ -26,7 +26,7 @@ async fn soon(what: &str, done: impl Fn() -> bool) {
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("{what}"));
+    .unwrap_or_else(|_| panic!("{what}\n{}", deskdive::diary::rest().join("\n")));
 }
 
 /// Tiles with different titles and the same button, `down` pixels further down.
@@ -85,8 +85,12 @@ fn clicks(io: &Harness) -> Vec<NormPoint> {
 const BUTTON: NormPoint = NormPoint { x: 0.452, y: 0.507 };
 
 async fn start() -> (Arc<Harness>, ControlHandle) {
+    start_in("Browser").await
+}
+
+async fn start_in(app: &str) -> (Arc<Harness>, ControlHandle) {
     let io = Arc::new(Harness::default());
-    show(&io, 0);
+    in_window(&io, app, |_| {});
     let mut config = ControlConfig { settle: true, action_block_enabled: true, ..config() };
     // The strict limits of the other suites would pause after three clicks without a result.
     config.limits[..3].fill(9);
@@ -507,4 +511,165 @@ async fn a_tick_ends_the_wait_early() {
     told(&io, "A mark changed in the line").await;
     assert!(deskdive::diary::rest().iter().any(|note| note.contains("a mark appeared where the click was")));
     control.stop().await.unwrap();
+}
+
+/// How long the wait before the newest picture took, and why it ended.
+fn waited() -> Option<(u64, String)> {
+    deskdive::diary::rest().iter().rev().find_map(|note| {
+        let (time, why) = note.split_once("Waited ")?.1.split_once(" ms for the screen, because ")?;
+        Some((time.parse().ok()?, why.split('.').next()?.into()))
+    })
+}
+
+fn in_window(io: &Harness, app: &str, look: impl Fn(&mut RgbaImage)) {
+    let mut shown = page(0);
+    shown.active_window.as_mut().unwrap().app = Some(app.into());
+    look(Arc::make_mut(&mut shown.frame));
+    *io.page.lock().unwrap() = Some(shown);
+}
+
+/// In a web page the AI begins sooner after a click that changed nothing. What comes after that is
+/// not missed: the next click waits for a new picture. A program that starts keeps the full time.
+#[tokio::test]
+async fn a_click_without_effect_costs_less_time_and_a_late_page_is_still_noticed() {
+    let _alone = ALONE.lock().await;
+    for (app, least, most, late) in [("Google Chrome", 325, 700, true), ("Chrome_WidgetWin_1", 325, 700, false), ("Explorer", 880, 1400, false)] {
+        let (io, control) = start_in(app).await;
+        io.no_effect.store(true, std::sync::atomic::Ordering::Relaxed);
+        deskdive::diary::rest();
+        let asked = io.brain_inputs.lock().unwrap().len();
+        send(&io, &control, Update::Ready(click())).await;
+        soon("the next picture", || io.brain_inputs.lock().unwrap().len() > asked).await;
+        let (time, why) = waited().expect("a wait");
+        assert!(why == "nothing happened" && (least..most).contains(&time), "{app}: {time} ms, {why}");
+        if late {
+            in_window(&io, app, |frame| frame.pixels_mut().for_each(|p| *p = Rgba([20, 60, 120, 255])));
+        }
+        send(&io, &control, Update::Ready(click())).await;
+        if late {
+            told(&io, "the screen was still changing").await;
+            assert_eq!(clicks(&io).len(), 1, "the same click again would take it back");
+        } else {
+            soon("clicked again", || clicks(&io).len() == 2).await;
+        }
+        control.stop().await.unwrap();
+    }
+}
+
+/// Typing goes to whatever is there by then, but until 2026-12-27 a page that came late was only
+/// noticed before a click. And the AI was told to look at the new picture, but got the old one.
+#[tokio::test]
+async fn a_late_page_is_noticed_before_typing_too_and_the_ai_gets_to_see_it() {
+    let _alone = ALONE.lock().await;
+    let text = || Update::Ready(Action::Text("Mira".into()));
+    let scroll = || Update::Ready(Action::Scroll { target: Target::Point(BUTTON), delta: -3 });
+    for (step, refused) in [(text(), true), (scroll(), false)] {
+        let (io, control) = start_in("Google Chrome").await;
+        io.no_effect.store(true, std::sync::atomic::Ordering::Relaxed);
+        let asked = io.brain_inputs.lock().unwrap().len();
+        send(&io, &control, Update::Ready(click())).await;
+        soon("the next picture", || io.brain_inputs.lock().unwrap().len() > asked).await;
+        in_window(&io, "Google Chrome", |frame| frame.pixels_mut().for_each(|p| *p = Rgba([20, 60, 120, 255])));
+        let pictures = || io.captures.load(std::sync::atomic::Ordering::Relaxed);
+        let steps = || io.applied.lock().unwrap().iter().filter(|(_, one)| !matches!(one, Primitive::Click { .. } | Primitive::Move { .. })).count();
+        let (before, asked) = (pictures(), io.brain_inputs.lock().unwrap().len());
+        send(&io, &control, step).await;
+        if refused {
+            told(&io, "the screen was still changing").await;
+            assert_eq!((steps(), pictures() > before), (0, true));
+            assert_eq!(control.status().await.unwrap().observation_id, Some(pictures()));
+            // Now it was seen, so the same step is done.
+            send(&io, &control, text()).await;
+        }
+        soon("done", || steps() >= 1).await;
+        soon("told", || io.brain_inputs.lock().unwrap().len() > asked).await;
+        control.stop().await.unwrap();
+    }
+}
+
+/// A button that only changes its colour does that at once.
+#[tokio::test]
+async fn a_small_change_that_rests_ends_the_wait() {
+    let _alone = ALONE.lock().await;
+    for (app, least, most) in [("Google Chrome", 175, 330), ("Explorer", 395, 900)] {
+        let (io, control) = start_in(app).await;
+        io.no_effect.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut after = page(0);
+        after.active_window.as_mut().unwrap().app = Some(app.into());
+        let frame = Arc::make_mut(&mut after.frame);
+        for (x, y) in (700..730).flat_map(|x| (20..32).map(move |y| (x, y))) {
+            frame.put_pixel(x, y, Rgba([40, 70, 30, 255]));
+        }
+        *io.page_after_click.lock().unwrap() = Some(after);
+        deskdive::diary::rest();
+        let asked = io.brain_inputs.lock().unwrap().len();
+        send(&io, &control, Update::Ready(click())).await;
+        soon("the next picture", || io.brain_inputs.lock().unwrap().len() > asked).await;
+        let (time, why) = waited().expect("a wait");
+        assert!(why == "only something small changed" && (least..most).contains(&time), "{app}: {time} ms, {why}");
+        send(&io, &control, Update::Ready(click())).await;
+        soon("clicked again", || clicks(&io).len() == 2).await;
+        control.stop().await.unwrap();
+    }
+}
+
+/// Several clicks in one answer: between them nobody thinks, so until 2026-12-27 each one waited for
+/// its full time, 0.4 seconds after a small change. A click that looks for its button by name does
+/// not need that. After the last one the AI thinks again, as after a single click.
+#[tokio::test]
+async fn clicks_of_one_answer_follow_each_other_sooner_when_they_are_found_by_name() {
+    let _alone = ALONE.lock().await;
+    let screen = Rect { x: -20, y: 10, width: SIZE.0, height: SIZE.1 };
+    let place = |x, y| NormPoint::from_pixel(screen, x, y).unwrap();
+    let (first, second) = (place(432, 416), place(432, 666));
+    for (app, name, listed, least, most) in [
+        ("Google Chrome", "Blue", true, 175, 330),
+        // It is not known what is there, or it sends something, or it is no page.
+        ("Google Chrome", "Blue", false, 395, 900),
+        ("Google Chrome", "Send", true, 395, 900),
+        ("Explorer", "Blue", true, 395, 900),
+    ] {
+        let (io, control) = start_in(app).await;
+        let one = |name: &str, y| Control { name: name.into(), bounds: Rect { x: 392, y: y - 10, width: 80, height: 20 }, text: false, opens: false, tick: false };
+        let all = [one("Red", 416), one(name, 666)];
+        *io.controls.lock().unwrap() = all.to_vec();
+        listing::set_on(true);
+        listing::asked();
+        listing::read(&all[..if listed { 2 } else { 1 }], &[5, 6][..if listed { 2 } else { 1 }]);
+        listing::text(screen).await.unwrap();
+        aim::name(second, if listed { name } else { "" });
+        let mut after = page(0);
+        after.active_window.as_mut().unwrap().app = Some(app.into());
+        let frame = Arc::make_mut(&mut after.frame);
+        for (x, y) in (700..730).flat_map(|x| (20..32).map(move |y| (x, y))) {
+            frame.put_pixel(x, y, Rgba([40, 70, 30, 255]));
+        }
+        *io.page_after_click.lock().unwrap() = Some(after);
+        deskdive::diary::rest();
+        let click = |point| ActionBlockStep::Click { target: Target::Point(point), button: MouseButton::Left, count: 1 };
+        send(&io, &control, Update::Block(ActionBlock::new(vec![click(first), click(second)]).unwrap())).await;
+        let notes = std::cell::RefCell::new(Vec::new());
+        let waits = || {
+            notes.borrow_mut().extend(deskdive::diary::rest());
+            let notes = notes.borrow();
+            notes.iter().filter_map(|note| Some(note.split_once("Waited ")?.1.split_once(" ms for the screen, because ")?.0.parse().ok()?)).collect::<Vec<u64>>()
+        };
+        soon("the first wait", || !waits().is_empty()).await;
+        let time = waits()[0];
+        assert!((least..most).contains(&time), "{app}, {name}, {listed}: {time} ms");
+        if name != "Send" {
+            let both = timeout(Duration::from_secs(8), async {
+                while clicks(&io).len() < 2 || waits().len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            });
+            assert!(both.await.is_ok(), "{app}, {name}, {listed}: {} clicks\n{}", clicks(&io).len(), notes.borrow().join("\n"));
+            let time = waits()[1];
+            let (least, most) = if app == "Explorer" { (880, 1400) } else { (325, 700) };
+            assert!((least..most).contains(&time), "the last one, {app}: {time} ms");
+        }
+        aim::name(second, "");
+        listing::set_on(false);
+        control.stop().await.unwrap();
+    }
 }

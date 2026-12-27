@@ -3,10 +3,10 @@
 //! engine-dll/src/lib.rs. Change both.
 use crate::{engine::EngineEvent, hear::Cleaner, voice::LiveVoiceOp};
 use deskdive::{
-    control::{ControlHandle, SessionEvent, SessionState},
+    control::{self, ControlHandle, SessionEvent, SessionState},
     desktop::{aim, mark, terminal},
     diary,
-    ending::{Ending, More, whole_tasks},
+    ending::{self, Ending, Later, More, whole_tasks},
     models::{Ctx, Input, Output, Pcm, Speech, SpeechEvent, motor},
     overlay::meter,
     pace, reader, steps,
@@ -100,6 +100,8 @@ pub async fn drive<E: Fn(EngineEvent)>(
     let mut running = false;
     // The person chose Text Only: the microphone is off and the session ends after this task.
     let mut text_only = false;
+    // A check that waits for what may still come, such as the next level of a game.
+    let mut later = Later::default();
     let mut outcome = "stopped";
     let mut tick = tokio::time::interval(Duration::from_millis(80));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -133,7 +135,24 @@ pub async fn drive<E: Fn(EngineEvent)>(
                         } else {
                             None
                         };
+                        // The person spoke before the check was made. The task before is over as it
+                        // is, and nothing of it may count for the new one.
+                        if state == SessionState::Running && later.cancel() {
+                            talk.show_held();
+                            emit(EngineEvent::Turn("completed".into()));
+                            talk.answer.clear();
+                            typed = false;
+                            ending = Ending::default();
+                            mark::forget();
+                        }
                         emit(EngineEvent::State { state: name(state), pause });
+                        match state {
+                            SessionState::Paused | SessionState::Editing => later.pause(typed && !voice),
+                            SessionState::Ready | SessionState::Listening => {}
+                            _ => {
+                                later.cancel();
+                            }
+                        }
                         match state {
                             // A retry after an error starts clean.
                             SessionState::Running => {
@@ -155,18 +174,44 @@ pub async fn drive<E: Fn(EngineEvent)>(
                                 }
                             }
                             SessionState::Terminated => break,
-                            SessionState::Ready | SessionState::Listening if running => {
+                            // Told to stop: the task is over, whatever is left of it, and nobody
+                            // asks the AI about that.
+                            SessionState::Ready | SessionState::Listening if running && ending::halted() => {
+                                later.cancel();
+                                while let Some(step) = steps::take() {
+                                    emit(EngineEvent::Step(step));
+                                }
+                                talk.held = None;
+                                talk.show("\nStopped, as you said. I am still listening.".into());
+                                emit(EngineEvent::Turn("completed".into()));
+                                running = false;
+                                typed = false;
+                                talk.answer.clear();
+                                ending = Ending::default();
+                                mark::forget();
+                            }
+                            SessionState::Ready | SessionState::Listening if later.resume() => {
+                                running = true;
+                                talk.held = Some(String::new());
+                            }
+                            SessionState::Ready | SessionState::Listening if running && !later.waiting() => {
                                 // Steps come on their own channel and may still be waiting there.
                                 while let Some(step) = steps::take() {
                                     ending.step();
                                     emit(EngineEvent::Step(step));
                                 }
                                 let acted = ending.acted();
+                                ending.lively = control::lively();
                                 let more = if (typed || voice) && whole && !quick && outcome != "failed" {
                                     ending.next(&talk.answer, !typed)
                                 } else {
                                     None
                                 };
+                                // "Close the pop-up" is one thing. Asked whether all of it is done,
+                                // the AI finds more to close.
+                                let more = more.filter(|more| {
+                                    typed || *more != More::Check || !control::heard::small()
+                                });
                                 if let Some(text) = talk.held.take()
                                     && (acted || !text.contains("TASK_COMPLETE"))
                                 {
@@ -174,13 +219,17 @@ pub async fn drive<E: Fn(EngineEvent)>(
                                 }
                                 // When it cannot be asked, for example because the person just
                                 // began to speak, the task is over.
+                                let waits = more == Some(More::Check) && ending.lively;
+                                if waits {
+                                    later.wait();
+                                }
                                 if let Some(more) = more
-                                    && ctl.command(more.text().into()).await.is_ok()
+                                    && (waits || ctl.command(more.text().into()).await.is_ok())
                                 {
-                                    emit(EngineEvent::Diary(if more == More::Check {
-                                        "The AI stopped. Asking it once whether everything is done."
-                                    } else {
-                                        "The AI wants another turn. The task goes on."
+                                    emit(EngineEvent::Diary(match more {
+                                        More::Check => "The AI stopped. Asking it once whether everything is done.",
+                                        More::Act => "The AI wrote its action as text, so nothing was done. Asking for it again.",
+                                        More::GoOn => "The AI wants another turn. The task goes on.",
                                     }.into()));
                                     // The person has the answer already, so the window can say
                                     // what is still going on.
@@ -201,6 +250,8 @@ pub async fn drive<E: Fn(EngineEvent)>(
                                         talk.show("Done.".into());
                                     }
                                     emit(EngineEvent::Turn(result.into()));
+                                    // The next words may answer it.
+                                    control::heard::answered(&talk.answer);
                                     if !voice || text_only {
                                         outcome = result;
                                         break;
@@ -228,6 +279,7 @@ pub async fn drive<E: Fn(EngineEvent)>(
                         talk.show_held();
                         emit(EngineEvent::Error(text.chars().take(600).collect()));
                         outcome = "failed";
+                        later.hurry();
                     }
                 }
             }
@@ -242,13 +294,19 @@ pub async fn drive<E: Fn(EngineEvent)>(
                             continue;
                         }
                         terminal::heard(&text);
-                        talk.fresh();
-                        ending = Ending::of(&text);
-                        // "Resume" for a spoken task: nobody asked that one for the closing words.
-                        typed = !(voice && pace::carries_on(&text));
-                        quick = false;
                         mark::forget();
-                        ctl.command(pace::task(&text, whole)).await
+                        let sent = ctl.command(pace::task(&text, whole)).await;
+                        // When it was not taken, the task before goes on, with its own answer and
+                        // its own check.
+                        if sent.is_ok() {
+                            later.cancel();
+                            talk.fresh();
+                            ending = Ending::of(&text);
+                            // "Resume" for a spoken task: nobody asked that one for the closing words.
+                            typed = !(voice && pace::carries_on(&text));
+                            quick = false;
+                        }
+                        sent
                     }
                     LiveVoiceOp::Pause => ctl.pause().await,
                     LiveVoiceOp::Resume => ctl.resume().await,
@@ -304,6 +362,31 @@ pub async fn drive<E: Fn(EngineEvent)>(
                     talk.show(format!("\n{text}"));
                 }
                 emit(EngineEvent::Step(step));
+            }
+            _ = later.due(), if later.waiting() => {
+                later.cancel();
+                let ask = format!("{}{}", More::Check.text(), ending::NEXT_LEVEL);
+                // Stop must not wait for this.
+                let sent = tokio::select! {
+                    biased;
+                    _ = stop.changed() => break,
+                    sent = ctl.command(ask) => sent,
+                };
+                if sent.is_err() {
+                    talk.show_held();
+                    emit(EngineEvent::Diary("The last check could not be made, so the task ends with what the AI said.".into()));
+                    let result = if outcome == "failed" { "failed" } else { "completed" };
+                    emit(EngineEvent::Turn(result.into()));
+                    if !voice || text_only {
+                        outcome = result;
+                        break;
+                    }
+                    running = false;
+                    typed = false;
+                    talk.answer.clear();
+                    ending = Ending::default();
+                    mark::forget();
+                }
             }
             text = motor::quick::next_report() => emit(EngineEvent::Note("QUICK", text)),
             text = reader::next_report() => emit(EngineEvent::Note("READ", text)),

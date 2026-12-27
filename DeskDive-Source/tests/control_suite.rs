@@ -1034,6 +1034,90 @@ async fn reviewed_action(
     }
 }
 
+/// What is known about the newest question belongs to the whole program, and every new task clears
+/// some of it. So such a test runs once more in a program of its own, where nothing else goes on.
+/// True: this is that program.
+fn alone(name: &str) -> bool {
+    const HERE: &str = "DESKPILOT_TEST_ALONE";
+    if std::env::var_os(HERE).is_some() {
+        return true;
+    }
+    let run = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name]).env(HERE, "1").output().unwrap();
+    let text = String::from_utf8_lossy(&run.stdout) + String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success() && text.contains("1 passed"), "{text}");
+    false
+}
+
+/// On 2026-12-27 snow fell behind a page, and three answers of the user in a row were thrown away. Of
+/// nine answers in four days not one had counted.
+#[tokio::test(start_paused = true)]
+async fn what_moves_in_the_background_does_not_undo_a_confirmation() {
+    if !alone("what_moves_in_the_background_does_not_undo_a_confirmation") {
+        return;
+    }
+    use deskdive::desktop::{aim::Control, sight::{Part, Sight, Thing}};
+    type Change = fn(&mut Sight, &mut Vec<Control>);
+    let cases: [(&str, Change, bool); 9] = [
+        ("only snow", |_, _| {}, true),
+        ("the button grew under the mouse", |_, all| all[0].bounds = rect(-62, 28, 28, 24), true),
+        ("another price", |page, _| page.parts[1].words = "Total $200.00".into(), false),
+        ("one thing less", |page, _| drop(page.parts.pop()), false),
+        ("a field was changed", |page, _| page.parts[2].value = 8, false),
+        ("another window", |page, _| page.window = 43, false),
+        ("another name", |_, all| all[0].name = "Buy 3".into(), false),
+        ("another row", |_, all| all[0].bounds.y += 20, false),
+        ("gone", |_, all| all.clear(), false),
+    ];
+    let part = |words: &str, y| Part { words: words.into(), at: (-140, y), ..Part::default() };
+    let click = || Action::Click { target: Target::Query("button".into()), button: MouseButton::Left, count: 1 };
+    let keys = |chord: &[&str]| Action::Key { chord: chord.iter().map(|key| key.to_string()).collect() };
+    let steps = [(click(), true, true), (keys(&["Ctrl", "w"]), false, true), (keys(&["Shift", "Delete"]), false, false)];
+    for (step, pressed, readable) in steps {
+        for capture in [2, 3] {
+            for (what, change, counts) in cases {
+                // What is said about the button does not matter to a key.
+                if !pressed && !what.contains("snow") && !what.contains("price") && !what.contains("window") {
+                    continue;
+                }
+                let snow = changed_at(capture, |frame| paint(frame, 14, 14, 60, 12));
+                let [original, approval, refresh] = snow;
+                let target = ResolvedTarget { point: (-48, 40), bounds: Some(BUTTON) };
+                let page = Sight {
+                    window: 42,
+                    taken: Instant::now(),
+                    parts: vec![part("Snow globe", 10), part("Total $20.00", 30), part("Name", 60)],
+                    under: vec![],
+                    keyboard: Some(Thing { name: String::new(), place: rect(-140, 60, 50, 20), id: 5, is_final: false }),
+                };
+                let button = Control { name: "Buy now".into(), bounds: BUTTON, text: false, opens: false, tick: false };
+                let io = Arc::new(Harness {
+                    capabilities: ModelCapabilities { continuous_motor: true, ..Default::default() },
+                    locations: Mutex::new(std::iter::once(target).filter(|_| pressed).collect()),
+                    observations: Mutex::new([original, approval, refresh.clone(), refresh].into()),
+                    controls: Mutex::new(vec![button.clone()]),
+                    sight: Mutex::new(Some(page.clone())),
+                    ..Default::default()
+                });
+                let control = io.start_with_config(ControlConfig { execution_mode: ExecutionMode::StepConfirm, ..config() }).await;
+                let id = review(&control, Update::Ready(step.clone())).await;
+                let (mut page, mut all) = (page, vec![button]);
+                change(&mut page, &mut all);
+                *io.sight.lock().unwrap() = Some(page);
+                *io.controls.lock().unwrap() = all;
+                let result = click_confirm(&io, &control, id).await.unwrap();
+                let done = io.applied.lock().unwrap().len();
+                if counts && readable {
+                    assert!(matches!(result, ResultMsg::Verified(_) | ResultMsg::Executed { .. }), "{what}, {step:?}: {result:?}");
+                    assert_eq!(done, 1, "{what}, {step:?}");
+                } else {
+                    assert_eq!(result, ResultMsg::Failed(ERR_DRIFT_CANCELLED.into()), "{what}, {step:?}, capture {capture}");
+                    assert_eq!(done, 0, "{what}, {step:?}");
+                }
+            }
+        }
+    }
+}
+
 async fn check_drag_endpoints(capture: u64) {
     let drag = Action::Drag {
         from: Target::Query("handle".into()),
@@ -8069,6 +8153,9 @@ async fn holding_and_letting_go_are_not_refused_on_a_moving_screen() {
 
 #[tokio::test]
 async fn a_button_that_comes_under_the_mouse_is_refused_first_and_then_asks() {
+    if !alone("a_button_that_comes_under_the_mouse_is_refused_first_and_then_asks") {
+        return;
+    }
     let io = Arc::new(Harness::default());
     let desktop = Arc::new(FakeDesktop::new().striped());
     let button = |name: &str| deskdive::desktop::aim::Control {

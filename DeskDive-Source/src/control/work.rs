@@ -17,7 +17,7 @@ use crate::{
 };
 
 use super::owner::session::Location;
-use crate::desktop::icons;
+use crate::desktop::{icons, sight::Thing};
 use super::*;
 
 pub(super) struct Work {
@@ -28,6 +28,11 @@ pub(super) struct Work {
     pub settle: Option<super::settle::Patience>,
     /// The next step comes from the model, so it may start to think while the screen comes to rest.
     pub ahead: bool,
+    /// A picture that was taken a moment ago, to see whether the screen still fits this step.
+    pub fresh: Option<Observation>,
+    /// The next step of the group is a click that looks for its control by name once more, both before
+    /// the mouse sets out and when it has arrived. So little more than what follows at once has to be seen.
+    pub sure: bool,
     /// A large part of the screen changed after the action and then came to rest.
     pub turned: bool,
     /// The screen before the mouse set out to click, and once it had arrived.
@@ -36,6 +41,8 @@ pub(super) struct Work {
     pub again: bool,
     pub entry: Option<TextEntryEvidence>,
     pub enter_without_review: bool,
+    /// The step had been done already, so nothing was pressed.
+    pub skipped: bool,
     /// The keys mean something else outside a browser ("next tab"), unlike keys the user named.
     pub browser_keys: bool,
     pub desktop: Arc<dyn DesktopBackend>,
@@ -61,8 +68,8 @@ pub(super) struct Work {
     pub shown: Option<bool>,
     /// The front window before and after this step.
     pub fronts: [Option<crate::desktop::WindowInfo>; 2],
-    /// The user approved this step. Inside is the name of what was there then.
-    pub approved: Option<Option<String>>,
+    /// The user approved this step. Inside is what was there when they were asked.
+    pub approved: Option<Vec<crate::desktop::sight::Thing>>,
 }
 
 // A sequence of inconclusive tool results must not drive an unbounded
@@ -88,8 +95,20 @@ impl VerifyBudget {
     }
 }
 
+/// Where a step presses something or drops it.
+pub(super) fn places(pin: &ResolvedAction) -> Vec<(i32, i32)> {
+    match &pin.step {
+        ResolvedStep::Click { target, .. } | ResolvedStep::Move(target) => vec![target.point],
+        ResolvedStep::Drag { from, to, .. } => vec![from.point, to.point],
+        _ => vec![],
+    }
+}
+
 /// The longest wait that the model may ask for after one small spoken request.
 const SHORT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// Share of the screen that a click must change to be worth a word when it brought up none. A tick
+/// box or a colour under the mouse is less.
+const DRAWN: f32 = 0.01;
 
 impl Work {
     // A short advisory call may expire independently of the enclosing action.
@@ -422,18 +441,69 @@ impl Work {
         pin: &ResolvedAction,
     ) -> Result<(), ControlError> {
         let fresh = self.capture(self.capture_request.clone()).await?;
-        gate::recheck(before, &fresh, pin).map_err(ControlError::ReviewRejected)
+        self.still_agreed(before, &fresh, pin).await?;
+        // The page may have built the button anew. What is pressed is the one that is there now.
+        let now = self.things_under(pin).await;
+        if crate::desktop::guard::renew(pin.observation_id, &now) {
+            return Ok(());
+        }
+        crate::diary::note("The confirmed step was not done: the button is not there any more.");
+        Err(ControlError::ReviewRejected(ReviewRejection::TargetChanged))
+    }
+
+    /// Whether the screen still shows what the user said yes to. When the picture is another one,
+    /// Windows is asked: something may only move in the background.
+    pub(super) async fn still_agreed(
+        &self,
+        before: &Observation,
+        after: &Observation,
+        pin: &ResolvedAction,
+    ) -> Result<(), ControlError> {
+        /// For a fading button or a hint that goes away once the mouse has left it.
+        const FADES: Duration = Duration::from_millis(300);
+        let Err(reason) = gate::recheck(before, after, pin) else { return Ok(()) };
+        let refused = Err(ControlError::ReviewRejected(reason));
+        let Some(keys) = gate::readable(&pin.step).filter(|_| reason == ReviewRejection::TargetChanged) else {
+            return refused;
+        };
+        let Some(page) = crate::desktop::guard::page(pin.observation_id) else {
+            crate::diary::note(format!("The confirmed step was not done: something on the screen changed, and {} cannot tell what.", crate::desktop::sight::SYSTEM));
+            return refused;
+        };
+        let mut why = None;
+        for look in 0..2 {
+            if look > 0 {
+                self.wait(async { Ok::<_, ModelError>(tokio::time::sleep(FADES).await) }).await?;
+            }
+            let Some(now) = self.wait(async { Ok::<_, ModelError>(self.desktop.sight(places(pin)).await) }).await? else { continue };
+            why = crate::desktop::sight::differs(&page, &now, keys);
+            if why.is_none() {
+                crate::diary::note("Something moved on the screen while the question was open. The button and all words are still the same, so your confirmation counts.");
+                return Ok(());
+            }
+        }
+        crate::diary::note(format!("The confirmed step was not done: {}.", why.unwrap_or_else(|| format!("{} did not answer in time", crate::desktop::sight::SYSTEM))));
+        refused
     }
 
     /// Whether a click presses something final by the name that Windows gives it, whatever the model
     /// called it.
     pub(super) fn final_under(&self, update: &Update) -> bool {
-        let (point, clicks) = match update {
-            Update::Ready(Action::Click { target: Target::Point(point), button: MouseButton::Left, .. }) => (point, true),
-            Update::Ready(Action::Drag { to: Target::Point(point), .. }) => (point, false),
-            Update::Ready(Action::Move { target: Target::Point(point) }) if crate::desktop::holding() => (point, false),
-            _ => return false,
-        };
+        // A drag presses what it begins on.
+        if let Update::Ready(Action::Drag { from: Target::Point(from), .. }) = update
+            && self.final_at(from, false)
+        {
+            return true;
+        }
+        match update {
+            Update::Ready(Action::Click { target: Target::Point(point), button: MouseButton::Left, .. }) => self.final_at(point, true),
+            Update::Ready(Action::Drag { to: Target::Point(point), .. }) => self.final_at(point, false),
+            Update::Ready(Action::Move { target: Target::Point(point) }) if crate::desktop::holding() => self.final_at(point, false),
+            _ => false,
+        }
+    }
+
+    fn final_at(&self, point: &NormPoint, clicks: bool) -> bool {
         let Some(bounds) = self.last.as_ref().map(|seen| seen.bounds) else {
             return false;
         };
@@ -451,15 +521,19 @@ impl Work {
         aim::on_top(at, &self.desktop.controls()).is_some_and(|control| control.is_final())
     }
 
-    /// The name of what an approved step presses or drops something on. The picture was compared
-    /// with the approved one just now.
-    async fn name_under(&self, pin: &ResolvedAction) -> Option<String> {
-        let point = match &pin.step {
-            ResolvedStep::Click { target, .. } | ResolvedStep::Move(target) => target.point,
-            ResolvedStep::Drag { to, .. } => to.point,
-            _ => return None,
-        };
-        self.desktop.under(point).await.map(|control| control.name)
+    /// What a step presses or drops something on, read while its question is put together. A button
+    /// that changes while the card is up is not what the user agreed to.
+    pub(super) async fn things_under(&self, pin: &ResolvedAction) -> Vec<Thing> {
+        let mut things = Vec::new();
+        for point in places(pin) {
+            let mut thing = self.desktop.thing(point).await;
+            if thing.is_none() {
+                // Windows may have been busy.
+                thing = self.desktop.thing(point).await;
+            }
+            things.extend(thing.or_else(|| crate::desktop::guard::refused_thing(point)));
+        }
+        things
     }
 
     /// Whether the control that the model named is known to be somewhere else.
@@ -649,10 +723,7 @@ impl Work {
         if !matches!(step, Update::Ready(Action::Wait(_))) {
             crate::desktop::motion::stepped();
         }
-        self.approved = match pin {
-            Some(pin) => Some(self.name_under(pin).await),
-            None => None,
-        };
+        self.approved = pin.map(|pin| crate::desktop::guard::approved(pin.observation_id));
         let result = telemetry::scope_motion(self.execute_inner(update, instant, pin, before_out)).await;
         if matches!(result, Ok(ResultMsg::Executed { .. } | ResultMsg::Verified(_) | ResultMsg::AppliedUnverified { .. })) {
             let window = self.last.as_ref().and_then(|o| o.active_window.as_ref()).map(|w| w.id.to_string());
@@ -804,12 +875,15 @@ impl Work {
         // Where a click went, in desktop pixels.
         let mut clicked = None;
         let mut aimed = None;
+        // What a click by its place alone went to. Only for what the model is told afterwards.
+        let mut struck = None;
         let mut scrolled = false;
         let mut listed = false;
         let mut field = false;
         let mut single = false;
         let mut slid_before = false;
         let mut list = false;
+        let mut ticks = false;
         // What a click that does nothing was on.
         let mut nearby = None;
         // One click on an icon: it is highlighted and nothing more.
@@ -977,6 +1051,9 @@ impl Work {
                 super::slide::forget();
                 if super::pick::pressed(&chord) {
                     crate::diary::note("Enter was pressed already, right after the entry of the list was typed. Not pressed again.");
+                    // So there is nothing to wait for.
+                    self.settle = None;
+                    self.skipped = true;
                     let now = Instant::now();
                     return Ok(executed(Receipt { observation_id: id, started_at: now, completed_at: now }, None));
                 }
@@ -984,6 +1061,7 @@ impl Work {
             }
             Update::Ready(Action::Text(text)) => {
                 let slid = match super::slide::wanted(&text) {
+                    Some(_) if let Some(why) = super::slide::unread(self.planned_on.is_some()) => return Ok(ResultMsg::Failed(why)),
                     Some(wanted) => self.slide(&before, wanted).await?,
                     None => None,
                 };
@@ -994,6 +1072,7 @@ impl Work {
                         super::slide::forget();
                         // Only where a plain Enter needs no question.
                         let picks = super::pick::typed(&text, self.enter_without_review);
+                        let entry = text.clone();
                         let mut receipt = self.apply(&before, Primitive::Text(text)).await?;
                         if picks {
                             // The list needs a moment to find the entry.
@@ -1003,8 +1082,16 @@ impl Work {
                                 Ok::<_, ModelError>(())
                             })
                             .await?;
-                            receipt = self.apply(&before, Primitive::Key { chord: vec!["Enter".into()] }).await?;
-                            crate::diary::note("An entry was typed into an open drop-down list. Pressed Enter to choose it.");
+                            // The list may have closed by itself, and a message that is being
+                            // written may have the keyboard now. There Enter would send it.
+                            let desktop = self.desktop.clone();
+                            if self.wait(async { Ok::<_, ModelError>(desktop.list_open(entry).await) }).await? {
+                                receipt = self.apply(&before, Primitive::Key { chord: vec!["Enter".into()] }).await?;
+                                super::pick::chosen();
+                                crate::diary::note("An entry was typed into an open drop-down list. Pressed Enter to choose it.");
+                            } else {
+                                crate::diary::note("An entry was typed, but no open list stands at it. Enter is left to the AI.");
+                            }
                         }
                         (receipt, None)
                     }
@@ -1022,6 +1109,7 @@ impl Work {
                 let mut id = None;
                 single = matches!(action, Action::Click { count: 1, button: MouseButton::Left, .. });
                 list = matches!(&action, Action::Click { count: 1, button: MouseButton::Left, target: Target::Point(point) } if crate::desktop::listing::drop_down(*point));
+                ticks = matches!(&action, Action::Click { target: Target::Point(point), .. } if crate::desktop::listing::ticks(*point));
                 let grip = matches!(action, Action::Click { count: FOLLOW.., .. });
                 let follows = matches!(action, Action::Click { count: FOLLOW, .. });
                 // Letting go is never held back: the button would stay down.
@@ -1045,6 +1133,23 @@ impl Work {
                 {
                     id = crate::desktop::listing::chosen(point);
                     listed = id.is_some();
+                    if listed && self.planned_on.is_some()
+                        && let Some(name) = self.wait(async { Ok::<_, ModelError>(crate::desktop::listing::joined(point, before.bounds).await) }).await?
+                    {
+                        crate::diary::note("A second control of the same name appeared after the AI had chosen. Not clicked, asking the AI which one it means.");
+                        crate::desktop::mark::forget();
+                        return Ok(ResultMsg::Failed(format!(
+                            "Clicked nothing, and the steps after this one were not done: since your list was made, another \"{name}\" has appeared, so this one may not be the one you mean. Look at the new list and at the words next to each of them, then choose."
+                        )));
+                    }
+                    let last = aim::named(point).is_some_and(|name| super::gate::final_click(&name));
+                    if !last && id.is_some_and(crate::desktop::listing::known_before) {
+                        crate::diary::note("This control was in the list before the last step already.");
+                        if self.ahead && self.planned_on.is_none() && let Some(text) = crate::pace::alone() {
+                            crate::diary::note("Reminded the AI to send steps that belong together in one answer.");
+                            super::follow::tell(text.into());
+                        }
+                    }
                     if let Some(gone) = self.follow_target(&mut before, target, &mut id, false, if follows { super::follow::Grip::Follow } else if grip { super::follow::Grip::Hold } else { super::follow::Grip::None }).await? {
                         return Ok(gone);
                     }
@@ -1184,6 +1289,11 @@ impl Work {
                 } else if let Action::Click { target: Target::Point(point), .. } = &action {
                     aimed = aim::named(*point);
                     clicked = point.to_pixel(before.bounds).ok();
+                    struck = aimed.clone().or_else(|| {
+                        let controls = self.desktop.controls();
+                        let name = aim::on_top(clicked?, &controls)?.name.split_whitespace().collect::<Vec<_>>().join(" ");
+                        aim::named_at_all(&name).then_some(name)
+                    });
                     self.again = single && super::again::wanted(aimed.as_deref(), clicked);
                 }
                 grounded = true;
@@ -1221,15 +1331,26 @@ impl Work {
                 grounded.then(|| receipt.started_at.saturating_duration_since(started_at));
             return Ok(executed(receipt, grounding));
         }
+        if self.settle == Some(super::settle::Patience::CLICK) && single {
+            // Windows calls a drop-down list a field as well, but it has to open first.
+            if list || ticks {
+                self.settle = Some(super::settle::Patience::SWITCH);
+            } else if field {
+                self.settle = Some(super::settle::Patience::FIELD);
+            }
+        }
+        let mut laps = Laps::new(started_at, &receipt);
         let words = match (clicked.is_some(), scrolled) {
             (true, _) => crate::desktop::listing::words().await,
             (_, true) => crate::desktop::listing::lines().await,
             _ => Vec::new(),
         };
+        laps.done("text before");
         let after = match self.after(receipt, clicked).await {
             Ok(frame) => frame,
             Err(failure) => return Ok(failure),
         };
+        laps.done("waiting");
         let observation_id = after.observation_id;
         if clicked.is_some() {
             self.looks.insert(0, before.clone());
@@ -1241,14 +1362,16 @@ impl Work {
                 super::ready::typed();
             }
             crate::desktop::listing::clicked(aimed.as_deref());
-            if let Some(name) = &aimed {
+            if let Some(name) = &struck {
                 crate::desktop::kin::clicked(name);
             }
-            if let Some(name) = &aimed {
+            if clicked.is_some() {
+                let name = struck.as_deref().unwrap_or("your click");
                 let now = self.wait(async { Ok::<_, ModelError>(crate::desktop::listing::words().await) }).await?;
-                crate::desktop::seen::clicked(name, &words, &now);
+                crate::desktop::seen::clicked(name, &words, &now, super::settle::moved(&before, &after) >= DRAWN);
             }
         }
+        laps.done("text after");
         let flipped = match clicked {
             Some(at) => super::flip::flipped(aimed.as_deref().filter(|_| single), at, listed, &before, &after),
             None => {
@@ -1263,8 +1386,11 @@ impl Work {
         let swung = super::swing::step(down);
         let circle = clicked.and_then(|at| super::circle::step(aimed.as_deref(), at, &after));
         let round = clicked.and_then(|_| super::circle::round(aimed.as_deref(), &after));
-        let slid = scrolled && super::settle::moved(&before, &after) >= super::follow::SLID;
-        if slid {
+        let shifted = if scrolled { super::settle::moved(&before, &after) } else { 0.0 };
+        let slid = shifted >= super::follow::SLID;
+        // A list at the side is a small part of the screen. Its lines are lost as well once they are
+        // out of sight.
+        if shifted > 0.0 {
             let now = self.wait(async { Ok::<_, ModelError>(crate::desktop::listing::lines().await) }).await?;
             crate::desktop::seen::scrolled(&words, &now);
         }
@@ -1335,9 +1461,13 @@ impl Work {
             const AGAIN: &str = "If this is the right control and it should have reacted, choose the same number again: it is then pressed directly, without the mouse";
             nearby = Some(nearby.map_or(AGAIN.into(), |nearby| format!("{nearby} {AGAIN}")));
         }
-        let still = clicked.is_some() && super::settle::moved(&looked.0, &looked.1) < 0.001;
+        let same_screen = super::settle::moved(&looked.0, &looked.1) < 0.001;
+        let still = clicked.is_some() && same_screen;
         super::again::clicked(aimed.as_deref().filter(|name| still && single && !field && !super::slide::is(Some(name))), clicked);
         let repeated = super::again::repeated(clicked.filter(|_| single && !field), still);
+        // The AI gives a name to every place. What counts is whether Windows knows a control there.
+        let nothing = |at: &(i32, i32)| aim::on_top(*at, &self.desktop.controls()).is_none();
+        let dead = super::again::nothing_there(clicked.filter(|at| single && !listed && !field && !repeated && nothing(at)), same_screen);
         let verdict = match (verdict, nearby) {
             _ if single && super::slide::is(aimed.as_deref()) => {
                 crate::diary::note("The click was on the handle of a slider. Told the AI to type the value next.");
@@ -1351,6 +1481,10 @@ impl Work {
                 crate::diary::note("The click was on a control that is switched off. Told the AI to do first what the page waits for.");
                 Verdict::Uncertain { reason: super::ready::LOCKED.into() }
             }
+            (Verdict::Uncertain { .. } | Verdict::Contradicted { .. }, _) if let Some(dead) = &dead => {
+                super::stray();
+                Verdict::Uncertain { reason: dead.clone() }
+            }
             // Where else it could click is no help here: it is ready.
             (Verdict::Uncertain { .. } | Verdict::Contradicted { .. }, _) if field && single && still => {
                 crate::diary::note("The click was on a text field and nothing looks different. Told the AI to type next.");
@@ -1363,8 +1497,10 @@ impl Work {
                     "The screen changed, but not where the click was"
                 };
                 crate::diary::note(format!("{effect}. {nearby}"));
+                // Otherwise the names beside it read as if the click had missed.
+                let hit = if still && listed { super::again::HIT } else { "" };
                 Verdict::Uncertain {
-                    reason: format!("{reason}. {nearby}"),
+                    reason: format!("{reason}. {hit}{nearby}"),
                 }
             }
             (verdict, _) => verdict,
@@ -1391,6 +1527,12 @@ impl Work {
                 }
                 Verdict::Confirmed { reason: format!("{reason}. {}", super::circle::warning(circle)) }
             }
+            // The clicks went somewhere else, so more of them do not help either.
+            Verdict::Uncertain { reason } if let Some(circle) = &circle => {
+                crate::diary::note("The same clicks again and again without an effect. Told the AI to take another way.");
+                super::stray();
+                Verdict::Uncertain { reason: format!("{reason}. {}", super::circle::useless(circle)) }
+            }
             Verdict::Confirmed { reason } if let Some(swung) = &swung => {
                 crate::diary::note("The AI scrolls back and forth. Told it so.");
                 Verdict::Confirmed { reason: format!("{reason}. {swung}") }
@@ -1401,11 +1543,38 @@ impl Work {
             }
             verdict => verdict,
         };
+        laps.done("comparing");
+        laps.tell();
         Ok(ResultMsg::Verified(Evidence {
             observation_id,
             verdict,
             elapsed: started_at.elapsed(),
         }))
+    }
+}
+
+/// Where the time of a step goes, for the log.
+struct Laps {
+    last: Instant,
+    parts: Vec<(&'static str, Duration)>,
+}
+
+impl Laps {
+    fn new(began: Instant, receipt: &Receipt) -> Self {
+        let aim = receipt.started_at.saturating_duration_since(began);
+        let input = receipt.completed_at.saturating_duration_since(receipt.started_at);
+        Self { last: receipt.completed_at, parts: vec![("aiming", aim), ("mouse and keys", input)] }
+    }
+
+    fn done(&mut self, what: &'static str) {
+        let now = Instant::now();
+        self.parts.push((what, now.saturating_duration_since(self.last)));
+        self.last = now;
+    }
+
+    fn tell(&self) {
+        let parts: Vec<String> = self.parts.iter().map(|(what, time)| format!("{what} {} ms", time.as_millis())).collect();
+        crate::diary::note(format!("Time of this step: {}.", parts.join(", ")));
     }
 }
 

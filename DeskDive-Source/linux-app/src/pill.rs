@@ -7,7 +7,7 @@
 //! - Mic icon is always drawn as a microphone, with a slashed circle ONLY when muted.
 use crate::{
     activity::Tone,
-    model::Card,
+    model::{Card, CardKind},
     teach::TeachState,
     theme::Palette,
 };
@@ -32,6 +32,16 @@ pub struct PillActions {
     pub stop: bool,
     /// Confirm or Cancel on the card that asks before a step.
     pub confirm: Option<bool>,
+    /// The person did their part of the task.
+    pub ready: bool,
+    /// Go on without that part, or leave a scheduled task out today.
+    pub skip: bool,
+    /// Leave the task as it is.
+    pub leave: bool,
+    /// Take the words on the card as an instruction.
+    pub do_it: bool,
+    /// Something was typed in the box.
+    pub typed: bool,
     pub open_main: bool,
     pub close_card: bool,
     pub card_hovered: bool,
@@ -314,6 +324,7 @@ pub fn render_pill_ui(ui: &mut egui::Ui, p: &Palette, v: &PillView, entry: &mut 
                 .margin(Margin::symmetric(8, 6))
                 .desired_width(ui.available_width() - 74.0);
             let box_ = ui.add(edit);
+            act.typed = box_.changed();
             if focus {
                 box_.request_focus();
             }
@@ -333,9 +344,17 @@ pub fn render_pill_ui(ui: &mut egui::Ui, p: &Palette, v: &PillView, entry: &mut 
             ui.label(RichText::new("Nothing happens without your click.").size(11.0).color(p.text_muted));
         });
     } else if let Some(c) = v.card {
-        act.card_hovered = card(ui, p, c.title, &c.text, tone_color(p, c.tone), |ui| {
-            if c.resume && button(ui, p, "Resume", p.accent, "Go on with the task") {
-                act.resume = true;
+        act.card_hovered = card(ui, p, &c.title, &c.text, tone_color(p, c.tone), |ui| {
+            match c.kind {
+                CardKind::Plain => {}
+                CardKind::Resume => act.resume |= button(ui, p, "Resume", p.accent, "Go on with the task"),
+                CardKind::Turn => {
+                    act.ready = button(ui, p, "Ready", p.accent, "I did my part, go on with the task");
+                    act.skip = button(ui, p, "Skip", p.input, "Go on with the task without this part");
+                    act.leave = button(ui, p, "Stop", p.input, "Leave the task as it is");
+                }
+                CardKind::Soon => act.skip = button(ui, p, "Skip", p.input, "Do not do it today"),
+                CardKind::Ignored => act.do_it = button(ui, p, "Do it", p.accent, "Take these words as an instruction"),
             }
             act.open_main |= button(ui, p, "Open DeskPilot", p.input, "Show the main window");
             act.close_card |= button(ui, p, "Close", p.input, "Close this card");
@@ -548,10 +567,10 @@ mod tests {
         assert!(words.contains("Confirm") && words.contains("Delete the folder"));
         v.confirm = None;
         let card = Card {
-            title: "PAUSED",
+            title: "PAUSED".into(),
             text: "long words ".repeat(29),
             tone: Tone::Warn,
-            resume: true,
+            kind: CardKind::Resume,
             until: None,
         };
         (v.card, v.paused, v.voice, v.entry_open) = (Some(&card), true, true, false);

@@ -14,13 +14,16 @@ use std::{
 };
 
 use futures::future::join_all;
+use tokio::sync::oneshot;
 use zbus::{Connection as Bus, OwnedObjectPath, Variant};
 
 use super::{X11Desktop, windows::Front};
 use crate::desktop::{
     Rect,
     aim::{self, Control},
-    listing, press, roles,
+    driver::Driver,
+    listing, press, roles, shape,
+    sight::{Part, Sight, Thing},
 };
 
 /// More than this is a huge page. Its first controls are enough, and the rest counts as unknown.
@@ -43,6 +46,11 @@ const VALUE: &str = "org.a11y.atspi.Value";
 /// Words only explain the controls. They never hold up the list for longer than this.
 const TEXTS: usize = 400;
 const EXTRA: Duration = Duration::from_millis(350);
+/// Nor do things that a page made clickable without a button or a link.
+const LOOSELY: Duration = Duration::from_millis(200);
+const LOOSE: usize = 300;
+/// Larger ones than this part of the window are the layout of the page.
+const LAYOUT: i64 = 6;
 
 /// A program's address on the bus, and the object there.
 type Object = (String, OwnedObjectPath);
@@ -56,6 +64,17 @@ struct Board {
     window: u32,
     controls: Vec<Control>,
     press: Option<Press>,
+    asked: Option<Asked>,
+}
+
+type Slider = (Rect, [f64; 3], u64);
+
+/// A question for the thread that talks to the programs.
+enum Asked {
+    /// Which slider the arrow keys go to.
+    Slider(oneshot::Sender<Option<Slider>>),
+    /// Everything on the page, and what is at these places.
+    Sight(Vec<(i32, i32)>, oneshot::Sender<Option<Sight>>),
 }
 
 /// One wish to press a control, for the thread that talks to the programs.
@@ -75,6 +94,7 @@ static BOARD: Mutex<Board> = Mutex::new(Board {
     window: 0,
     controls: Vec::new(),
     press: None,
+    asked: None,
 });
 static WAKE: Condvar = Condvar::new();
 
@@ -134,13 +154,37 @@ pub(super) fn press(id: u64) -> bool {
     }
 }
 
+/// No answer in time is no answer.
+async fn ask<T>(limit: Duration, question: impl FnOnce(oneshot::Sender<Option<T>>) -> Asked) -> Option<T> {
+    let (answer, heard) = oneshot::channel();
+    board().asked = Some(question(answer));
+    WAKE.notify_one();
+    tokio::time::timeout(limit, heard).await.ok()?.ok()?
+}
+
+/// The slider that the arrow keys go to right now.
+pub(super) async fn slider_in_use() -> Option<Slider> {
+    ask(Duration::from_millis(400), Asked::Slider).await
+}
+
+/// The window in front with everything that can be read in it, for a question to the person.
+pub(super) async fn sight(points: Vec<(i32, i32)>) -> Option<Sight> {
+    let start = std::time::Instant::now();
+    let sight = ask(PATIENCE * 2, |answer| Asked::Sight(points, answer)).await;
+    crate::diary::note(match &sight {
+        Some(sight) => format!("Read {} things in the window in front in {} ms, for the question to the user.", sight.parts.len(), start.elapsed().as_millis()),
+        None => "The words in the window in front cannot be read, so for the question to the user its picture counts.".into(),
+    });
+    sight
+}
+
 fn work(desktop: &X11Desktop) {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
     let mut reader = Reader::default();
     loop {
         let turn = {
             let mut board = board();
-            while board.wanted == board.done && board.press.is_none() {
+            while board.wanted == board.done && board.press.is_none() && board.asked.is_none() {
                 board = WAKE.wait(board).unwrap_or_else(|p| p.into_inner());
             }
             if let Some(press) = board.press.take() {
@@ -150,6 +194,24 @@ fn work(desktop: &X11Desktop) {
                 let same = desktop.front().is_some_and(|front| front.window == window);
                 let done = same && runtime.as_ref().is_ok_and(|runtime| runtime.block_on(reader.press(&press)));
                 let _ = press.answer.send(done);
+                continue;
+            }
+            if let Some(asked) = board.asked.take() {
+                let window = board.window;
+                drop(board);
+                let front = desktop.front().filter(|front| !front.private());
+                match (asked, front, &runtime) {
+                    (Asked::Slider(answer), Some(front), Ok(runtime)) if front.window == window => {
+                        let _ = answer.send(runtime.block_on(reader.slider()));
+                    }
+                    (Asked::Sight(points, answer), Some(front), Ok(runtime)) if !answer.is_closed() => {
+                        let sight = runtime.block_on(reader.sight(&front, &points, |point| desktop.in_front_at(point)));
+                        let same = desktop.front().is_some_and(|now| now.window == front.window);
+                        let _ = answer.send(sight.filter(|_| same));
+                    }
+                    // Dropped: that is a no.
+                    _ => {}
+                }
                 continue;
             }
             board.wanted
@@ -166,6 +228,7 @@ fn work(desktop: &X11Desktop) {
         if board.wanted == turn {
             crate::desktop::site::at(found.site);
             listing::page(found.page);
+            listing::drops(found.drops);
             listing::read_with(&found.controls, &found.ids, &found.states, &found.texts);
         }
         board.controls = found.controls;
@@ -187,6 +250,8 @@ struct Reader {
     double: HashMap<String, bool>,
     /// What can be pressed, by the newest reading.
     able: HashMap<u64, Object>,
+    /// The sliders of the newest reading, and how many pixels one unit is there.
+    sliders: HashMap<u64, (Object, f64)>,
     /// Browsers that were waited for already.
     awake: HashSet<u32>,
 }
@@ -212,6 +277,70 @@ impl Reader {
         !answer.is_ok_and(|reply| reply.body().deserialize::<bool>().is_ok_and(|done| !done))
     }
 
+    /// The one of the known sliders that has the keyboard.
+    async fn slider(&self) -> Option<Slider> {
+        let bus = self.bus.as_ref()?;
+        let look = join_all(self.sliders.iter().map(|(id, (object, scale))| async move {
+            let (states, place, range) = futures::join!(states(bus, object), place(bus, object), range(bus, object));
+            let held = states.is_ok_and(|states| roles::has(&states, roles::FOCUSED) && roles::has(&states, roles::SHOWING));
+            Some((roles::bounds(place.ok()?, *scale)?, range?, *id)).filter(|_| held)
+        }));
+        let mut found = tokio::time::timeout(PATIENCE / 3, look).await.ok()?.into_iter().flatten();
+        // Two at once: the program does not tell the truth about one of them.
+        found.next().filter(|_| found.next().is_none())
+    }
+
+    /// None when something may be missing in it. Then the picture has to be the same.
+    async fn sight(&mut self, front: &Front, points: &[(i32, i32)], seen: impl Fn((i32, i32)) -> bool) -> Option<Sight> {
+        let taken = tokio::time::Instant::now();
+        let known = self.find(front).await;
+        let bus = self.bus.as_ref()?;
+        if !known.whole {
+            return None;
+        }
+        // What is written or chosen. A list that does not tell what it is set to leaves a gap.
+        let written = join_all(known.fields.iter().map(|(index, object, chosen)| async move {
+            let text = text(bus, object).await.ok().filter(|text| !chosen || !text.trim().is_empty())?;
+            let mut hasher = DefaultHasher::new();
+            text.hash(&mut hasher);
+            Some((*index, hasher.finish() | 1))
+        }));
+        let written: Option<HashMap<usize, u64>> = tokio::time::timeout(PATIENCE / 2, written).await.ok()?.into_iter().collect();
+        let written = written?;
+        let mut parts: Vec<Part> = known
+            .controls
+            .iter()
+            .zip(&known.kinds)
+            .zip(&known.states)
+            .enumerate()
+            .map(|(index, ((control, kind), on))| Part {
+                kind: *kind as i32,
+                words: control.name.clone(),
+                value: written.get(&index).copied().unwrap_or_default(),
+                on: on.map(i32::from),
+                level: known.levels.get(&index).copied(),
+                at: (control.bounds.x, control.bounds.y),
+            })
+            .collect();
+        let long: HashMap<usize, &String> = known.drops.long.iter().map(|(index, text)| (*index, text)).collect();
+        parts.extend(known.texts.iter().enumerate().map(|(index, (words, at))| Part {
+            kind: roles::WORDS as i32,
+            words: long.get(&index).map_or(words, |long| long).clone(),
+            at: (at.x, at.y),
+            ..Part::default()
+        }));
+        let thing = |control: &Control| {
+            let index = known.controls.iter().position(|one| std::ptr::eq(one, control));
+            Thing::of(control, index.and_then(|index| known.ids.get(index)).copied().unwrap_or_default())
+        };
+        let keyboard = known.keyboard.and_then(|index| known.controls.get(index)).map(thing);
+        if points.is_empty() && keyboard.is_none() {
+            return None;
+        }
+        let under = points.iter().map(|point| aim::on_top(*point, &known.controls).filter(|_| seen(*point)).map(thing)).collect();
+        Some(Sight { window: front.window.into(), taken, parts, under, keyboard })
+    }
+
     async fn look(&mut self, front: &Front) -> Known {
         let mut found = self.find(front).await;
         if roles::browser(&front.class) && self.awake.insert(front.window) {
@@ -220,6 +349,7 @@ impl Reader {
         }
         press::read(found.able.keys().copied().collect());
         self.able = std::mem::take(&mut found.able);
+        self.sliders = std::mem::take(&mut found.sliders);
         found
     }
 
@@ -489,6 +619,42 @@ async fn number(bus: &Bus, (name, path): &Object, what: &str) -> Option<f64> {
     f64::try_from(reply.body().deserialize::<zbus::OwnedVariant>().ok()?).ok()
 }
 
+/// What a slider is set to, its least and its most.
+async fn range(bus: &Bus, object: &Object) -> Option<[f64; 3]> {
+    let (now, least, most) =
+        futures::join!(number(bus, object, "CurrentValue"), number(bus, object, "MinimumValue"), number(bus, object, "MaximumValue"));
+    let range = [now?, least?, most?];
+    (range.iter().all(|n| n.is_finite()) && range[1] < range[2]).then_some(range)
+}
+
+/// Rows, tiles and signs that a page made clickable without a button or a link.
+async fn loose(bus: &Bus, sheets: &[Sheet], front: &Front) -> Vec<(Control, u64)> {
+    let found = join_all(sheets.iter().map(|sheet| async move {
+        (search(bus, &sheet.page, roles::roles(roles::LOOSE)).await.unwrap_or_default(), sheet.scale)
+    }))
+    .await;
+    let mut seen = HashSet::new();
+    let objects: Vec<(Object, f64)> = found
+        .into_iter()
+        .flat_map(|(objects, by)| objects.into_iter().map(move |object| (object, by)))
+        .filter(|(object, _)| seen.insert(object.clone()))
+        .take(LOOSE)
+        .collect();
+    let whole = i64::from(front.bounds.width) * i64::from(front.bounds.height);
+    let all = join_all(objects.iter().map(|(object, by)| async move {
+        if !roles::made_to_click(&action(bus, object).await.ok()?) {
+            return None;
+        }
+        let (name, place) = futures::join!(title(bus, object), place(bus, object));
+        let bounds = roles::bounds(place.ok()?, *by)?;
+        let fits = i64::from(bounds.width) * i64::from(bounds.height) * LAYOUT < whole && aim::contains(&front.bounds, aim::center(&bounds));
+        let name = name.unwrap_or_default().chars().take(120).collect();
+        fits.then(|| (Control { opens: false, tick: false, text: false, name, bounds }, identity(object)))
+    }))
+    .await;
+    all.into_iter().flatten().collect()
+}
+
 /// Where the largest page is scrolled to. Its first part is as long as all of it, also where that is
 /// not seen.
 async fn page_part(bus: &Bus, sheets: &[Sheet]) -> Option<(f64, f64)> {
@@ -522,7 +688,7 @@ async fn bar_part(bus: &Bus, top: &Object) -> Option<(f64, f64)> {
 
 /// The words between the controls, and nothing at all when the program is too slow for it: half of
 /// them would look as if a click had changed the page.
-async fn words(bus: &Bus, top: &Object, sheets: &[Sheet], front: &Front, scale: f64) -> Vec<listing::Words> {
+async fn words(bus: &Bus, top: &Object, sheets: &[Sheet], front: &Front, scale: f64) -> Vec<(listing::Words, Option<String>)> {
     let wanted = roles::roles(roles::PARTS);
     let places: Vec<(&Object, f64)> = if sheets.is_empty() {
         vec![(top, scale)]
@@ -544,13 +710,16 @@ async fn words(bus: &Bus, top: &Object, sheets: &[Sheet], front: &Front, scale: 
     let all = join_all(objects.iter().map(|(object, by)| async move {
         let (role, place, name, inside) =
             futures::join!(role(bus, object), place(bus, object), title(bus, object), text(bus, object));
-        let inside = inside.map(|text| roles::words(&text)).unwrap_or_default();
-        let words = if inside.is_empty() { roles::words(&name.unwrap_or_default()) } else { inside };
+        let (inside, name) = (inside.unwrap_or_default(), name.unwrap_or_default());
+        let (words, long) = match roles::words(&inside) {
+            words if words.is_empty() => (roles::words(&name), roles::paragraph(&name)),
+            words => (words, roles::paragraph(&inside)),
+        };
         let (x, y, width, height) = place.ok()?;
         let pixels = |value: i32| (f64::from(value) * by).round() as i32;
         let bounds = Rect { x: pixels(x), y: pixels(y), width: pixels(width).max(0) as u32, height: pixels(height).max(0) as u32 };
         let fits = width > 1 && height > 1 && aim::contains(&front.bounds, aim::center(&bounds));
-        (fits && !words.is_empty()).then_some((role.ok()? == roles::WORDS, (words, bounds)))
+        (fits && !words.is_empty()).then_some((role.ok()? == roles::WORDS, ((words, bounds), long)))
     }))
     .await;
     let all: Vec<_> = all.into_iter().flatten().collect();
@@ -571,6 +740,34 @@ struct Known {
     texts: Vec<listing::Words>,
     page: Option<(f64, f64)>,
     site: Option<String>,
+    drops: listing::Drops,
+    /// What each control is, as the service calls it.
+    kinds: Vec<u32>,
+    /// The controls with a text of their own, and whether that is chosen from a list.
+    fields: Vec<(usize, Object, bool)>,
+    /// Where the sliders stand, by their place among the controls.
+    levels: HashMap<usize, f64>,
+    sliders: HashMap<u64, (Object, f64)>,
+    /// The control that has the keyboard.
+    keyboard: Option<usize>,
+    /// Nothing was left out for being too much or too slow.
+    whole: bool,
+}
+
+impl Known {
+    fn add(&mut self, control: Control, id: u64, kind: u32, on: Option<bool>) -> usize {
+        self.controls.push(control);
+        self.ids.push(id);
+        self.kinds.push(kind);
+        self.states.push(on);
+        self.controls.len() - 1
+    }
+}
+
+/// One thing that the service found.
+enum Item<'a> {
+    Control { control: Control, object: &'a Object, role: u32, states: Vec<u32> },
+    Slider { bounds: Rect, name: String, range: [f64; 3], object: &'a Object, scale: f64, held: bool },
 }
 
 type Read = Result<Known, &'static str>;
@@ -599,18 +796,31 @@ async fn read(bus: &Bus, front: &Front, files: bool, double: bool) -> zbus::Resu
     }
     let about = objects.iter().take(MOST).map(|(object, scale)| async move {
         let (role, name, place) = futures::join!(role(bus, object), title(bus, object), place(bus, object));
-        let role = role.ok()?;
-        let look = roles::may_be_text(role) || roles::may_be_on(role);
-        let states = if look { states(bus, object).await.ok()? } else { Vec::new() };
-        let on = roles::on(role, &states);
-        let found = roles::Found { role, name: name.unwrap_or_default(), states, place: place.ok()? };
-        let control = roles::control(found, *scale, files, double)?;
+        let (role, name) = (role.ok()?, name.unwrap_or_default());
         // Scrolled away, or a place that cannot be right.
-        aim::contains(&front.bounds, aim::center(&control.bounds)).then_some((control, object, role, on))
+        let seen = |bounds: &Rect| aim::contains(&front.bounds, aim::center(bounds));
+        if role == roles::SLIDER {
+            let (states, range) = futures::join!(states(bus, object), range(bus, object));
+            let bounds = roles::bounds(place.ok()?, *scale).filter(seen)?;
+            let held = roles::has(&states.ok()?, roles::FOCUSED);
+            return Some(Item::Slider { bounds, name, range: range?, object, scale: *scale, held });
+        }
+        let states = if roles::may_be_locked(role) { states(bus, object).await.ok()? } else { Vec::new() };
+        let found = roles::Found { role, name, states: states.clone(), place: place.ok()? };
+        let control = roles::control(found, *scale, files, double).filter(|control| seen(&control.bounds))?;
+        Some(Item::Control { control, object, role, states })
     });
-    let mut known = Known::default();
+    let mut known = Known { whole: objects.len() < MOST, ..Known::default() };
     let mut address = None;
-    for (control, object, role, on) in join_all(about).await.into_iter().flatten() {
+    let (mut sliders, mut boxes, mut told) = (Vec::new(), Vec::new(), 0);
+    for item in join_all(about).await.into_iter().flatten() {
+        let (control, object, role, states) = match item {
+            Item::Control { control, object, role, states } => (control, object, role, states),
+            Item::Slider { bounds, name, range, object, scale, held } => {
+                sliders.push((bounds, name, range, object, scale, held));
+                continue;
+            }
+        };
         let id = identity(object);
         if roles::pressable(role) {
             known.able.insert(id, object.clone());
@@ -618,11 +828,33 @@ async fn read(bus: &Bus, front: &Front, files: bool, double: bool) -> zbus::Resu
         if address.is_none() && roles::address(role, &control.bounds, &front.bounds) {
             address = Some(object);
         }
-        known.controls.push(control);
-        known.ids.push(id);
-        known.states.push(on);
+        if roles::picked(role, &states) {
+            known.drops.picked.push(control.bounds);
+        }
+        if roles::may_be_locked(role) {
+            told += 1;
+            if !roles::has(&states, roles::SENSITIVE) {
+                known.drops.locked.push(control.bounds);
+            }
+        }
+        let (field, unnamed) = (control.text || roles::chosen(role), control.tick && control.name.trim().is_empty());
+        let index = known.add(control, id, role, roles::on(role, &states));
+        if field {
+            known.fields.push((index, object.clone(), roles::chosen(role)));
+        }
+        if unnamed {
+            boxes.push(index);
+        }
+        if roles::has(&states, roles::FOCUSED) {
+            known.keyboard = Some(index);
+        }
+    }
+    // Some programs never say what works. Then nothing is known about it.
+    if known.drops.locked.len() * 2 > told {
+        known.drops.locked.clear();
     }
     if !listing::on() {
+        known.whole = false;
         return Ok(Ok(known));
     }
     let extra = async {
@@ -635,8 +867,38 @@ async fn read(bus: &Bus, front: &Front, files: bool, double: bool) -> zbus::Resu
             },
         )
     };
-    if let Ok((texts, page, site)) = tokio::time::timeout(EXTRA, extra).await {
-        (known.texts, known.page, known.site) = (texts, page, site);
+    match tokio::time::timeout(EXTRA, extra).await {
+        Ok((texts, page, site)) => {
+            known.whole &= texts.len() < TEXTS;
+            for (index, (words, long)) in texts.into_iter().enumerate() {
+                known.texts.push(words);
+                known.drops.long.extend(long.map(|long| (index, long)));
+            }
+            (known.page, known.site) = (page, site);
+        }
+        Err(_) => known.whole = false,
+    }
+    for index in boxes {
+        known.controls[index].name = format!("box: {}", shape::beside(&known.controls[index].bounds, &known.texts));
+    }
+    if !sheets.is_empty() {
+        let found = tokio::time::timeout(LOOSELY, loose(bus, &sheets, front)).await.unwrap_or_default();
+        for (control, id) in shape::made_clickable(&known.controls, found, &known.texts) {
+            if known.controls.len() < MOST {
+                known.add(control, id, 0, None);
+            }
+        }
+    }
+    for (bounds, name, range, object, scale, held) in sliders {
+        if let Some(control) = shape::slider(&bounds, &name, range, &known.texts) {
+            let id = identity(object);
+            let index = known.add(control, id, roles::SLIDER, None);
+            known.levels.insert(index, range[0]);
+            known.sliders.insert(id, (object.clone(), scale));
+            if held {
+                known.keyboard = Some(index);
+            }
+        }
     }
     Ok(Ok(known))
 }

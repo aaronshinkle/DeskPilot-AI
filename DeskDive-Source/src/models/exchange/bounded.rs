@@ -164,6 +164,8 @@ const WORDY: usize = 4000;
 struct Bounds {
     words: usize,
     silence: std::time::Duration,
+    /// Thinking without a word or a step.
+    thinks: std::time::Duration,
     /// The third time it is what the user wants: the same line a hundred times.
     repeats: bool,
 }
@@ -173,6 +175,15 @@ struct Bounds {
 fn silence(slowest: std::time::Duration, answers: u32) -> std::time::Duration {
     const LEAST: std::time::Duration = std::time::Duration::from_secs(12);
     if answers < 3 { std::time::Duration::MAX } else { LEAST.max(slowest * 5) }
+}
+
+/// After steps without progress the AI may think harder for one answer. Now and then it then thinks
+/// until its time is up, a whole minute, and asked again it answers in two seconds. A careful answer
+/// took up to ten seconds in the everyday tasks. An AI that is slow anyway gets its time. Measured by
+/// all answers together: one that was slow had stretched the limit to 46 seconds.
+/// `other`: another model has taken over, which those answers say nothing about.
+fn thinks(all: std::time::Duration, answers: u32, other: bool) -> std::time::Duration {
+    if answers < 3 { std::time::Duration::MAX } else { std::time::Duration::from_secs(if other { 45 } else { 15 }).max(all * 8 / answers) }
 }
 
 /// The end of a step is written again and again: the same few signs, or the same piece.
@@ -273,6 +284,24 @@ fn going_round(text: &str) -> bool {
     last().count() == LINES && last().filter(empty).count() * 2 >= LINES
 }
 
+/// It says the same few sentences over and over. One such answer went on for a whole minute and
+/// 180,000 characters. Of 13,600 recorded answers the longest other one had 3,400.
+fn says_again(text: &str) -> bool {
+    const LONG: usize = 6000;
+    const LAST: usize = 24;
+    if text.len() < LONG {
+        return false;
+    }
+    let mut said = std::collections::HashSet::new();
+    let again: Vec<bool> = text
+        .split_inclusive(['.', '!', '?', '\n'])
+        .map(|part| part.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ").to_lowercase())
+        .filter(|part| part.len() >= 4)
+        .map(|part| !said.insert(part))
+        .collect();
+    again.len() >= LAST && again[again.len() - LAST..].iter().filter(|again| **again).count() * 4 >= LAST
+}
+
 pub(in crate::models) struct Assistant {
     pub text: String,
     pub calls: Vec<Call>,
@@ -284,6 +313,11 @@ pub(in crate::models) trait Codec: Clone + Send + Sync + 'static {
     const CHAT: bool = false;
     fn drain_usage(&self) -> bool {
         true
+    }
+
+    /// Whether another model than the chosen one answers now.
+    fn other(&self) -> bool {
+        false
     }
 
     /// Learns how an action went before the next request is made.
@@ -398,6 +432,8 @@ struct Transcript {
     done: Vec<Did>,
     /// How long this AI has needed at most, and for how many answers.
     slowest: std::time::Duration,
+    /// The time of all answers together.
+    all: std::time::Duration,
     answers: u32,
 }
 
@@ -585,6 +621,8 @@ impl<C: Codec> Client<C> {
         let mut reply = C::Reply::default();
         let mut completed = false;
         let mut looked = 0;
+        let mut read = 0;
+        let mut asked = None;
         while let Some(record) = tokio::time::timeout(bounds.silence, wire.next()).await.unwrap_or_else(|_| {
             crate::diary::network(format!("The AI service sent nothing for {} s in the middle of an answer.", bounds.silence.as_secs()));
             Err(ModelError::DeadlineExceeded.into())
@@ -610,7 +648,21 @@ impl<C: Codec> Client<C> {
                     return Err(ModelError::DeadlineExceeded.into());
                 }
             }
+            let said = C::text(&reply);
+            if !completed && !bounds.repeats && said.len() > read + 400 {
+                read = said.len();
+                if says_again(said) {
+                    crate::diary::note(format!("The AI says the same sentences again and again, after {read} characters."));
+                    return Err(ModelError::DeadlineExceeded.into());
+                }
+            }
             let step = C::step(&reply);
+            let since = *asked.get_or_insert_with(Instant::now);
+            // Only here a step can be seen while it is written, and a long text takes its time.
+            if C::CHAT && !completed && step.is_empty() && C::text(&reply).is_empty() && since.elapsed() >= bounds.thinks {
+                crate::diary::note(format!("The AI only thought for {} s, without a word or a step.", bounds.thinks.as_secs()));
+                return Err(ModelError::DeadlineExceeded.into());
+            }
             if !completed && step.len() > looked + 400 {
                 looked = step.len();
                 if !bounds.repeats && runs_on(step) {
@@ -788,6 +840,7 @@ impl<C: Codec> Client<C> {
                         repeats: talked >= TALKED,
                         words: if history.lively > 0 && talked == 0 { WORDY } else { usize::MAX },
                         silence: if talked < TALKED && !history.messages.is_empty() { silence(history.slowest, history.answers) } else { std::time::Duration::MAX },
+                        thinks: if talked < TALKED && !history.messages.is_empty() { thinks(history.all, history.answers, self.codec.other()) } else { std::time::Duration::MAX },
                     },
                     events,
                 );
@@ -877,6 +930,7 @@ impl<C: Codec> Client<C> {
             };
             (dropped, trouble) = (0, None);
             history.slowest = history.slowest.max(began.elapsed());
+            history.all += began.elapsed();
             history.answers += 1;
             let mut ids = HashSet::new();
             if reply
@@ -1154,13 +1208,12 @@ impl<C: Codec> Brain for Client<C> {
                         if let Some(note) = note {
                             client.codec.attach_list(&mut turn, note);
                         }
-                        for cue in moving.iter().filter(|one| one.cue) {
+                        for cue in moving.iter().filter(|one| one.cue && keeps_pictures()) {
                             let label = format!("[picture of second {:.1}, when a voice began]", (now - cue.age).max(0.0));
                             kept.push((label, media::jpeg(cue.frame.clone(), SMALL).await?));
                         }
-                        kept.push((format!("[picture of second {now:.1}]"), media::jpeg(o.frame.clone(), SMALL).await?));
-                        if !keeps_pictures() {
-                            kept.clear();
+                        if keeps_pictures() {
+                            kept.push((format!("[picture of second {now:.1}]"), media::jpeg(o.frame.clone(), SMALL).await?));
                         }
                     }
                     if !moving.is_empty() {
@@ -1219,9 +1272,19 @@ mod tests {
         assert!(runs_on(&"{\"wait\":{\"ms\":10}},".repeat(90)));
         let text: String = (0..900).map(|n| format!("{n} ")).collect();
         assert!(!runs_on(&text) && !runs_on("aaaa"));
+        // The same few sentences, among others that are new. A long answer, a list and a table are fine.
+        let round = |n: usize| format!("Let me look at message {n} once more. Let me do it. I'll scroll down over the list. OK. ");
+        assert!(says_again(&(0..90).map(round).collect::<String>()));
+        assert!(!says_again(&(0..20).map(round).collect::<String>()), "too short to tell");
+        let essay: String = (0..400).map(|n| format!("Sentence number {n} says something new. ")).collect();
+        let table: String = (0..400).map(|n| format!("Row {n} | yes | 12.50 |\n")).collect();
+        assert!(!says_again(&essay) && !says_again(&table));
         let secs = std::time::Duration::from_secs;
         assert_eq!(silence(secs(1), 2), std::time::Duration::MAX);
         assert_eq!((silence(secs(1), 3), silence(secs(20), 9)), (secs(12), secs(100)));
+        assert_eq!(thinks(secs(1), 2, false), std::time::Duration::MAX);
+        // A quick AI with one slow answer among them, and one that always needs ten seconds.
+        assert_eq!((thinks(secs(35), 20, false), thinks(secs(90), 9, false), thinks(secs(35), 20, true)), (secs(15), secs(80), secs(45)));
     }
 
     #[test]

@@ -128,6 +128,11 @@ pub fn friendly(error: &str) -> String {
     if has(&["HTTP request failed", "HTTP stream interrupted", "Cannot reach", "DNS lookup"]) {
         return "The connection to the AI failed for 5 minutes. Check the internet connection, then press Resume or run the task again.".into();
     }
+    // What Codex says about the plan is clear already.
+    let plan = ["The Codex limit of your ChatGPT plan", "Codex is not signed in to ChatGPT", "Your ChatGPT plan does not offer"];
+    if let Some(at) = plan.iter().find_map(|text| error.find(text)) {
+        return error[at..].into();
+    }
     if has(&["HTTP 401", "HTTP 403"]) {
         return "The AI service did not accept the API key. Check it with the API Keys button.".into();
     }
@@ -299,6 +304,7 @@ mod tests {
         assert!(friendly("Model returned HTTP 401 Unauthorized").contains("API key"));
         assert!(friendly("HTTP 503 Service Unavailable").contains("another model"));
         assert_eq!(friendly("Something else"), "Something else");
+        assert_eq!(friendly("Model returned HTTP 401: Codex is not signed in to ChatGPT. Open it."), "Codex is not signed in to ChatGPT. Open it.");
         assert_eq!(short("abcdef", 3), "abc\u{2026}");
         assert_eq!(short("abc", 3), "abc");
     }

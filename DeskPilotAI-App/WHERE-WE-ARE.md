@@ -1,6 +1,6 @@
 # DeskPilot AI: where we are, and how it compares with Hover
 
-Version 0.7.0.64, 27 December 2026. The short sheet. How everything works is in `HANDOFF.md`, finding a fault is in `DEBUGGING.md`.
+Version 0.7.0.68, 27 December 2026. The short sheet. How everything works is in `HANDOFF.md`, finding a fault is in `DEBUGGING.md`.
 
 ## In short
 
@@ -77,6 +77,14 @@ The owner then ran 0.7.0.30 on the course website that had given the most troubl
 0.7.0.41: a search through the whole program for faults. About 15 small ones are fixed, none was serious (section 5ab).
 
 0.7.0.43: clearer voice task boundaries, spoken repeat, same-control click warnings and stop diagnostics.
+
+0.7.0.68: clicks of one answer follow each other sooner, one source for Windows and Linux (HANDOFF.md, section 5aw).
+
+0.7.0.67: tables on web pages are read and their rows can be clicked by number, several entries are read with one answer, shorter waits (HANDOFF.md, section 5av).
+
+0.7.0.66: a confirmation counts although something moves on the page, and the faults that two outside reviews found (HANDOFF.md, section 5au).
+
+0.7.0.65: shorter waits after clicks, half hidden rows, calendar events, and six safety fixes from an outside review (HANDOFF.md, section 5at).
 
 0.7.0.64: sliders with their value, disabled controls, switches with a name, ticked boxes out of sight, longer circles, tick boxes with "send" do not ask any more (HANDOFF.md, section 5as).
 

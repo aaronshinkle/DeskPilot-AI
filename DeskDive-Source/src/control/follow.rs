@@ -19,6 +19,8 @@ const FEW: usize = 24;
 const RESTING: f32 = 0.02;
 const REST: Duration = Duration::from_millis(1000);
 const POLL: Duration = Duration::from_millis(60);
+/// So long a picture counts as taken now.
+const FRESH: Duration = Duration::from_millis(40);
 
 /// The last click was not made because its target was gone. A film or an advert that never rests
 /// must not keep the model from clicking for good.
@@ -192,7 +194,7 @@ impl Piece<'_> {
 }
 
 impl Work {
-    async fn look(&self) -> Result<Observation, ControlError> {
+    pub(super) async fn look(&self) -> Result<Observation, ControlError> {
         self.wait(self.desktop.observe_passive(self.capture_request.clone())).await
     }
 
@@ -358,7 +360,12 @@ impl Work {
         if arrived && id.is_some() {
             self.desktop.look_at_controls();
         }
-        let mut now = self.look().await?;
+        // Before the mouse sets out, the look that was just taken for this step is as good as another.
+        let fresh = self.fresh.take().filter(|look| !arrived && look.captured_at.elapsed() < FRESH);
+        let mut now = match fresh {
+            Some(look) => look,
+            None => self.look().await?,
+        };
         self.looks.push(now.clone());
         let frames = |o: &Observation| (o.frame.dimensions(), (o.bounds.width, o.bounds.height));
         if now.bounds != seen.bounds || frames(&now) != frames(&seen) || frames(&now).0 != frames(&now).1 {
