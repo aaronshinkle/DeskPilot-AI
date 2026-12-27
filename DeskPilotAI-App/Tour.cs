@@ -40,6 +40,10 @@ internal static class TourText {
 2. Sign up there, add a little credit and create a key.
 3. Paste the key into the API Keys window and save it.
 One OpenRouter key works for every model in the list. You can also use keys from OpenAI, Anthropic, Google, xAI, DeepSeek or Mistral.
+# What is there already
+At the first start DeskPilot looks for the ChatGPT app, Ollama, Claude Code and saved keys, and offers what it can use. **API Keys** shows the same later. Claude always needs an Anthropic API key, because a Claude plan may not be used by other programs.
+# With Ollama, free and private
+Models in Ollama run on your own PC, and no picture leaves it. DeskPilot can use those that see pictures and use tools. They are slower and make more mistakes than the big ones.
 # With a ChatGPT plan instead
 If the ChatGPT app for Windows is installed and signed in, open **API Keys** and click **Use it** next to ChatGPT plan. No key is needed. Tasks then count towards the same limit as your work in Codex.
 # Good to know
@@ -57,7 +61,7 @@ If the ChatGPT app for Windows is installed and signed in, open **API Keys** and
 > Open the default web browser and search for today's weather forecast.
 The first one only looks at the screen, so it is the safest way to check that your key works.
 # If it asks you something
-Sometimes the AI stops and needs you, for example at a sign-in page. Do that part yourself, or change the task, and run it again."},
+Sometimes the AI needs you, for example at a sign-in page. A card at the pill then says **Your turn**. Do that part yourself and click **Ready**, and it looks at the screen and goes on. **Skip** goes on without that part, **Stop** leaves it."},
   new TourPage{Group="START HERE",Title="How to stop it",Where="Run",Text=@"Learn this before you give it anything important. Each of these ends the task:
 |Stop button|On the pill, and in the main window. There, the red Emergency Stop takes the place of Run Task while a task runs|
 |Shift+Space|The easy one. Works in any window: press Shift, then Space. The same keys also start a task|
@@ -100,8 +104,8 @@ You can move or click the mouse while a task runs and it carries on. But you sha
 # In Voice Mode
 The moving bars show how loud it hears you. The microphone turns listening off and on: with a **slash and the word MUTED**, it does not listen.
 Don't want the pill? Untick **Show HUD Pill** in the main window."},
-  new TourPage{Group="EVERY DAY",Title="Voice Mode",Where="RdoVoiceMode",Text=@"1. Click **Voice Mode**, or the microphone on the pill. Begin with what to do: open, go to, find, search for, click, write, show me. Other talk in the room is ignored. To ask anything else, say ""DeskPilot"" first.
-2. Wait until it says Listening. Then speak normally.
+  new TourPage{Group="EVERY DAY",Title="Voice Mode",Where="RdoVoiceMode",Text=@"1. Click **Voice Mode**, or the microphone on the pill. Begin with what to do: open, go to, find, search for, click, write, show me. Other talk in the room is ignored: a card at the pill then shows what was heard, and **Do it** there takes it as an instruction. To ask anything else, say ""DeskPilot"" first.
+2. Speak as soon as it says Listening. If the speech model is still loading, your words are kept.
 3. Pause when you are finished. It starts after about a second and a half of silence.
 The voice shortcut starts a spoken task from any window. It is Ctrl+Alt+Space, or Ctrl+Alt+V if another program already uses that. The bottom right corner of the main window shows yours.
 # Four ways to understand you
@@ -117,6 +121,11 @@ With the first three, your voice never leaves this PC. If it keeps getting a nam
 * Say website names clearly, with the ending: ""go to drudgereport dot com"".
 * Background noise is ignored while a task runs.
 * You can add to a task or correct it while it runs, and refer to what you asked before: ""keep going"", ""no, the other one"".
+* **Pause this** or **stop the video** pauses what plays, without asking the AI. **Play it again** goes on with it.
+* **Turn it up**, **turn it down a little**, **mute** and **set the volume to 40 percent** change the volume of Windows at once.
+* **Undo that** takes back what it just typed or scrolled. A click cannot be taken back that way.
+* **Hear PC sound** in Quick Config lets the AI read what a video or a page says. It is off until you turn it on.
+* If it is about to do the wrong thing, say **don't** or **wait**. It holds the next click until you have finished your sentence.
 * Untick **Speak replies** if you don't want answers read aloud."},
   new TourPage{Group="EVERY DAY",Title="Instant commands",Where="Task",Text=@"Some short commands don't need the AI. DeskPilot does them at once, and they are free. Type or say one **on its own**:
 |scroll down, scroll up|Also ""scroll down 10""|
@@ -152,9 +161,10 @@ Do the same task with two models, then open the **Scoreboard**. It shows how man
 |Fastest + fast lane|Also asks for the quickest server and the paid fast lane, where there is one. It can cost about double.|
 |Balanced|Thinks a little. Try it if a model makes careless mistakes.|
 |Careful|The model decides. The slowest.|
-With the two fastest settings, the AI may also send up to three steps at once (up to ten with **Quick clicks**), such as click a box, type, press Enter. DeskPilot still checks each step before it does the next one.
+With the two fastest settings, the AI may also send up to three steps at once (up to ten with **Quick clicks**), such as click a box, type, press Enter. DeskPilot still checks each step before it does the next one. A form may be filled in with up to ten steps at once, and that stops as soon as another window comes to the front.
 # When it gets stuck
 Under **If stuck** you can choose a stronger model. It takes over after three steps without any effect and hands back when things work again. It uses the same service and key, and costs more for those steps.
+Under **If no answer** you can choose a backup. It goes on with the task when your model does not answer three times in a row. It is off until you pick one, because it has its own price.
 # What else helps
 * Choose a fast model. This matters more than anything else.
 * Give the web address, so it does not have to search.
@@ -193,6 +203,9 @@ A skill is a name plus steps. Write it once, then ask for it by name, typed or s
 3. Write the steps, the way you would explain them to a new coworker.
 4. Fill in the apps box if the skill is only for certain programs. Then it goes along only when it fits.
 5. Click **Save**.
+# Skill files
+**Export** saves a skill as a SKILL.md file, a plain text form that other AI programs use as well. **Import** reads one. **Open Folder** shows the skills folder: put a folder with a SKILL.md file in it, and the skill is used when your task names it or fits its description.
+! Only use skill files that you trust, and read them first. The AI follows their steps.
 ! These notes are sent to the AI service with your tasks. Never put passwords, card numbers or other secrets in them."},
   new TourPage{Group="DO MORE",Title="Teach it by showing",Where="BtnTeach",Text=@"Instead of writing a skill, you can do the task once and let the AI write it.
 1. Click **Teach a Skill**, here or on the pill.
@@ -223,6 +236,15 @@ Click **Repeat** on the pill while a task runs to keep doing it. Click it again 
 * three rounds in a row fail.
 Stop, Shift+Space, Escape and the emergency keys end all of it.
 ! Watch the first two or three rounds. A small mistake that is repeated 100 times is a big one."},
+  new TourPage{Group="DO MORE",Title="Tasks at a set time",Where="BtnSchedule",Press="BtnSchedule",Label="Open Schedule",Text=@"Let DeskPilot do something by itself, for example every weekday at 8.
+1. Click **Schedule**.
+2. Write the task, or name a skill: ""do my morning setup"".
+3. Tick the days, type the time and click **Add**.
+# When the time comes
+* A card at the pill counts down 10 seconds. **Skip** leaves it out for today.
+* DeskPilot must be open, and the PC on and unlocked. Nothing runs in the background.
+* If another task runs, the PC is locked or you are typing a task, it waits up to 30 minutes. After that it is left out for the day, and the console says so.
+! It uses your mouse and keyboard at that time, and costs as much as any other task. Try the task by hand first."},
   new TourPage{Group="DO MORE",Title="Presets and earlier prompts",Where="PnlPresets",Press="BtnEditPresets",Label="Edit presets",Text=@"# Presets
 The chips under the prompt box hold tasks you use often. Click one to put it in the box.
 * **+ Save Prompt** makes a chip from what is in the box now.
@@ -258,7 +280,7 @@ It compares your models: finished tasks, clicks that landed, seconds per step an
   new TourPage{Group="STAY SAFE",Title="What it does without asking",Text=@"DeskPilot is set up to work without interrupting you, so it asks very little.
 |It does not ask|Clicking, typing, pressing Enter, opening programs and websites|
 |It usually asks|Delete, Ctrl+Enter, Alt+F4, typed system commands, and buttons such as Send or Buy|
-It asks before it presses a button that buys, pays, orders, sends or deletes. Then a card with **Confirm** and **Cancel** appears. You have 60 seconds. After that, the step is not done.
+It asks before it presses a button that buys, pays, orders, sends or deletes, and before one that gives a website your account, such as **Continue as** or **Sign in with Google**. Then a card with **Confirm** and **Cancel** appears. You have 60 seconds. After that, the step is not done.
 ! Enter can send a message or a form, and DeskPilot does not ask first. If something must not be sent, say so: ""type the reply but do not send it"".
 # Use your own judgment for
 * Money, orders and bank accounts.

@@ -105,6 +105,12 @@ pub struct Harness {
     pub no_effect: AtomicBool,
     pub windows: Mutex<Option<Vec<deskdive::desktop::FocusCandidate>>>,
     pub brought_forward: Mutex<Vec<String>>,
+    pub playing: AtomicBool,
+    /// Knows only the last 16 numbered pictures, as Windows does.
+    pub remembers: AtomicBool,
+    pub looks: std::sync::atomic::AtomicUsize,
+    /// Does not know the picture of the next step.
+    pub forgets: AtomicBool,
     pub scenes: Mutex<Vec<Scene>>,
     pub trace: Mutex<Vec<&'static str>>,
 }
@@ -211,9 +217,32 @@ impl DesktopBackend for Harness {
     ) -> BoxFuture<'_, Result<Option<Vec<deskdive::desktop::FocusCandidate>>, DesktopError>> {
         Box::pin(async { Ok(self.windows.lock().unwrap().clone()) })
     }
+    fn media(&self, media: deskdive::desktop::Media, only_ask: bool) -> BoxFuture<'_, Result<bool, DesktopError>> {
+        if !matches!(media, deskdive::desktop::Media::Pause | deskdive::desktop::Media::Play) {
+            return Box::pin(async { Ok(true) });
+        }
+        let playing = self.playing.load(Ordering::Relaxed);
+        let fits = playing == (media == deskdive::desktop::Media::Pause);
+        if fits && !only_ask {
+            self.playing.store(!playing, Ordering::Relaxed);
+        }
+        Box::pin(async move { Ok(fits) })
+    }
     fn focus_window_by_id(&self, id: &str) -> BoxFuture<'_, Result<bool, DesktopError>> {
         self.brought_forward.lock().unwrap().push(id.into());
         Box::pin(async { Ok(true) })
+    }
+    fn observe_passive(&self, request: CaptureRequest) -> BoxFuture<'_, Result<Observation, DesktopError>> {
+        Box::pin(async move {
+            let mut look = self.observe(request).await?;
+            if self.remembers.load(Ordering::Relaxed) {
+                // As on Windows: a look gets no number.
+                self.captures.fetch_sub(1, Ordering::Relaxed);
+                self.looks.fetch_add(1, Ordering::Relaxed);
+                look.observation_id = 0;
+            }
+            Ok(look)
+        })
     }
     fn observe(&self, request: CaptureRequest) -> BoxFuture<'_, Result<Observation, DesktopError>> {
         Box::pin(async move {
@@ -275,6 +304,12 @@ impl DesktopBackend for Harness {
                 return Err(DesktopError::Cancelled);
             }
             self.tokens.lock().unwrap().push(token.clone());
+            if self.forgets.swap(false, Ordering::Relaxed)
+                || (self.remembers.load(Ordering::Relaxed)
+                    && observation_id + 16 <= self.captures.load(Ordering::Relaxed))
+            {
+                return Err(DesktopError::StaleObservation(observation_id));
+            }
             if matches!(&primitive, Primitive::Text(text) if text == "slow") {
                 self.log("holding");
                 token.cancelled().await;

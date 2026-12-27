@@ -31,6 +31,47 @@ fn told(io: &Harness, text: &str) -> bool {
     io.brain_inputs.lock().unwrap().iter().any(|input| matches!(input, BrainInput::Text(t) if t.contains(text)))
 }
 
+/// "Pause this" is done by Windows, and a click waits while the user takes something back.
+async fn paused_and_held(io: &Arc<Harness>, control: &deskdive::control::ControlHandle) {
+    let brains = || io.brains.lock().unwrap().last().unwrap().1.clone();
+    io.playing.store(true, std::sync::atomic::Ordering::Relaxed);
+    said(io, "Pause this.");
+    soon("the video", || !io.playing.load(std::sync::atomic::Ordering::Relaxed)).await;
+    assert!(!told(io, "Pause this"));
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    // It was paused here, so "play it again" is meant for it.
+    said(io, "Play it again.");
+    soon("the video again", || io.playing.load(std::sync::atomic::Ordering::Relaxed)).await;
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    said(io, "Pause it.");
+    soon("the second pause", || !io.playing.load(std::sync::atomic::Ordering::Relaxed)).await;
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    // Nothing plays any more: now it is a question for the model.
+    said(io, "Pause that video.");
+    soon("the model", || told(io, "Pause that video")).await;
+    let step = |text: &str| Update::Ready(Action::Text(text.into()));
+    let status = control.status().await.unwrap();
+    let done = io.applied.lock().unwrap().len();
+    brains().unbounded_send(BrainEvent::Update { envelope: envelope(&status), update: step("first") }).unwrap();
+    soon("a step", || io.applied.lock().unwrap().len() > done).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // As when the first words are heard. Judging them takes a second on a real PC.
+    deskdive::control::hold();
+    let done = io.applied.lock().unwrap().len();
+    let status = control.status().await.unwrap();
+    brains().unbounded_send(BrainEvent::Update { envelope: envelope(&status), update: step("unwanted") }).unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(io.applied.lock().unwrap().len(), done, "the step did not wait");
+    said(io, "Actually, don't hit continuous, Robin. Just");
+    soon("the correction", || told(io, "don't hit continuous")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(io.applied.lock().unwrap().len(), done, "it went on although the user took it back");
+    // The next step does not wait any more.
+    let status = control.status().await.unwrap();
+    brains().unbounded_send(BrainEvent::Update { envelope: envelope(&status), update: step("wanted") }).unwrap();
+    soon("the next step", || io.applied.lock().unwrap().len() > done).await;
+}
+
 #[tokio::test]
 async fn a_correction_during_a_task_reaches_the_model_and_talk_does_not() {
     let _voice = ModeLease::acquire(true).unwrap();
@@ -82,5 +123,6 @@ async fn a_correction_during_a_task_reaches_the_model_and_talk_does_not() {
         soon(correction, || told(&io, correction)).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    paused_and_held(&io, &control).await;
     control.stop().await.unwrap();
 }

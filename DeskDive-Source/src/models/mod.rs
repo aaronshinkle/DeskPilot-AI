@@ -30,6 +30,7 @@ pub use catalog::{
     VerificationPlan, WireProtocol,
 };
 pub use describe::DescribePart;
+pub(crate) use brain::tools::WINDOWS;
 pub use decider::{
     AddressabilityVerdict, ConditionInput, ConditionVerdict, Decider, LocalDecider, NoopDecider,
     RerankInput, RerankVerdict, RiskEscalation, RiskInput, VerifyFramesInput,

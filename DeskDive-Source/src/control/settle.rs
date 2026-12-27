@@ -15,6 +15,184 @@ const LOADING: Duration = Duration::from_millis(1200);
 /// A tick or a dot that appeared where it was clicked is the whole effect once it stays like this.
 const TICKED: Duration = Duration::from_millis(120);
 
+/// The model needs more than a second for its answer. It may begin with a picture that is almost
+/// at rest: before a step is done, the screen is compared with that picture once more.
+const NEARLY: Duration = Duration::from_millis(120);
+
+/// The picture the model got early, and the session it belongs to. Only the step after it is checked, so nothing that never rests
+/// can hold up a task.
+static EARLY: std::sync::Mutex<Option<(String, Observation)>> = std::sync::Mutex::new(None);
+
+fn early() -> std::sync::MutexGuard<'static, Option<(String, Observation)>> {
+    EARLY.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
+/// `DESKPILOT_AHEAD=0` waits as before, to compare the two.
+pub(super) fn ahead() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("DESKPILOT_AHEAD").map_or(true, |value| value != "0"));
+    *ON
+}
+
+/// Whether the model planned on a picture that was taken early and is not true any more. A screen
+/// that never rests is no reason to refuse: the next picture would be just as old.
+pub(super) fn outdated(session: &str, now: &Observation, step: &Update) -> bool {
+    let Some((_, seen)) = early().take_if(|(owner, _)| owner == session) else {
+        return false;
+    };
+    let moves = moved(&seen, now) >= LARGE;
+    stirs(session, now, moves, false);
+    moves && !(quick(step) && (live(session) || crate::desktop::holding()))
+}
+
+/// Steps of a game. What is typed, and keys that send or erase, go to whatever has the focus, so
+/// these need a true picture also on a screen that keeps moving.
+fn quick(step: &Update) -> bool {
+    match step {
+        Update::Ready(Action::Key { chord }) => !chord.iter().any(|key| {
+            ["enter", "return", "kp_enter", "delete", "del", "backspace"].contains(&key.to_lowercase().as_str())
+        }),
+        Update::Ready(Action::Text(_)) | Update::SemanticAction { .. } => false,
+        _ => true,
+    }
+}
+
+/// Whether the screen kept moving by itself while the model thought, for its last few steps. A page
+/// that loads does that once. A game or a film does it every time.
+#[derive(Default)]
+struct Live {
+    session: String,
+    /// The window and its title. A title may count something.
+    place: String,
+    steps: std::collections::VecDeque<Stir>,
+    /// When it last was live here. A game rests between two levels and goes on.
+    was: Option<Instant>,
+}
+
+#[derive(Clone, Copy)]
+struct Stir {
+    at: Instant,
+    moves: bool,
+    /// Seen while waiting after the step before. The look at the next step says it better.
+    waiting: bool,
+}
+
+fn place(now: &Observation) -> String {
+    let window = now.active_window.as_ref();
+    window.map(|w| format!("{} {}", w.id, w.title.replace(|c: char| c.is_ascii_digit(), ""))).unwrap_or_default()
+}
+
+impl Live {
+    const STEPS: usize = 6;
+    const OFTEN: usize = 3;
+    /// What moved longer ago says nothing about now.
+    const FRESH: Duration = Duration::from_secs(45);
+    /// So long, one move is enough for a place that was live before.
+    const KNOWN: Duration = Duration::from_secs(120);
+
+    fn note(&mut self, session: &str, place: &str, moves: bool, waiting: bool) {
+        if self.session != session || self.place != place {
+            *self = Self { session: session.into(), place: place.into(), ..Self::default() };
+        }
+        // One step counts once.
+        if !waiting && self.steps.back().is_some_and(|last| last.waiting) {
+            self.steps.pop_back();
+        }
+        if self.steps.len() == Self::STEPS {
+            self.steps.pop_front();
+        }
+        self.steps.push_back(Stir { at: Instant::now(), moves, waiting });
+        if self.is() {
+            self.was = Some(Instant::now());
+        }
+    }
+
+    fn is(&self) -> bool {
+        let often = if self.was.is_some_and(|at| at.elapsed() < Self::KNOWN) { 1 } else { Self::OFTEN };
+        self.steps.iter().filter(|stir| stir.moves && stir.at.elapsed() < Self::FRESH).count() >= often
+    }
+}
+
+static LIVE: std::sync::Mutex<Option<Live>> = std::sync::Mutex::new(None);
+
+fn living() -> std::sync::MutexGuard<'static, Option<Live>> {
+    LIVE.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
+pub(super) fn stirs(session: &str, now: &Observation, moves: bool, waiting: bool) {
+    let mut living = living();
+    let state = living.get_or_insert_default();
+    let was = state.session == session && state.is();
+    state.note(session, &place(now), moves, waiting);
+    if !was && state.is() {
+        crate::diary::note("The screen keeps moving by itself. Steps are not held back for that now.");
+    }
+}
+
+pub(super) fn live(session: &str) -> bool {
+    living().as_ref().is_some_and(|state| state.session == session && state.is())
+}
+
+/// The same for whichever session was the last one.
+pub(super) fn any_live() -> bool {
+    living().as_ref().is_some_and(Live::is)
+}
+
+pub(super) fn forget() {
+    *living() = None;
+}
+
+/// A film goes on in one place, a page that loads fills one place after the other.
+#[derive(Default)]
+struct Film {
+    pairs: std::collections::VecDeque<Vec<bool>>,
+}
+
+impl Film {
+    const PAIRS: usize = 6;
+
+    fn sees(&mut self, a: &Observation, b: &Observation) -> bool {
+        if a.frame.dimensions() != b.frame.dimensions() {
+            self.pairs.clear();
+            return false;
+        }
+        self.pairs.push_back(blocks().map(|(row, col)| differ(a, b, row, col)).collect());
+        if self.pairs.len() > Self::PAIRS {
+            self.pairs.pop_front();
+        }
+        self.plays()
+    }
+
+    fn plays(&self) -> bool {
+        const LEAST: usize = 6;
+        const WHOLE: f32 = 0.9;
+        let count = |pair: &Vec<bool>| pair.iter().filter(|moves| **moves).count();
+        let all = (GRID.0 * GRID.1) as usize;
+        if self.pairs.len() < Self::PAIRS || self.pairs.iter().any(|pair| count(pair) < LEAST) {
+            return false;
+        }
+        // The first half shows where it plays. Nothing new may move outside of that.
+        let (first, second) = self.pairs.iter().enumerate().fold((vec![false; all], vec![false; all]), |mut halves, (i, pair)| {
+            let half = if i < Self::PAIRS / 2 { &mut halves.0 } else { &mut halves.1 };
+            half.iter_mut().zip(pair).for_each(|(a, b)| *a |= b);
+            halves
+        });
+        let known = count(&first);
+        let new = first.iter().zip(&second).filter(|(a, b)| !**a && **b).count();
+        (known as f32) < WHOLE * all as f32 && new * 5 <= known
+    }
+}
+
+fn differ(a: &Observation, b: &Observation, row: u32, col: u32) -> bool {
+    points(a.frame.dimensions(), row, col)
+        .filter(|&(x, y)| {
+            let (p, q) = (a.frame.get_pixel(x, y), b.frame.get_pixel(x, y));
+            (0..3).any(|c| p[c].abs_diff(q[c]) > 24)
+        })
+        .nth(1)
+        .is_some()
+}
+
 /// How long to wait, all measured from the end of the action except `calm`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Patience {
@@ -27,6 +205,9 @@ pub(super) struct Patience {
     /// Films and animations never stop.
     cap: Duration,
 }
+
+/// For a page to begin to show after Enter.
+const COMING: Duration = Duration::from_millis(1500);
 
 impl Patience {
     const fn new(still: u64, small: u64, calm: u64, cap: u64) -> Self {
@@ -45,6 +226,10 @@ impl Patience {
     pub(super) const OPENS: Self = Self::PAGE;
     const QUICK: Self = Self::new(400, 200, 200, 1200);
     const TYPED: Self = Self::new(150, 100, 200, 800);
+    /// With the button held, what is followed goes on moving: the next picture must come soon.
+    const HELD: Self = Self::new(80, 60, 60, 250);
+    /// The screen never rests, so waiting for that only makes the picture late.
+    const LIVE: Self = Self::new(250, 160, 120, 500);
 
     pub fn of(update: &Update) -> Self {
         match update {
@@ -60,6 +245,9 @@ impl Patience {
             {
                 Self::ENTER
             }
+            Update::Ready(Action::Click { count: FOLLOW.., .. }) => Self::HELD,
+            Update::Ready(Action::Key { .. } | Action::Drag { .. }) if any_live() => Self::LIVE,
+            Update::Ready(Action::Move { .. }) if crate::desktop::holding() => Self::HELD,
             Update::Ready(Action::Text(text)) if text.ends_with('\n') => Self::ENTER,
             Update::Ready(Action::Text(_) | Action::Move { .. }) => Self::TYPED,
             Update::Ready(Action::Key { .. } | Action::Scroll { .. }) => Self::QUICK,
@@ -212,13 +400,27 @@ impl Work {
         since: Instant,
         clicked: Option<(i32, i32)>,
     ) -> Option<(Observation, bool)> {
-        let patience = self.settle?;
+        let mut patience = self.settle?;
         let (mut first, mut most, mut looks) = (None, 0f32, 0);
         let mut last: Option<Observation> = None;
         let mut large: Option<Instant> = None;
+        // How often much changed in quick succession. A slow animation does that, and after a click
+        // it must not count as the new page just because it rests for a moment. A page that loads
+        // may be empty for a while and then full.
+        let mut bursts = 0;
         let mut small = false;
         let mut ticked: Option<Instant> = None;
         let was_empty = before.is_none_or(empty);
+        let mut film = Film::default();
+        early().take_if(|(owner, _)| *owner == self.ctx.session_id);
+        // Opening a page or a program takes its time, and typing is quick already.
+        let ahead = self.ahead && matches!(patience, Patience::CLICK | Patience::ENTER | Patience::QUICK);
+        // Enter in a browser mostly opens a page. Until it comes only the address bar changes.
+        if patience == Patience::ENTER
+            && before.is_some_and(|before| super::instant::is_browser(before.active_window.as_ref()))
+        {
+            patience.small = COMING;
+        }
         loop {
             let look = self.desktop.observe_passive(self.capture_request.clone());
             let frame = self.wait(look).await.ok()?;
@@ -232,8 +434,10 @@ impl Work {
             }
             let stirred = last.as_ref().is_some_and(|last| moved(last, &frame) >= LARGE);
             if stirred || (large.is_none() && part >= LARGE) {
+                bursts = if large.is_some_and(|at| now <= at + patience.calm) { bursts + 1 } else { 1 };
                 large = Some(now);
             }
+            let calm = if ahead && !(clicked.is_some() && bursts > 1) { patience.calm.min(NEARLY) } else { patience.calm };
             if let (Some(before), Some(at)) = (before, clicked) {
                 let mark = |from: &Observation| crate::frame::mark_in_line(from, &frame, at);
                 let stays = last.as_ref().is_some_and(|last| moved(last, &frame) == 0. && !mark(last));
@@ -244,10 +448,11 @@ impl Work {
                 }
             }
             let loading = large.is_some() && !was_empty && empty(&frame);
+            let plays = self.ahead && last.as_ref().is_some_and(|last| film.sees(last, &frame)) && !loading;
             last = Some(frame);
             let (end, why) = match large {
                 Some(at) => {
-                    let calm = if loading { LOADING } else { patience.calm };
+                    let calm = if loading { LOADING } else { calm };
                     let cap = since + patience.cap;
                     if at + calm < cap {
                         (at + calm, "it came to rest")
@@ -261,10 +466,19 @@ impl Work {
                 None if small => (since + patience.small, "only something small changed"),
                 None => (since + patience.still, "nothing happened"),
             };
+            let (end, why) = if plays { (now, "only a film goes on") } else { (end, why) };
             if now >= end {
+                if plays || why == "it kept changing until the limit" {
+                    if let Some(last) = &last {
+                        stirs(&self.ctx.session_id, last, true, true);
+                    }
+                }
                 let waited = now.saturating_duration_since(since);
                 crate::diary::note(describe(waited, first, most, looks, why));
-                let turned = large.is_some_and(|at| now >= at + patience.calm);
+                let turned = !plays && large.is_some_and(|at| now >= at + calm);
+                if ahead && !plays && waited < patience.cap {
+                    *early() = last.clone().map(|last| (self.ctx.session_id.clone(), last));
+                }
                 return last.map(|last| (last, turned));
             }
             let pause = async {
@@ -348,6 +562,68 @@ mod tests {
         let loaded = [still, screen(2000, &[(900, 100)]), screen(2300, &[(900, 100)])];
         assert!(super::caused(&loaded, &screen(3000, &[text]), at), "it had loaded before");
         assert!(!super::caused(&loaded[..1], &screen(3000, &[text]), at) && !super::caused(&[], &loaded[0], at));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_screen_is_live_only_when_it_moves_again_and_again() {
+        let mut live = Live::default();
+        for (moves, is) in [(true, false), (false, false), (true, false), (true, true), (false, true), (false, true), (false, true)] {
+            live.note("a", "game", moves, false);
+            assert_eq!(live.is(), is);
+        }
+        let plays = |live: &mut Live| (0..3).for_each(|_| live.note("a", "game", true, false));
+        plays(&mut live);
+        assert!(live.is());
+        live.note("b", "game", true, false);
+        assert!(!live.is(), "another task begins anew");
+        plays(&mut live);
+        live.note("a", "checkout", false, false);
+        assert!(!live.is(), "another page begins anew");
+        plays(&mut live);
+        tokio::time::advance(Live::FRESH).await;
+        assert!(!live.is(), "that was long ago");
+        live.note("a", "game", true, false);
+        assert!(live.is(), "the next level of the same game");
+        live.note("a", "checkout", true, false);
+        assert!(!live.is(), "another page is not known");
+        plays(&mut live);
+        tokio::time::advance(Live::KNOWN).await;
+        live.note("a", "checkout", true, false);
+        assert!(!live.is(), "known for a while only");
+        // Two steps, each seen twice.
+        let mut live = Live::default();
+        for waiting in [false, true, false, true] {
+            live.note("a", "game", true, waiting);
+        }
+        assert!(live.is(), "three looks at different steps");
+        let mut live = Live::default();
+        for waiting in [true, false, true, false] {
+            live.note("a", "game", true, waiting);
+        }
+        assert!(!live.is(), "two steps are two");
+    }
+
+    #[test]
+    fn typing_and_enter_need_a_true_picture_on_every_screen() {
+        let key = |key: &str| Update::Ready(Action::Key { chord: vec![key.into()] });
+        assert!(quick(&key("w")) && quick(&key("Space")) && quick(&key("Left")));
+        assert!(!quick(&key("Enter")) && !quick(&key("Delete")) && !quick(&Update::Ready(Action::Text("a".into()))));
+    }
+
+    #[test]
+    fn a_film_is_told_from_a_page_that_loads() {
+        let all = (GRID.0 * GRID.1) as usize;
+        let area = |from: usize, to: usize| (0..all).map(|i| (from..to).contains(&i)).collect::<Vec<_>>();
+        let plays = |pairs: Vec<Vec<bool>>| Film { pairs: pairs.into() }.plays();
+        assert!(plays(vec![area(100, 300); 6]), "a film");
+        assert!(plays((0..6).map(|i| area(100 + i % 3 * 20, 300 - i % 2 * 30)).collect()), "a film with calm parts");
+        assert!(!plays((0..6).map(|i| area(i * 60, i * 60 + 60)).collect()), "a page that fills");
+        assert!(!plays(vec![area(0, all); 6]), "everything fades");
+        assert!(!plays(vec![area(100, 300); 5]), "too short to tell");
+        assert!(!plays(vec![area(100, 103); 6]), "a caret");
+        let mut stops = vec![area(100, 300); 5];
+        stops.push(area(0, 0));
+        assert!(!plays(stops), "it has come to rest");
     }
 
     #[test]

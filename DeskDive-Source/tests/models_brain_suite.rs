@@ -2073,16 +2073,18 @@ async fn deepseek_prunes_only_after_a_valid_reply_and_preserves_reasoning() {
                 rejected
                     .chat(std::slice::from_ref(&invalid), "tool_calls")
                     .await;
-                for _ in 0..2 {
+                // Two corrections. Then four times anew without the wrong answers, each with two more.
+                for at in 1..15 {
                     let correction = Request::read(&listener).await;
-                    assert_eq!(
-                        correction.json()["messages"]
-                            .as_array()
-                            .unwrap()
-                            .last()
-                            .unwrap()["tool_call_id"],
-                        "bad"
-                    );
+                    let body = correction.json();
+                    let messages = body["messages"].as_array().unwrap();
+                    if at % 3 == 0 {
+                        assert_eq!(messages[..committed.len()], committed);
+                        assert_eq!(messages.len(), committed.len() + 2);
+                        assert!(messages.last().unwrap().to_string().contains("one single step"));
+                    } else {
+                        assert_eq!(messages.last().unwrap()["tool_call_id"], "bad");
+                    }
                     correction
                         .chat(std::slice::from_ref(&invalid), "tool_calls")
                         .await;
@@ -2112,6 +2114,7 @@ async fn deepseek_prunes_only_after_a_valid_reply_and_preserves_reasoning() {
                 context(),
                 stream::iter([frame(id, 10, 8), BrainInput::Text("replace".into())]).boxed(),
             )
+            .try_filter(|event| futures::future::ready(!matches!(event, BrainEvent::Waiting)))
             .try_next()
             .await
             .unwrap_err();
@@ -4417,6 +4420,43 @@ async fn a_connection_that_hangs_is_tried_again_and_the_task_goes_on() {
     events.retain(|event| matches!(event, BrainEvent::TextDelta(_) | BrainEvent::Finished));
     assert_eq!(events, [BrainEvent::TextDelta("ok".into()), BrainEvent::Finished]);
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_without_an_end_does_not_end_a_task_that_is_under_way() {
+    // It talks until its time is up, or it says nothing over and over.
+    for round in [false, true] {
+        let listener = bind().await;
+        let mut p = profile(&listener, "openai-compat");
+        p.timeout_secs = Some(if round { 60 } else { 1 });
+        let model = brain::build(&p, None).unwrap();
+        let server = tokio::spawn(async move {
+            Request::read(&listener).await.chat(&[json!({"content":"ok"})], "stop").await;
+            let long = Request::read(&listener).await;
+            let mut stream = long.stream;
+            let words = if round { "Go.\n\n.\n\n".repeat(30) } else { "I think".into() };
+            let part = json!({"choices":[{"delta":{"content":words},"finish_reason":null}]});
+            stream
+                .write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {part}\n\n").as_bytes())
+                .await
+                .unwrap();
+            let next = Request::read(&listener).await;
+            assert!(next.json()["messages"].to_string().contains("thrown away"));
+            next.chat(&[json!({"content":"done"})], "stop").await;
+            drop(stream);
+        });
+        let ctx = Ctx {
+            deadline: Instant::now() + Duration::from_secs(30),
+            ..context()
+        };
+        let (sender, inputs) = futures::channel::mpsc::unbounded();
+        let mut events = model.open(ctx, inputs.boxed());
+        for text in ["start the game", "go on"] {
+            sender.unbounded_send(BrainInput::Text(text.into())).unwrap();
+            while events.next().await.unwrap().unwrap() != BrainEvent::Finished {}
+        }
+        server.await.unwrap();
+    }
 }
 
 #[tokio::test]

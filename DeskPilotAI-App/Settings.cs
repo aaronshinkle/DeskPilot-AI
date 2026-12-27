@@ -140,6 +140,21 @@ internal sealed partial class Program {
         else Line("CONFIG","If stuck: "+x.Content+" takes over after three steps without any effect, until things work again. It costs more per step."+(active?" Takes effect at the next task.":""));
     };
  }
+ // For when the chosen model does not answer. Off until somebody picks one, because it can cost more.
+ static readonly string[] BackupModels={"google/gemini-3.8-flash","openai/gpt-6.1-terra","openai/gpt-6-luna","anthropic/claude-haiku-5.5","anthropic/claude-sonnet-5.6","qwen/qwen4-max","google/gemini-4-neon","x-ai/grok-4.7"};
+ string backup="";
+ void SetupBackup(){
+    var c=Combo("CmbBackup");backup=saved.Get("backupModel","");
+    c.Items.Add(new ComboBoxItem{Content="No backup",Tag="",ToolTip="DeskPilot keeps trying your model for up to 5 minutes."});
+    foreach(var x in Catalog.Models.Where(x=>BackupModels.Contains(x.Slug)))c.Items.Add(new ComboBoxItem{Content=x.Slug.Substring(x.Slug.IndexOf('/')+1),Tag=x.Slug,ToolTip=x.Note});
+    var at=c.Items.Cast<ComboBoxItem>().ToList().FindIndex(x=>(string)x.Tag==backup);if(at<0){at=0;backup="";}c.SelectedIndex=at;
+    c.SelectionChanged+=(s,e)=>{
+        var x=c.SelectedItem as ComboBoxItem;if(x==null)return;backup=(string)x.Tag;SaveState();
+        if(backup=="")Line("CONFIG","If no answer: keep trying my model."+(active?" Takes effect at the next task.":""));
+        else if(StrongerFor(backup,settings.Provider,settings.Model)=="")Line("CONFIG","If no answer: "+x.Content+". It is not used with your present model, because it needs the same service (OpenRouter or OpenAI) and must be a different model.","WARN");
+        else Line("CONFIG","If no answer: "+x.Content+" takes over for the rest of a task when your model fails three times in a row. It has its own price: "+x.ToolTip+"."+(active?" Takes effect at the next task.":""));
+    };
+ }
  // The name of that model at the service in use, or nothing when it cannot take over there.
  internal static string StrongerFor(string wanted,string provider,string model){
     if(string.IsNullOrEmpty(wanted)||wanted==model)return "";
@@ -179,7 +194,7 @@ internal sealed partial class Program {
     };
  }
  void SetupSettings(){
-    SetupPace();SetupStronger();
+    SetupPace();SetupStronger();SetupBackup();
     var provider=Combo("CmbProvider");var model=Combo("CmbModel");var timeout=Combo("CmbTimeout");var action=(CheckBox)main.FindName("ChkActionBlock");
     provider.SelectionChanged+=(s,e)=>{if(!quiet)Safely("Provider change",ProviderChanged);};
     On("BtnApplyModel","Apply Model",ApplyModel);
@@ -191,13 +206,13 @@ internal sealed partial class Program {
     timeout.AddHandler(System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent,new TextChangedEventHandler((s,e)=>{if(!quiet)DrawQuick();}));
     timeout.SelectionChanged+=(s,e)=>{if(!quiet)Post(DrawQuick);};
     action.Click+=(s,e)=>{actionTouched=true;DrawQuick();};
-    LoadConfig(true,false);
+    LoadConfig(true,false);Price(""); // Looks for new models as well.
  }
  void LoadConfig(bool first,bool keepText){
     settings=Config.Read(config);var c=settings;var provider=Combo("CmbProvider");var model=Combo("CmbModel");
     quiet=true;
     try{
-        provider.Items.Clear();foreach(var p in c.Providers)provider.Items.Add(p);if(!c.Providers.Contains(Codex.Service)&&Codex.Find().Length>0)provider.Items.Add(Codex.Service);provider.SelectedItem=c.Provider;
+        provider.Items.Clear();foreach(var p in c.Providers)provider.Items.Add(p);if(!c.Providers.Contains(Codex.Service)&&Codex.Find().Length>0)provider.Items.Add(Codex.Service);foreach(var id in ready)if(!provider.Items.Contains(id))provider.Items.Add(id);provider.SelectedItem=c.Provider;
         FillModels();
         if(!keepText){
             if(c.Model.Length>0)model.Text=c.Model;
@@ -221,7 +236,9 @@ internal sealed partial class Program {
         };
         var vendor=service==null||service.Vendor==null?null:service.Vendor+"/";
         if(service!=null)foreach(var m in service.Models)add(m.Slug,m.Note);
+        if(service!=null&&service.Id==Ollama.Service)foreach(var m in Ollama.Models)add(m,"on this PC, free");
         if(service==null||service.KeyEnv!=null)foreach(var m in Catalog.Models)if(vendor==null||m.Slug.StartsWith(vendor,StringComparison.Ordinal))add(m.Slug,m.Note);
+        if(service!=null&&service.Id=="openrouter")foreach(var m in New())add(m.Slug,m.Note);
         foreach(var s in saved.Models)if(Fits(s,service))add(s,"custom");
         box.Text=text;
     }finally{quiet=before;}
@@ -246,9 +263,15 @@ internal sealed partial class Program {
  void ProviderChanged(){
     var id=ProviderShown;var service=Catalog.Find(id);var box=Combo("CmbModel");
     FillModels();quiet=true;
-    try{if(id==settings.Provider)box.Text=settings.Model;else if(service!=null)box.Text=service.Default;}finally{quiet=false;}
+    try{if(id==settings.Provider)box.Text=settings.Model;else if(service!=null)box.Text=First(service);}finally{quiet=false;}
     if(id==Codex.Service)Line("MODEL",Codex.Find().Length>0?"This uses your ChatGPT plan through the ChatGPT app, without an API key. Pick a model and click Apply Model.":NoCodex,Codex.Find().Length>0?"INFO":"WARN");
-    else if(service!=null)WithKeys(names=>{if(!HasKey(service,names))Line("KEYS",service.Label+" has no API key yet. Add one with the API Keys button, then Apply Model.","WARN");});
+    else if(id==Ollama.Service){
+        Line("MODEL","Looking for Ollama models that can see pictures and use tools...");
+        FindAIs(names=>{
+            if(Ollama.Models.Length>0){if(ProviderShown==id&&settings.Provider!=id)Combo("CmbModel").Text=First(service);Line("MODEL","Found "+string.Join(", ",Ollama.Models)+". Pick one and click Apply Model. It is free and private, but slower and less exact than the big models.");}
+            else Line("MODEL",Ollama.Running?"Ollama runs, but it has no model that can see pictures and use tools. Try: ollama pull qwen3-vl:8b":"Ollama does not answer on this PC. Get it from ollama.com/download and start it.","WARN");
+        });
+    }else if(service!=null)WithKeys(names=>{if(!HasKey(service,names))Line("KEYS",service.Label+" has no API key yet. Add one with the API Keys button, then Apply Model.","WARN");});
  }
  static readonly string[][] QuickModels={
     new[]{"BtnQuickTerra","openai/gpt-6.1-terra"},new[]{"BtnQuickKimi","moonshotai/kimi-k3.1-pro"},new[]{"BtnQuickDeepSeek","deepseek/deepseek-v4.1-flash-1214"},new[]{"BtnQuickGemini","google/gemini-3.8-flash"},
@@ -271,13 +294,15 @@ internal sealed partial class Program {
     if(slug.Length==0){Line("MODEL","Pick a model from the list or type one first.","WARN");return;}
     if(!Slug(slug)){Line("MODEL","'"+slug+"' is not a valid model name (no spaces or quotes; for example vendor/model-name).","WARN");return;}
     var model=slug;int slash=slug.IndexOf('/');
-    if(provider!="openrouter"&&slash>0){
+    if(provider!="openrouter"&&provider!=Ollama.Service&&slash>0){
         var vendor=slug.Substring(0,slash).ToLowerInvariant();string expected;
         if(Catalog.Vendors.TryGetValue(provider,out expected)&&expected!=vendor&&!Ask("'"+slug+"' is a "+vendor+" model, but the selected AI service is '"+provider+"'.\n\nUse it with "+provider+" anyway?",MessageBoxImage.Warning)){Line("MODEL","Apply Model cancelled.");return;}
         model=slug.Substring(slash+1);if(provider=="anthropic")model=model.Replace('.','-');
         Line("MODEL","Direct service '"+provider+"': using model name '"+model+"'.");
     }else if(provider=="openrouter"&&slash<0&&!Ask("'"+slug+"' has no vendor prefix. OpenRouter names look like vendor/model.\n\nApply it anyway?")){Line("MODEL","Apply Model cancelled.");return;}
     if(provider==Codex.Service&&!CodexReady()){Line("MODEL","Apply Model cancelled.");return;}
+    // Found on this PC, but not in the settings file yet.
+    var known=Catalog.Find(provider);if(known!=null&&provider!=Codex.Service&&File.Exists(config)&&!settings.Providers.Contains(provider)&&!AddService(known))return;
     bool create=false;
     if(!File.Exists(config)){
         if(!Ask("The settings file was not found at:\n"+config+"\n\nCreate it with only the model settings?")){Line("MODEL","Apply Model cancelled.");return;}
@@ -400,7 +425,7 @@ internal sealed partial class Program {
     Service now=null;
     Action pick=()=>{now=Catalog.Services[Math.Max(0,list.SelectedIndex)];((TextBlock)d.FindName("LblKeyHelp")).Text="Create a key at "+now.KeyUrl+" and paste it below. It is stored privately on this PC and never shown again.";note.Text="";};
     list.SelectionChanged+=(s,e)=>pick();
-    list.SelectedIndex=only==null?0:Array.IndexOf(Catalog.Services,only);pick();
+    list.SelectedIndex=only==null?0:Array.IndexOf(Catalog.Services,only);pick();if(first)ShowReady(d,list);
     if(!first){
         ((UIElement)d.FindName("PnlKeyProvider")).Visibility=Visibility.Collapsed;((TextBlock)d.FindName("LblKeyStep")).Text="API KEY";
         ((TextBlock)d.FindName("LblKeyTitle")).Text=now.Label+" key";Btn(d,"BtnApiKeyLater").Content="Cancel";
@@ -429,16 +454,16 @@ internal sealed partial class Program {
         rows.Children.Clear();var names=KeyNames();
         if(names==null)rows.Children.Add(Words(("The saved key list could not be read, so every service shows \"No key\". "+keyTrouble).Trim(),"#FBBF24",12,null,"0,0,0,8"));
         foreach(var service in Catalog.Services){
-            var x=service;bool plan=x.KeyEnv==null,has=plan?Codex.Find().Length>0:HasKey(x,names);var g=new Grid{Margin=new Thickness(0,0,0,8)};
+            var x=service;bool local=x.Id==Ollama.Service,plan=x.KeyEnv==null,has=local?Ollama.Models.Length>0:plan?Codex.Find().Length>0:HasKey(x,names);var g=new Grid{Margin=new Thickness(0,0,0,8)};
             for(int i=0;i<4;i++)g.ColumnDefinitions.Add(new ColumnDefinition{Width=i==0?new GridLength(1,GridUnitType.Star):GridLength.Auto});
-            var t=new StackPanel();t.Children.Add(Words(x.Label,"#F4F4F5",13.5,"SemiBold"));t.Children.Add(Words(plan?(has?settings.Provider==x.Id?"In use, no key needed":"Found on this PC, no key needed":"The ChatGPT app was not found"):has?"Key saved":"No key",has?"#34D399":"#71717A",11.5));g.Children.Add(t);
+            var t=new StackPanel();t.Children.Add(Words(x.Label,"#F4F4F5",13.5,"SemiBold"));t.Children.Add(Words(plan?(has?settings.Provider==x.Id?"In use, no key needed":"Found on this PC, no key needed":local?(Ollama.Running?"Runs, but has no model that can see pictures":"Not running on this PC"):"The ChatGPT app was not found"):has?"Key saved":x.Id=="anthropic"&&ClaudeCode.Here()?"No key. Claude Code is on this PC, but its plan cannot be used by other programs":"No key",has?"#34D399":"#71717A",11.5));g.Children.Add(t);
             Action<int,string,string,bool,Action> button=(col,text,tip,on,act)=>{
                 var b=new Button{Content=text,Style=ghost,ToolTip=tip,IsEnabled=on,Margin=new Thickness(0,0,col<3?8:0,0)};Grid.SetColumn(b,col);
                 b.Click+=(s,e)=>Safely("API keys",act);g.Children.Add(b);
             };
             if(plan){
                 button(1,"Get the app",x.KeyUrl,!has,()=>Tool.Open(x.KeyUrl));
-                button(2,"Use it","Tasks then run on your ChatGPT plan",has&&settings.Provider!=x.Id,()=>{UseCodex();fill();});
+                button(2,"Use it",local?"Tasks then use "+First(x)+" on this PC":"Tasks then run on your ChatGPT plan",has&&settings.Provider!=x.Id,()=>{if(local){if(!AddService(x))return;LoadConfig(false,true);Combo("CmbProvider").SelectedItem=x.Id;Combo("CmbModel").Text=First(x);ApplyModel();}else UseCodex();fill();});
                 rows.Children.Add(g);continue;
             }
             button(1,"Get a key",x.KeyUrl,true,()=>Tool.Open(x.KeyUrl));

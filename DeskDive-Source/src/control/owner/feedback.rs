@@ -356,8 +356,18 @@ impl DesktopBackend for ActionFeedback {
         self.desktop.in_front_at(point)
     }
 
+    fn under(&self, point: (i32, i32)) -> BoxFuture<'_, Option<crate::desktop::aim::Control>> {
+        self.desktop.under(point)
+    }
+
     fn controls_known(&self) -> bool {
         self.desktop.controls_known()
+    }
+
+    /// Only a look. Without this it would count as a picture, and 16 of them push the one that the
+    /// model answers out of the history.
+    fn observe_passive(&self, request: CaptureRequest) -> BoxFuture<'_, Result<Observation, DesktopError>> {
+        self.desktop.observe_passive(request)
     }
 
     fn adopt(&self, picture: &Observation, request: &CaptureRequest) -> Option<Observation> {
@@ -386,6 +396,10 @@ impl DesktopBackend for ActionFeedback {
         &self,
     ) -> BoxFuture<'_, Result<Option<Vec<crate::desktop::FocusCandidate>>, DesktopError>> {
         self.desktop.list_windows()
+    }
+
+    fn media(&self, media: crate::desktop::Media, only_ask: bool) -> BoxFuture<'_, Result<bool, DesktopError>> {
+        self.desktop.media(media, only_ask)
     }
 
     fn focus_window_by_id(&self, id: &str) -> BoxFuture<'_, Result<bool, DesktopError>> {

@@ -70,7 +70,7 @@ internal sealed partial class Program {
  // Reads the Repeat box for a new run. False when it holds something that is not a number.
  bool PlanRepeat(bool listen){
     round=rounds=failures=finished=0;spent=0;series=lastRound="";ended=null;
-    int n=Times(Combo("CmbRepeat").Text);
+    int n=once?1:Times(Combo("CmbRepeat").Text);
     if(listen){if(n!=1)Line("REPEAT","Repeat works with typed tasks, so this spoken session runs once.","WARN");return true;}
     if(n==0){Line("REPEAT","Repeat needs a number from 1 to "+MaxRounds+", \"Once\" or \"Until I stop it\". Nothing was started.","WARN");return false;}
     if(n==1)return true;
@@ -78,7 +78,10 @@ internal sealed partial class Program {
     Line("REPEAT",(n==Endless?"Repeating until you stop it.":"Repeating "+n+" times.")+" Stop, Escape or Shift+Space ends all of it. Every round costs about the same as one run.");
     return true;
  }
+ // A scheduled task runs once, whatever the Repeat box says.
+ bool once;
  string RoundText(string text){
+    if(round<=1)text+=handover;
     if(rounds==0)return text;
     var s=text+"\n(This is "+RoundName.ToLowerInvariant()+" of a repeated task. Do the task once, starting from what is on the screen now, then finish; the next round starts by itself. If everything is already done and nothing is left to repeat, write "+NothingLeft+" in the final answer.";
     if(lastRound.Length>0)s+=" The previous round ended with this report, which may be wrong, so trust the screen: \""+lastRound+"\"";

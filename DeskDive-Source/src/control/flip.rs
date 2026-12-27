@@ -1,6 +1,9 @@
 //! Notices a click that only takes back the one before it. A star, a heart or a switch looks the
 //! same in the list of controls whether it is on or off, and a model that is not sure clicks again.
-use std::sync::Mutex;
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use crate::desktop::Observation;
 
@@ -21,6 +24,9 @@ struct Last {
     held: bool,
     /// How often in a row a click took back the one before it.
     turns: usize,
+    /// When it was clicked last, and how often a click was refused since.
+    clicked: Instant,
+    refused: usize,
 }
 
 static LAST: Mutex<Option<Last>> = Mutex::new(None);
@@ -39,26 +45,36 @@ pub(super) fn flipped(name: Option<&str>, at: (i32, i32), listed: bool, before: 
         return None;
     };
     if !last.as_ref().is_some_and(|last| same(last, Some(name), at, listed)) {
-        *last = Some(Last { name: name.into(), at, looks: vec![before.clone(), after.clone()], held: false, turns: 0 });
+        *last = Some(Last { name: name.into(), at, looks: vec![before.clone(), after.clone()], held: false, turns: 0, clicked: Instant::now(), refused: 0 });
         return None;
     }
     let last = last.as_mut()?;
     let at = last.at;
     let count = last.looks.len();
-    let back = returned(&last.looks[count - 2], &last.looks[count - 1], after, at);
+    // Next, Print or plus can flash or turn grey and look as before, while the page has moved on.
+    let back = returned(&last.looks[count - 2], &last.looks[count - 1], after, at)
+        && still(&last.looks[count - 2], after, at);
     last.looks.push(after.clone());
     if last.looks.len() > 3 {
         last.looks.remove(0);
     }
+    (last.clicked, last.refused) = (Instant::now(), 0);
     last.turns = if back { last.turns + 1 } else { 0 };
     back.then(|| format!("{FLIPPED} {}", if last.turns % 2 == 1 { AS_BEFORE } else { AS_CLICKED }))
 }
 
 /// Whether the last click was on the same thing and changed nothing but that: a star, a heart, a
 /// tick. Says so once; the model may insist, but not go round and round.
-pub(super) fn done_already(name: Option<&str>, at: (i32, i32), listed: bool) -> Option<&'static str> {
+pub(super) fn done_already(name: Option<&str>, at: (i32, i32), listed: bool, now: &Observation) -> Option<&'static str> {
+    /// A next round of a game or a new page has the same button again. It is clicked for something new.
+    const NEW: Duration = Duration::from_secs(3);
     let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
     let last = last.as_mut().filter(|last| same(last, name, at, listed))?;
+    if last.refused > 0 && last.clicked.elapsed() >= NEW && !still(&last.looks[last.looks.len() - 1], now, last.at) {
+        (last.turns, last.held) = (0, true);
+        return None;
+    }
+    last.refused += 1;
     if last.turns >= 2 && last.turns % 2 == 0 {
         return Some(SETTLED);
     }
@@ -77,10 +93,15 @@ pub(super) fn forget() {
 
 /// Changed at the place itself and nowhere else on the screen.
 fn only_there(a: &Observation, b: &Observation, at: (i32, i32)) -> bool {
+    !alike(a, b, at) && still(a, b, at)
+}
+
+/// Nothing changed away from that place.
+fn still(a: &Observation, b: &Observation, at: (i32, i32)) -> bool {
     /// Every third pixel is enough, and a clock may move on.
     const STEP: usize = 3;
     const STRAY: usize = 60;
-    if a.bounds != b.bounds || a.frame.dimensions() != b.frame.dimensions() || a.bounds.width == 0 || alike(a, b, at) {
+    if a.bounds != b.bounds || a.frame.dimensions() != b.frame.dimensions() || a.bounds.width == 0 {
         return false;
     }
     let scale = a.frame.width() as f32 / a.bounds.width as f32;
@@ -168,19 +189,29 @@ mod tests {
         forget();
         assert!(flipped(Some("Star"), at, true, &look(false, 0), &look(true, 0)).is_none());
         assert!(flipped(Some("Star"), at, true, &look(true, 0), &look(false, 0)).unwrap().ends_with(AS_BEFORE));
-        assert!(done_already(Some("Star"), at, true).is_none(), "the first click may be done again");
+        assert!(done_already(Some("Star"), at, true, &look(true, 0)).is_none(), "the first click may be done again");
         assert!(flipped(Some("Star"), at, true, &look(false, 0), &look(true, 0)).unwrap().ends_with(AS_CLICKED));
         // Round once is enough: from here on it stays as the first click made it.
-        assert_eq!(done_already(Some("Star"), at, true), Some(SETTLED));
-        assert_eq!(done_already(Some("Star"), at, true), Some(SETTLED));
+        assert_eq!(done_already(Some("Star"), at, true, &look(true, 0)), Some(SETTLED));
+        assert_eq!(done_already(Some("Star"), at, true, &look(true, 0)), Some(SETTLED));
+        // A new round looks different elsewhere. Then the same button is there for something new.
+        let mut round = look(true, 0);
+        for (x, y) in (0..100).flat_map(|x| (0..60).map(move |y| (x, y))) {
+            std::sync::Arc::make_mut(&mut round.frame).put_pixel(x, y, Rgba([0, 0, 0, 255]));
+        }
+        assert_eq!(done_already(Some("Star"), at, true, &round), Some(SETTLED), "too soon");
+        LAST.lock().unwrap().as_mut().unwrap().clicked -= Duration::from_secs(4);
+        assert_eq!(done_already(Some("Star"), at, true, &look(true, 0)), Some(SETTLED), "nothing is new");
+        assert!(done_already(Some("Star"), at, true, &round).is_none());
+        assert!(done_already(Some("Star"), at, true, &round).is_none());
         // Held back once, then the model is taken at its word.
         forget();
-        assert!(done_already(Some("Star"), at, true).is_none());
+        assert!(done_already(Some("Star"), at, true, &look(true, 0)).is_none());
         flipped(Some("Star"), at, true, &look(false, 0), &look(true, 0));
-        assert!(done_already(Some("Heart"), at, true).is_none() && done_already(Some("Star"), (300, 200), true).is_none());
-        assert!(done_already(Some("Star"), (217, 151), false).is_none(), "another place on a slider");
-        assert!(done_already(Some("Star"), (217, 151), true).is_some(), "it grew a little");
-        assert!(done_already(Some("Star"), at, true).is_none());
+        assert!(done_already(Some("Heart"), at, true, &look(true, 0)).is_none() && done_already(Some("Star"), (300, 200), true, &look(true, 0)).is_none());
+        assert!(done_already(Some("Star"), (217, 151), false, &look(true, 0)).is_none(), "another place on a slider");
+        assert!(done_already(Some("Star"), (217, 151), true, &look(true, 0)).is_some(), "it grew a little");
+        assert!(done_already(Some("Star"), at, true, &look(true, 0)).is_none());
         // The page changed elsewhere too, as with Next or a plus button.
         forget();
         let mut turned = look(true, 0);
@@ -188,7 +219,15 @@ mod tests {
             std::sync::Arc::make_mut(&mut turned.frame).put_pixel(x, y, Rgba([0, 0, 0, 255]));
         }
         flipped(Some("Next"), at, true, &look(false, 0), &turned);
-        assert!(done_already(Some("Next"), at, true).is_none());
+        assert!(done_already(Some("Next"), at, true, &look(true, 0)).is_none());
+        forget();
+        // The button looks as before, but the page went on.
+        flipped(Some("Next"), at, true, &look(false, 0), &look(true, 0));
+        let mut on = look(false, 0);
+        for (x, y) in (0..100).flat_map(|x| (0..60).map(move |y| (x, y))) {
+            std::sync::Arc::make_mut(&mut on.frame).put_pixel(x, y, Rgba([0, 0, 0, 255]));
+        }
+        assert!(flipped(Some("Next"), at, true, &look(true, 0), &on).is_none());
         forget();
         // Another control starts anew, and a counter is no switch.
         assert!(flipped(Some("+"), at, true, &look(false, 0), &look(false, 1)).is_none());
@@ -211,7 +250,7 @@ mod tests {
         assert!(flipped(Some("Lamp"), at, true, &button(false, false), &button(true, true)).is_none());
         assert!(flipped(Some("Lamp"), at, true, &button(true, true), &button(false, true)).unwrap().ends_with(AS_BEFORE));
         assert!(flipped(Some("Lamp"), at, true, &button(false, true), &button(true, true)).unwrap().ends_with(AS_CLICKED));
-        assert_eq!(done_already(Some("Lamp"), at, true), Some(SETTLED));
+        assert_eq!(done_already(Some("Lamp"), at, true, &button(true, true)), Some(SETTLED));
         forget();
     }
 }

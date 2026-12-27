@@ -399,12 +399,40 @@ pub fn launch_windows<'a>(
     Ok(windows
         .iter()
         .filter(|window| {
-            window
-                .app
-                .as_deref()
-                .is_some_and(|app| app.eq_ignore_ascii_case(&exe))
+            window.app.as_deref().is_some_and(|app| {
+                // Windows shows apps from its store, such as Calculator, in a frame of its own.
+                app.eq_ignore_ascii_case(&exe)
+                    || app.eq_ignore_ascii_case("ApplicationFrameHost.exe")
+                        && window.title.trim().to_lowercase() == target.trim().to_lowercase()
+            })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod store_apps {
+    use super::*;
+
+    #[test]
+    fn a_store_app_is_known_by_the_title_of_its_frame() {
+        let window = |id: &str, title: &str, app: &str| FocusCandidate {
+            id: id.into(),
+            title: title.into(),
+            app: Some(app.into()),
+            class: None,
+        };
+        let open = [
+            window("1", "Calculator", "ApplicationFrameHost.exe"),
+            window("2", "Settings", "ApplicationFrameHost.exe"),
+            window("3", "Calculator", "chrome.exe"),
+            window("4", "a.txt - Notepad", "notepad.exe"),
+        ];
+        let ids = |target| launch_windows(&open, target).unwrap().iter().map(|w| w.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids("calculator"), ["1"]);
+        assert_eq!(ids("Settings"), ["2"]);
+        assert_eq!(ids("Notepad"), ["4"]);
+        assert!(ids("Clock").is_empty());
+    }
 }
 
 #[derive(Debug, serde::Deserialize)]

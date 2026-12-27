@@ -432,6 +432,7 @@ mod tests {
         Control {
             text: false,
             opens: false,
+            tick: false,
             name: name.into(),
             bounds: Rect {
                 x,
@@ -464,6 +465,7 @@ mod tests {
         list.push(Control {
             text: false,
             opens: false,
+            tick: false,
             name: "Save".into(),
             bounds: Rect {
                 x: 380,

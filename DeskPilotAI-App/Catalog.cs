@@ -75,7 +75,7 @@ internal static class Catalog {
         new Model("deepseek/deepseek-flash","DeepSeek direct API name; reads screenshots (vision)"),
         new Model("deepseek/deepseek-v4-pro","DeepSeek direct API name; text only, cannot read screenshots")}},
     new Service{Id="mistral",Label="Mistral",Kind="openai-compat",Endpoint="https://api.mistral.ai/v1",KeyEnv="MISTRAL_API_KEY",KeyUrl="https://console.mistral.ai/api-keys",Vendor="mistralai",Default="mistral-5-flash"},
-    // Last, and without a key: the lists of keys leave it out. The engine puts the real address in when a task starts.
+    // These two last, and without a key: the lists of keys leave it out. The engine puts the real address in when a task starts.
     new Service{Id=Codex.Service,Label="ChatGPT plan (through Codex)",Kind="openai-compat",Endpoint="http://127.0.0.1:1/v1",KeyEnv=null,KeyUrl="https://chatgpt.com/download",Vendor="openai",Default="gpt-6.1-terra",Models=new[]{
         new Model("openai/gpt-6.1-terra","ChatGPT plan; quick"),
         new Model("openai/gpt-6-luna","ChatGPT plan; smallest, spares the limit"),
@@ -86,6 +86,7 @@ internal static class Catalog {
         new Model("openai/gpt-6-astra","ChatGPT plan; top, older"),
         new Model("openai/gpt-6.2-astra","ChatGPT plan; top"),
         new Model("openai/gpt-6.3-astra","ChatGPT plan; newest top model, uses the limit fastest")}},
+    new Service{Id=Ollama.Service,Label="Ollama (models on this PC)",Kind="ollama",Endpoint="http://127.0.0.1:11434",KeyEnv=null,KeyUrl="https://ollama.com/download",Vendor=Ollama.Service,Default="qwen3-vl:8b"},
  };
  public static Service Find(string id){foreach(var s in Services)if(s.Id==id)return s;return null;}
  // Vendor prefix expected for each direct service, including older section names.

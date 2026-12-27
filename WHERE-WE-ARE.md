@@ -1,6 +1,6 @@
 # DeskPilot AI: where we are, and how it compares with Hover
 
-Version 0.7.0.47, 25 December 2026. The short sheet. How everything works is in `HANDOFF.md`, finding a fault is in `DEBUGGING.md`.
+Version 0.7.0.64, 27 December 2026. The short sheet. How everything works is in `HANDOFF.md`, finding a fault is in `DEBUGGING.md`.
 
 ## In short
 
@@ -77,6 +77,34 @@ The owner then ran 0.7.0.30 on the course website that had given the most troubl
 0.7.0.41: a search through the whole program for faults. About 15 small ones are fixed, none was serious (section 5ab).
 
 0.7.0.43: clearer voice task boundaries, spoken repeat, same-control click warnings and stop diagnostics.
+
+0.7.0.64: sliders with their value, disabled controls, switches with a name, ticked boxes out of sight, longer circles, tick boxes with "send" do not ask any more (HANDOFF.md, section 5as).
+
+0.7.0.62: clickable things without a real button are listed, clicks inside the enlarged picture, Ctrl and Shift with a click, a way out of circles, no waiting for dead answers (HANDOFF.md, section 5ar).
+
+0.7.0.61: ignored words are shown at the pill, the page after Enter is waited for, tables in one step, a second look at circles, a press through Windows, and a held mouse that follows (HANDOFF.md, section 5aq).
+
+0.7.0.59: the final check looks at the whole page, and moving screens are known again at the next level (HANDOFF.md, section 5ap).
+
+0.7.0.58: a last look before every press and drop, better on moving screens, longer drags (HANDOFF.md, section 5ao).
+
+0.7.0.57: holds the mouse button and keys, a background look and picture memory while things move, no Exit by a wrong number, and the 13 benchmark scores (HANDOFF.md, section 5an). 0.7.0.56 was only a test build.
+
+0.7.0.55: three ways in which a task stopped too early are fixed (HANDOFF.md, section 5am).
+
+0.7.0.54: steps are no longer refused after a wait. Do not use 0.7.0.53.
+
+0.7.0.53: pictures of what moved, control numbers from 101 (section 5am).
+
+0.7.0.52: can hear what the PC plays, when turned on (section 5al).
+
+0.7.0.51: waits less for the screen, also while a video plays, and undoes typing and scrolling (section 5ak).
+
+0.7.0.50: hears the first words, resumes and changes the volume at once (section 5aj).
+
+0.7.0.49: pauses a video when told, holds a click while the user takes something back, asks before sharing the account (section 5ai).
+
+0.7.0.48: finds the AIs on the PC, zoom and window actions, SKILL.md files, a schedule, the Your turn card, a backup model (section 5ah).
 
 0.7.0.47: listens while it works, no needless second clicks, does only what was asked (section 5ag).
 

@@ -44,6 +44,7 @@ fn capture_stream(
     Box::pin(futures::stream::poll_fn(move |cx| receiver.poll_recv(cx)))
 }
 
+pub mod played;
 pub use crate::models::Pcm;
 
 /// Open devices lazily, when a capture stream or playback is requested.

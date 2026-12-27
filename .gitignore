@@ -4,6 +4,7 @@ obj/
 test/
 gui-state.json
 learned.json
+skills/
 replays/
 logs/
 env

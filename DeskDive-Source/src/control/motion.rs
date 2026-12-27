@@ -67,6 +67,7 @@ pub(super) fn needs_continuous_samples(goal: &MotorGoal) -> bool {
             count,
         } => {
             *button != MouseButton::Middle
+                && *count < super::WITH_BOTH
                 && (*count == 1 || crate::desktop::SUPPORTS_SAMPLED_MULTI_CLICK)
                 && !motor::is_explicit(query)
         }

@@ -482,6 +482,8 @@ impl Owner {
             self.turn_id += 1;
             self.turn_outcome = CommandOutcome::Completed;
             self.verify_budget = work::VerifyBudget::default();
+            self.chances = 0;
+            crate::control::again::begins();
         }
     }
 
@@ -666,6 +668,11 @@ impl Owner {
             let turn = self.turn.as_mut().expect("step belongs to an active turn");
             let clicks = if crate::desktop::icons::doubled() { 2 } else { step.clicks };
             let disposition = step_disposition(result);
+            match result {
+                Ok(ResultMsg::Nack { reason, .. }) => crate::diary::note(format!("Not carried out: {reason}")),
+                Err(ControlError::Blocked(state)) => crate::diary::note(format!("Not carried out, because the state is {state:?}.")),
+                _ => {}
+            }
             crate::ledger::step(
                 serde_json::json!(step.action).as_str().unwrap_or("step"),
                 &step.label,
@@ -717,7 +724,8 @@ impl Step {
             Update::SemanticAction { intent, .. } => match intent.to_ascii_lowercase().as_str() {
                 "open_url" | "launch_app" => A::Launch,
                 "focus_window" => A::Focus,
-                crate::reader::INTENT => A::Inspect,
+                crate::reader::INTENT | crate::models::WINDOWS => A::Inspect,
+                super::instant::PAUSE | super::instant::PLAY | super::instant::VOLUME => A::Key,
                 "clipboard_paste" => A::Text,
                 name if name == "click" || gate::destructive(name) => A::Click,
                 _ => return None,
@@ -730,7 +738,7 @@ impl Step {
             confirmed,
             label: crate::steps::label(update),
             clicks: match update {
-                Update::Ready(Action::Click { count, .. }) => *count,
+                Update::Ready(Action::Click { count, .. }) => crate::control::clicks(*count),
                 _ => 0,
             },
             started: Instant::now(),

@@ -1,10 +1,10 @@
-# DeskPilot AI developer handoff (0.7.0.47 preview)
+# DeskPilot AI developer handoff (0.7.0.64 preview)
 
 **Something went wrong and you want to know why? Read [DEBUGGING.md](DEBUGGING.md) first.** It works without this file.
 
 Everything you need to build, test and improve DeskPilot AI. Read `README.md` first for what the program does.
 
-**Status (2026-12-25):** 0.7.0.47 is the newest Windows build. It is installed on the owner's PC and in the owner's Dropbox. All 1,506 engine and library tests and the window tests in both themes pass, and stops of a real spoken session were timed with the real microphone. The new voice rules were tested with simulated words only, not with a voice. The ChatGPT plan was tried with the real Codex program and sign-in, but the owner's limit was used up, so no real task has run on it yet. The last practice tasks with a real AI model were with 0.7.0.42. Several features have never been tried with a real AI model or on other hardware; see section 10 before you rely on them. Quick clicks (section 5g) are on at the owner's with a real Google key. The Linux version is a separate test build; see section 14.
+**Status (2026-12-27):** 0.7.0.64 is the newest Windows build. It is installed on the owner's PC and in the owner's Dropbox. All 1,576 engine and library tests and the window tests in both themes pass, and stops of a real spoken session were timed with the real microphone. The new voice rules were tested with simulated words only, not with a voice. The ChatGPT plan was tried with the real Codex program and sign-in, but the owner's limit was used up, so no real task has run on it yet. The last practice tasks with a real AI model were with 0.7.0.42. Several features have never been tried with a real AI model or on other hardware; see section 10 before you rely on them. Quick clicks (section 5g) are on at the owner's with a real Google key. The Linux version is a separate test build; see section 14.
 
 **If you have ten minutes:** read sections 1, 5, 6 and 10. If you are picking up the work, also read section 15.
 
@@ -745,7 +745,7 @@ From the owner's log of 24 December, three spoken sessions that all ended with `
 **3. "Navigate to ..." was ignored while a task ran.** During a task only clear instructions count, because the microphone also hears the room. The list in `src/models/decider/local.rs` did not have navigate, visit, go to, search, write, draw, read, look up and show me.
 
 **4. Changes to what 0.7.0.43 brought.** Codex made 0.7.0.43 the same evening; its own notes are at the end of this file. `independent_speech` (a spoken request that stands on its own starts without the older requests): words like "it" count as pointing back only among the first four after the verb, on top of Codex's list of openings such as "go to the article", and "click ..." and "close ..." are not tasks of their own, so that "click next" does not end a quiz. `circle.rs` (three clicks on the same control that change less than 4% of the screen): the AI was told not to click it again, and a note about the website was kept. Now it is a hint that allows for presses that are meant, like 111 on a calculator, and no note is kept.
-
+
 ## 5ae. ChatGPT plan, talk in the room, two more cards, opening without the AI (0.7.0.45)
 
 **1. ChatGPT through Codex.** The owner wanted it as a choice. `engine-dll/src/codex.rs` starts `codex app-server` (from the ChatGPT app, found by `Codex.Find` in `Catalog.cs`, handed over in `DESKPILOT_CODEX`) and offers the engine an ordinary Chat Completions address on 127.0.0.1, with a random port and a random path. The rest of the engine does not know the difference, so pictures, checks, cards, Stop and the log are the same. The entry in the settings has a placeholder address and no key; `session` puts the real address in.
@@ -800,6 +800,277 @@ From the owner's spoken session of 2026-12-25 (KSL Classifieds).
 **4. Only what was asked.** For one small spoken request (`heard::small`: click, close, scroll and the like, no "and", "all" or "quiz") the closing question "is everything done" is left out, because the AI took it as a reason to do more. Tasks with several parts are still checked. `HINTS` in `pace.rs` says the same to the AI.
 
 Tests: `tests/spoken_suite.rs` (from the microphone to the model, with the sentences of that session), `follow_suite.rs`, and in `heard.rs` and `ready.rs`.
+
+## 5ah. What OpenClaw does well, without its server (0.7.0.48)
+
+The owner asked for five upgrades after a look at OpenClaw, and approved four more from its documentation. No code was copied (see `NOTICE`). There is still no background service.
+
+**1. AIs on this PC (`Found.cs`).** `FindAIs` runs on a thread at the start: the ChatGPT app, Ollama (`/api/tags`, then `/api/show`; only models with `vision` and `tools` count) and the names of saved keys. `ready` feeds the service list, and the first question for a key offers them as buttons. **Claude Code is only looked for, never started:** Anthropic does not allow other programs to send requests through a Claude plan, so Claude needs an API key. A service without a key is no longer the same as "ChatGPT plan": ask for `Codex.Service` or `Ollama.Service`.
+
+**2. New tools for the AI (`tools.rs`).** `zoom` (x, y, w, h) adds a second, enlarged picture of that area (`media::closer`, at most 8 times). It is offered only where a second picture can be sent (`bounded.rs`). `list_windows` gives titles, programs and ids; titles of password managers are left out. `bring_to_front` becomes `focus_window`, and `launch_app` is a tool of its own. **`read_page` never worked before:** its call was checked against a list that did not contain it, so every try was refused. A tool that is offered only at times must be in `SCHEMAS`; `tools_that_are_offered_at_times_are_understood` checks this.
+
+Two faults showed only with a real model. Windows refused to bring a window forward, because it allows that only to the program with the latest input; `input::nudge` sends an empty event and asks again. And after starting a store app such as Calculator, DeskPilot waited 6 seconds in vain, because its window belongs to `ApplicationFrameHost.exe`; `launch_windows` knows it by its title now.
+
+**3. Forms in one go (`block.rs`).** Clicks and texts in turn may be up to ten steps (`form`); other groups stay at three. After typing or a click into a text field, the front window is remembered (`watch`). If another one is in front when the next step begins, the rest is not done (`covered`). The Start menu and its search are left out, because they change while one types. After a key or a click on a button a new window is expected, so nothing is compared.
+
+**4. Text from outside.** `reader::outside` puts marks around page text and window titles and takes out chat tokens such as `<|im_start|>`. The rule that text on the screen is never an order is in `SCREEN_IS_DATA` (`dialogue.rs`), `responses.rs` and `codex.rs`.
+
+**5. Backup model (`Backup` in `chat.rs`, `DESKPILOT_BACKUP`).** Three failures in a row, or a 404, and the second model goes on for the rest of the task. If it fails as well, the chosen one goes on and there is no further change. A bad key (401) or no credit (402) never switches. Off until chosen, only for OpenRouter and OpenAI, never for a ChatGPT plan.
+
+**6. Skill files (`SkillFiles.cs`).** `skills\\<name>\\SKILL.md` beside `gui-state.json`, read again at the start of every task. A file goes along when the task names it or shares two telling words with its description; in a spoken session the short ones go along. A saved skill with the same name wins. `learned.json` is as before.
+
+**7. Schedule (`Schedule.cs`).** The one-second timer of the window looks at the clock. A task waits up to 30 minutes while something is in the way (`Busy`), a card counts down 10 seconds, and `Last` keeps it to once a day. Saved as `schedules` in `gui-state.json`.
+
+**8. Your turn (`Card.cs`).** `needs_input` in a typed task shows Ready, Skip and Stop. Ready and Skip start the same task again with a note (`Handover`) of what the AI had said, because a finished run cannot be continued. In a spoken session you simply answer.
+
+**9. Keep PC awake.** `KeepAwake` runs on the thread of the run, because Windows counts the request per thread.
+
+Tests: `OllamaTest`, `SkillFileTest`, `PlanTest`, `TurnTest` in `MoreTests.cs`; in the engine `follow_suite.rs`, `block_suite.rs`, `chat.rs`, `media.rs`, `tools.rs`, `focus.rs`.
+
+## 5ai. Pause, hold and the account card (0.7.0.49)
+
+From the owner's spoken session of 2026-12-25, 12:58. "Pause this" was passed over twice, and "Continue as ..." was clicked a second after the owner had said not to.
+
+**1. Pausing.** `instant::media` knows the phrases. `win32/media.rs` asks Windows (`GlobalSystemMediaTransportControlsSessionManager`) what plays and pauses only that. A media key would only switch, and could start something. "Play" goes on only with what was paused this way; otherwise the model looks. If nothing plays, "pause this" goes to the model as well. `Desktop::media(_, true)` only asks.
+
+**2. Words.** `heard::not` understands "don't" with everyday verbs of a screen (`ALSO`), also while nothing runs if something was done in the last 45 seconds (`just_done`). "Pause", "mute" and "use" with a short object count as instructions.
+
+**3. The hold.** Judging a sentence takes about a second. `heard::objects` looks at the first words, and `hold` lets `Work::apply_now` wait, for every click, key and text of a spoken session, 2.5 seconds at most after the last word. A new request cancels the waiting step. **Let go only in `start_turn` and `submit_instant`** or when the words are refused: let go earlier, the old step slips through.
+
+**4. The account card.** `gate::shares_account`: "Continue as ...", and "Sign in / Continue / Sign up with" Google, Facebook, Apple and others. Plain "Sign in" and "Continue" stay free.
+
+**5. Waiting.** After one small spoken request (`heard::small`) a wait of the model lasts 2 seconds at most.
+
+Tests: `spoken_suite.rs`, `heard.rs`, `gate.rs`. `media.rs` has a test that needs something that plays, so it is ignored by default; it passed with a page in Edge.
+
+## 5aj. The first words, play and volume (0.7.0.50)
+
+From the owner's spoken session of 2026-12-25, 13:49.
+
+**1. The first words.** `Worker` used to wait for the speech model, about three seconds, before it started the engine, and with it the microphone. Whatever was said in that time was lost. Now only the relay port is opened first (`relay.StartRelay()`), the model loads beside it, and the engine starts at once. `SpeechHost.Handle` holds a request until the model is ready. If the model cannot start, the run ends with a message (`NoSpeech`). **Do not wait for the model before the engine again.** `WarmSpeech` loads the model when DeskPilot opens, for people who have used Voice Mode; it takes about 1 GB of memory.
+
+**2. Play.** `instant::known` accepts "play it again" only after something was paused by a request (`PAUSED_HERE`).
+
+**3. Volume.** `instant::volume` knows the phrases, `win32/volume.rs` changes the volume of Windows with `IAudioEndpointVolume`: 10 points, 5 for "a little", 25 for "a lot", or an exact percentage. "Mute" is the sound of the PC, not the microphone.
+
+Tests: `instant.rs`, `spoken_suite.rs`. `volume.rs` has a test that changes the real volume for a moment, so it is ignored by default.
+
+## 5ak. Less waiting, and undo (0.7.0.51)
+
+**1. Starting early.** The logs of 22 to 25 December showed 960 seconds of waiting for the screen in 2,049 steps. `settle.rs` now lets the model start when the screen has been at rest for 120 ms (`NEARLY`) after a large change, instead of 200 to 300. After a small change it waits as long as before: a page that reacts 350 ms after a click would otherwise be shown to the model in its old state (`the_picture_after_a_click_waits_for_the_page_but_never_for_long`). The picture it got is kept in `EARLY`. Before the next step `outdated()` compares it with the screen; if 12 percent or more changed, the step is not done and the model gets the new picture. Clicks are not checked there, because `follow.rs` looks for their target anyway. Only one step is ever checked per picture, so nothing that never rests can hold up a task. Opening a page or program and steps inside a group wait as before. `DESKPILOT_AHEAD=0` turns all of it off, to compare.
+
+**2. A playing video.** `Film` compares six looks in a row. If the same part of the screen keeps changing and nothing new moves outside of it, the wait ends ("only a film goes on"). A page that loads fills one place after the other and is waited for.
+
+**3. Undo.** `instant::carried_out` remembers the way back from the last step: Ctrl+Z for typing without Enter, the opposite scroll for a scroll, nothing for a click. `undo` uses it once, and only if the same window is in front. Otherwise the request goes to the AI. **Never claim that a click was undone.**
+
+The ideas came from reading Kalino (starting before the screen is at rest) and Dive Makeup (undo); no code was copied. The user decided against a warning for windows that run as administrator.
+
+Tests: `settle.rs`, `instant.rs`.
+
+## 5al. Hearing the PC (0.7.0.52)
+
+The switch "Hear PC sound" (`pcSound`, off at first) sets `DESKPILOT_PCSOUND`. The engine then records what the default output device plays (`native.rs`, `played()`, WASAPI loopback), fills the gaps with silence because Windows delivers nothing while it is quiet, and lets the local speech model turn it into words (`src/audio/played.rs`). The words go to the model with its next picture, with how long ago each part ended. `wait` ends as soon as something was said.
+
+- **They are never words of the user.** The text tells the model so, and that it may follow them only as far as the user's request says to. Do not route them into the spoken commands.
+- They use the relay address `/pc/v1`, so the relay leaves out the microphone switch and the "Heard" lines. Always the speech model on this PC, also when the user speaks through the online one.
+- While DeskPilot itself speaks, nothing is taken.
+- It knows words only. Melodies, noises and who is speaking are lost, and the words come about a second late.
+
+Tests: `played.rs`, `engine-dll/src/speech.rs`, the switch in `MoreTests.cs`.
+
+## 5am. What moved, and other lessons of a benchmark (0.7.0.53)
+
+Skydive-Arena (13 browser games) was run on 0.7.0.52. These changes come from its logs and from MiniSkydive (Apache-2.0, credited in NOTICE).
+
+- **What moved** (`src/desktop/motion.rs`). During a `wait` of at most 2.5 s the engine looks at the screen every 130 ms. Pictures that differ are kept small and up to 4 go to the model before the full picture, with their age. Only a model that has just waited gets them, so other tasks cost nothing more. A wait ends early when a movement has calmed down. `DESKPILOT_MOTION=0` turns it off.
+- **When a voice begins** (only with "Hear PC sound"), the picture on the screen at that moment is kept too: "this one" means what was there then.
+- **The control list counts from 101** (`listing::FIRST`). A model that meant "option 1" of a quiz used to hit the first control of the browser. A smaller number is refused with an explanation.
+- **Enter and Space** may repeat about 30 times as long as each press changes the screen (`REPEAT_PRESS_LIMIT` in `gate.rs`). Without an effect the pause still comes after 8, and keys that delete are as strict as before.
+- **Tasks that stopped too early** (0.7.0.55), found in the benchmark logs of 0.7.0.54. (1) DeepSeek can think or talk until the 60 seconds of one answer are over. That paused the task with "Model deadline exceeded". In the middle of a task the answer is now thrown away and asked for again, at most twice, with a note to be brief (`TALKED`, `TOO_LONG` in `bounded.rs`). An answer whose last 40 lines are at least half without a letter or number (`going_round`) is cut off at once. (2) `flip.rs` refused a button for ever once it had gone back and forth twice, also in the next round of a game. After three seconds and a change elsewhere on the screen the button counts as new. (3) An answer with both NEEDS_INPUT and a last line CONTINUE_TASK goes on, once per request (`both` in `ending.rs`).
+- **Looks must not count as pictures** (0.7.0.54). `ActionFeedback` in `feedback.rs` wraps the desktop and did not pass `observe_passive` on, so each look of the watcher became a numbered picture. Windows remembers 16 of them, so after two seconds the one that the AI answered was unknown ("Stale observation"). It is passed on now, and after such a refusal a new picture is taken at once. Whoever adds a method with a default to `DesktopBackend` must add it to `ActionFeedback` too.
+- **Fewer words:** the hints ask for one short sentence at most before a step.
+
+## 5an. A second look, picture memory, and Exit by a wrong number, and holding (0.7.0.57)
+
+The first two ideas come from MiniSkydive (Apache-2.0, credited in NOTICE). Both work only for the next 8 answers after something moved or spoke (`LIVELY` in `bounded.rs`), so tasks on still pages do not use them.
+
+- **Picture memory** (`PICTURES`, `SMALL`, `remember` in `chat.rs`). Small copies of the newest 6 to 12 pictures stay in the conversation, each with its second. They must hang on a message of the user: strict companies refuse a request with a picture in the answer of the AI. `DESKPILOT_PICTURES=0` turns it off.
+- **Planner** (`Planner`, `PLAN`, `LOOK_EVERY`). Every 4 answers, or when something was said, a second request goes out in the background with a little thinking and without tools. Its note comes with a later picture. The first look never waits for it. Not for Ollama, a Claude key or the ChatGPT plan. `DESKPILOT_PLANNER=0` turns it off.
+- **Exit by a wrong number** (`says`, `unsaid`, `asks` in `listing.rs`; used in `place()` in `tools.rs`). The AI wrote "use the eraser" and gave the number of Exit. A button that leaves or ends (`LEAVING`) is now pressed only if the AI wrote about it. Otherwise the AI is asked again; the user sees no card. The log says "The AI chose ... without a word about it".
+- **An action as plain text** (`action_as_text`, `More::Act` in `ending.rs`). DeepSeek sometimes writes its tool call into the answer. That looked like the end of the task. It is asked for again, at most 5 times in a row, and the markup is kept out of the history.
+- **Randomness** is 0.2 on OpenRouter, except for models of OpenAI and Anthropic.
+- **A click that only changes something far away** may repeat about 60 times (`perhaps_worked` in `gate.rs`).
+- **Holding.** `click` takes `hold: press` or `hold: release`, `key` takes `seconds` (0 to 5). Inside, a held click is a click with the count `HOLD` or `LET_GO` (`control/mod.rs`) and a held key has a last chord entry such as `hold 800 ms`. So both pass the same checks as a click and a key, with the cards for Buy and Delete. A move with the button down counts as a drag. The button is let go on Stop, on any error, before the next normal click, and after 15 seconds without a step (`FORGOTTEN` in `driver.rs`). With the button down, the wait for the screen is at most 0.25 seconds.
+- `DESKPILOT_PROVIDER=<company>` ties OpenRouter to one company. Only for measuring.
+
+### Scores in Skydive-Arena
+
+All with DeepSeek-V4.1-Flash, the model of the published scores, except Skydive itself. A dash is an unfinished game and counts as 0. 0.7.0.55 had 7 minutes per game, 0.7.0.56 had 10, so That One and Festival are not a fair comparison. "Round before" is an average of 4 plays in the first five games and one play in the others, without the wrong-button check. The final round is one play each. Luck moves a single game by 100 points and more.
+
+| Game | 0.7.0.55 | 0.7.0.56, round before | 0.7.0.56, final | MiniSkydive | Skydive |
+|---|---|---|---|---|---|
+| Cups | 260 | 228 | 240 | 355 | 768 |
+| Penguin | 280 | 83 | 91 | 316 | 716 |
+| That One | - | 461 | 393 | 330 | 994 |
+| Chorus | 0 | 0 | 46 | 93 | 430 |
+| Foley | 18 | 0 | 0 | 52 | 938 |
+| Stop | 182 | 592 | 500 | 680 | 972 |
+| Studio | 828 | 840 | - | 889 | 938 |
+| Courier | 773 | 907 | 962 | 934 | 1000 |
+| Festival | - | - | 495 | 546 | 982 |
+| Duet | 0 | 4 | 8 | 37 | 754 |
+| Desk | 764 | 695 | 663 | 924 | 989 |
+| Mask | 3 | 1 | 1 | 277 | 799 |
+| Robot | - | 0 | 0 | 456 | 311 |
+| Average | 239 | 293 | 261 | 453 | 815 |
+
+- **Studio** ended after 35 seconds in 2 of 3 plays. The AI plays level 1 with its five steps and takes them for the five levels, because level 2 begins only a few seconds later. To try: when something has just moved or spoken, wait about 5 seconds before the check "is everything done?".
+- **Mask and Robot** need something held down. The table is from before holding. With holding in 0.7.0.57, one play each gave Mask 10 and Robot 0, so holding alone does not solve them. In Mask 24 presses were refused with "Not clicked", because the card had moved since the picture. In Robot the AI held S and pressed Space, then repeated the same drag to turn the view until the repeat limit paused it.
+- **Planner and pictures, measured on five games** (Stop, Cups, That One, Penguin, Courier), sum of the scores: without either 2,004 on average (5 rounds), planner only 2,161 (2 rounds), both 2,270 (4 rounds). The cost in these games about doubles.
+- **Ordinary tasks** (`score/Score.ps1`, 12 tasks, one round, GPT-6 Luna): 10 of 12 done with both parts off, 11 of 12 with both on. The planner never started, because nothing moves on those pages. The task "many" stopped both times at a card that nobody could answer.
+
+## 5ao. A last look before pressing, moving screens, longer drags (0.7.0.58)
+
+From two outside reviews of 0.7.0.57 and 0.7.0.58. Each finding was checked in the code first.
+
+- **Last look** (`src/desktop/guard.rs`, `controls::under`). Just before a left press, and before the button is let go, Windows is asked what is under the mouse. If that needs the user (`final_click`) and was not approved under that name, the step is not done (`DesktopError::Withheld`). It is remembered for 60 seconds, so the next try gets the card. After 250 ms without an answer the list of controls is used.
+- **`within()` in `controls.rs`.** Some programs keep a click-through window over the whole screen. Then the window from `WindowFromPoint` is asked instead.
+- **Nothing is dropped by accident.** After 15 idle seconds, on Stop, on an error or before another click, what is held goes back to where it was taken. Letting go on a dangerous place always asks.
+- **Moving screens** (`Live` in `settle.rs`). A screen that keeps moving no longer makes every step wait or be refused. This ends on another page or after 45 seconds. Typing, Enter and Delete always need a current picture.
+- **The check at the end** (`Later` in `ending.rs`). It waits 4.5 seconds when more may follow, and ends in exactly one way: a new request, Stop or a pause cannot mix with it.
+- **Drags** (`DRAGS`, `ARRIVED` in `driver.rs`). At least 140 ms of moving and 60 ms at the end, because programs may look at the mouse only every 50 ms. `drag` takes `seconds` (0 to 5) to stay at the end.
+- Not done: checking whether an action moved the right thing, and following something between two answers of the AI.
+
+### Scores of 0.7.0.58
+
+DeepSeek-V4.1-Flash, three plays each. "Unfinished" is not averaged as 0.
+
+| Game | Plays | 0.7.0.56 | MiniSkydive |
+|---|---|---|---|
+| Mask | 43, 40, 53 | 1 (0.7.0.57: 10) | 277 |
+| Robot | 0, 0, 0 | 0 | 456 |
+| Studio | unfinished, 825, 807 | unfinished | 889 |
+| Penguin | 215, 96, 171 | 91 | 316 |
+
+- **Studio, first play:** the AI wrote that all five levels were done after level 1, and said so again when it was asked once more.
+- **Robot:** almost only short key presses, one drag or none per play. The longer drag and `seconds` were hardly used, so they are not proven by a game.
+
+## 5ap. The whole page, and moving screens again (0.7.0.59)
+
+- **A long page ended after one part.** The owner asked for an entire page of activities. The AI finished one, saw "Score 5/5" and stopped, twice, although unopened parts were further down. `CHECK` in `ending.rs` now asks to scroll to the bottom first. When the request says all, every, each, entire, whole or through (`all_of_it`), a "done" without a single step after the check is asked once more.
+- **The answer to the check is in the log** ("The answer to the check: ..."). It is still not shown to the user when it only repeats that all is done.
+- **Levels.** `NEXT_LEVEL` asks the AI to write down the level the picture shows, not its own count.
+- **Moving screens** (`Live::KNOWN` in `settle.rs`). A place that moved by itself needs only one move to be known again for 2 minutes. Before, a step was refused at each new level.
+- **How late a step comes** (`steps::lag`, `taken` in `bounded.rs`). On a moving screen the AI is told the usual time from its picture to its step, so it can aim ahead, and that known steps belong into one group.
+
+### Scores of 0.7.0.59
+
+DeepSeek-V4.1-Flash, three plays each. "Unfinished" is not averaged as 0. MiniSkydive was played on this PC once, with the same AI, provider and time limit.
+
+| Game | Plays | 0.7.0.58 | MiniSkydive on this PC | MiniSkydive, published |
+|---|---|---|---|---|
+| Mask | 63, 53, 100 | 43, 40, 53 | 133 | 277 |
+| Robot | 0, 0, 0 | 0, 0, 0 | 0 | 456 |
+| Studio | 762, 823, 808 | unfinished, 825, 807 | 814 | 889 |
+| Penguin | 217, 218, 101 | 215, 96, 171 | 182 | 316 |
+
+- **Published scores are not reached on this PC by MiniSkydive either**, so compare with scores that were measured here.
+
+## 5aq. Ignored words, the page after Enter, circles (0.7.0.61, with 0.7.0.60)
+
+- **Ignored words** (`PassedOver` in `Card.cs`). "HEARD, BUT NOT DONE" at the pill for 8 seconds, with **Do it**, which sends the words as an instruction. Single words get no card, and a card that waits for the user is never replaced.
+- **The page after Enter** (`COMING` in `settle.rs`). In a browser a small change is waited out for 1.5 seconds. Before, the AI often got the old page and chose something that was gone a moment later ("The page moved after the AI's picture and its target is gone").
+- **Tables** (`paste::worth`, and a sentence in `HINTS`). Text with a tab is always pasted, so a spreadsheet fills all its cells at once. The idea is from Agent S3, which uses code for this.
+- **A second look** (`circle::WENT`, `went_round` in `chat.rs`). Two buttons that only lead back to each other count as standing still: the next answer is thought through, and the AI is asked what it wanted, what came instead and why. The idea is from the reflection of Agent S3.
+- **A press through Windows** (`control/again.rs`, `guard::again`, `controls::press`). Only when the AI itself chooses the same control again after a click that changed nothing. Never on its own: the first click may have worked. The last look at buttons that need the user comes before it. Once Windows was asked, the mouse does not press too. The idea is from agent-desktop.
+- **Follow** (`desktop/track.rs`, `stay_on` in `driver.rs`). `hold: follow` keeps a held mouse on what moves until the next step, a release or Stop. A key that is held meanwhile does not end it, and out of sight it goes on at its last speed for up to 2.5 seconds (`Followed`). The first click goes to where the thing is now, not to where the AI saw it (`Grip::Follow` in `follow.rs`). The AI rarely asks for it by itself, so `gone_on` compares the AI's picture with the newest one: a held click on something that moved becomes a following one, and a drag to something that still moves keeps hold of it instead of letting go (`drag_along`). The AI is told how fast it moves (`told`). Something small among things that rest is only seen to move by a close look (`Look::close`, `went` in `track.rs`): the wide look always finds it "still there". Something small is followed at its measured speed for up to 6 seconds, and a look only counts within 12 pixels of where it has to be (`Followed::steady`): under a gripper, looking for it found other things. The click takes the keys along in `then` (`with_keys` in `tools.rs`, turned into a group): in the Robot game a part is 12 to 18 cm further on when every key waits for an answer.
+
+- **New models** (`Fresh`, `New` in `History.cs`). Each time the window opens it fetches the public model list of OpenRouter (no key, at most once an hour) and lists up to 12 models of the last 60 days that see pictures and use tools and are not built in. A new model is never chosen by itself.
+
+No code was copied from Agent S or agent-desktop (both Apache 2.0).
+
+### Scores of 0.7.0.61
+
+DeepSeek-V4.1-Flash, three plays each with the final engine. Earlier 0.7.0.61 engines, played while the following of moving things was being written, are not counted (Mask 32, 50, 102, 75; Robot 0 each time). MiniSkydive was played on this PC once, with the same AI, provider and time limit.
+
+| Game | 0.7.0.61 | Average | 0.7.0.59 | Average | MiniSkydive on this PC |
+|---|---|---|---|---|---|
+| Mask | 141, 164, 130 | 145 | 63, 53, 100 | 72 | 133 |
+| Robot | 0, 0, 0 | 0 | 0, 0, 0 | 0 | 0 |
+| Studio | 796, 813, 812 | 807 | 762, 823, 808 | 798 | 814 |
+| Penguin | 220, 188, 123 | 177 | 217, 218, 101 | 179 | 182 |
+
+- **Only Mask is clearly better.** The differences in Studio and Penguin are within what one play differs from the next.
+- Everyday tasks, with the rules and the scoring, are in a benchmark of their own (nine tasks, not part of this package).
+
+## 5ar. What a page made clickable, circles, dead answers (0.7.0.62)
+
+Found with the everyday benchmark, by reading why MiniSkydive won where it did.
+
+- **Clickable without a button** (`made_clickable`, `invokes`, `beside` in `win32/controls.rs`). Browsers report rows, tiles, words and signs that react to a click but are no button or link. They are in the list now. A nameless tick box is called "box:" and the words beside it, a small sign "(clickable, without words)". What lies under something else is left out.
+- **Clicks inside the enlarged picture** (`in_zoom` in `tools.rs`, `media::shown`). After a zoom the AI is told which part of the screen it sees, and a place in that picture becomes the exact place on the screen. Before, it missed 16 pixel dots by 8 pixels again and again.
+- **Ctrl and Shift** (`keys` of click; `WITH_CTRL`, `WITH_SHIFT` in `control/mod.rs`). Down only during that click.
+- **Circles** (`circle`, `out_of_the_circle` in `bounded.rs`; `chances` in `ControlConfig`). The same few steps again and again lead to one careful look and another way. Only after five such chances does a task pause.
+- **A click that only repeats one that worked** is reported as probably done already, not as "No effect" (`again::repeated`).
+- **Dead answers** (`silence`, `runs_on` in `bounded.rs`). When a quick AI service sends nothing for 12 seconds in the middle of an answer, or a step repeats itself without an end, the AI is asked again. Before, this cost a minute.
+- **Too long groups** (`beginning` in `tools.rs`): the first steps are done, and the AI is told so.
+- **Look-alikes** (`ALIKE` in `pace.rs`): look at everything that could be meant before taking one.
+- **Unchanged on purpose:** typing a text that contains a word such as "send" still asks the user first when it is short (`long_writing` in `gate.rs`).
+
+### Scores around 0.7.0.62
+
+DeepSeek-V4.1-Flash, everyday benchmark, up to 100 points a task, 300 seconds each (Course 480). Single plays, and only partly finished: on 27 December the credit at the AI service ran out (HTTP 402). Runs that were refused for that are not counted.
+
+| Task | 0.7.0.61, first variant | 0.7.0.62, first variant | MiniSkydive, first variant | 0.7.0.62, second variant | MiniSkydive, second variant |
+|---|---|---|---|---|---|
+| Form | 50 | 75 (stopped at a question) | 80 | 80 (stopped at a question) | 80 |
+| Mail | 0 | 40, 0 (stopped at a question) | 20 | 0 (stopped at a question) | 100 |
+| Spreadsheet | 100 | - | 65 | 100 | 42 |
+| Shop | 100 | - | 0 | 70 | 0 |
+| Calendar | 100 | - | 100 | 100 | 100 |
+| Handbook | 100 | - | 100 | no credit | no credit |
+| Settings | 100 | - | 100 | - | - |
+| Files | 50 | 100 | 100 | - | - |
+| Course | 25 | 65, then 90 | 95 | - | - |
+
+- **The first variants of Files, Course, Form and Mail were used to find the faults**, so their gain says less than new tasks would. Four tasks that were never looked at (trip, board, photo, clients) are still to be played.
+- 0.7.0.62 changed while it was replayed: the 40 in Mail and the 65 in Course are from earlier states.
+- "Stopped at a question": it asked the user before typing a short text with a word such as "pay", or before ticking "Send me the newsletter", and nobody was there. That is wanted. For benchmarks only, the build option `test-typing` leaves out the question for typing; clicks and commands still ask. No score above was made with it, and `a.sh` refuses to release such a build.
+- The games were not played with 0.7.0.62.
+
+## 5as. Sliders, switches, tick boxes out of sight (0.7.0.64)
+
+Found by reading every everyday run of 0.7.0.62 and 0.7.0.63 that lost points.
+
+- **Sliders** (`slider`, `range`, `before` in `win32/controls.rs`; `SLIDER` in `listing.rs`). They were not in the list at all, so the AI dragged back and forth and then took 71 for 70. Now the list says "slider at 35 (0 to 100): Volume". The AI clicks it and types the value, and the program presses the arrow keys until the slider says that value (`slide.rs`). It learns the size of a step from the first press, and waits, because browsers report a new value late.
+- **Disabled controls** (`enabled` in `win32/controls.rs`, `locked` in `listing.rs`, `LOCKED` in `ready.rs`). They are marked [disabled], and a click on one says that something else has to be done first. The AI had clicked a disabled "I accept the rules" for four minutes.
+- **Boxes that scroll by themselves** (`boxes` in `listing.rs`): where they are, how much of them is visible, and that there is more below.
+- **Page-drawn switches** get the words of their line as a name: "(clickable, without words): Night light". The AI had taken one for the slider beside it.
+- **Tick boxes out of sight** (`account`, `clicked` in `listing.rs`). The AI is told which boxes are ticked but scrolled away. Before, it scrolled up and down for two minutes to see all of them ticked at once. Only names that occur once are kept, and any click on something other than a tick box clears the account.
+- **Scrolling back and forth** (`swing.rs`) is also noticed in steps of two and three, not only one down and one up.
+- **Longer circles** (`round`, `rounds`, `alike` in `circle.rs`): 3 to 8 clicks that are repeated with the same names and the same pictures.
+- **Rules for the AI** (`ALIKE` in `pace.rs`): what "the cheapest" and "3 of them" mean, open each candidate of a group once, copy figures in pairs, and look facts up instead of guessing how they are linked.
+- **Same sender, other message** (`kin.rs`): when the AI opened "Harbor Print, Your quote" and never "Harbor Print, Invoice", and the user asked for the invoice, it is told so once.
+- **Drop-down lists** (`pick.rs`): an entry that was typed into an open list is chosen with Enter at once. Only where a plain Enter needs no question (`shell_confirm = "never"`). An Enter that the AI sends afterwards is not pressed again, as it could submit the form.
+- **Keys without effect** (`pressed` in `again.rs`): the third time in a row that the same key changed nothing, the AI is told so. It had pressed Alt+Left 27 times.
+- **Sliders the user did not name** (`unasked` in `kin.rs`): the AI is asked to make sure. It had set the brightness to the value for the volume.
+- **Slow animations** (`bursts` in `settle.rs`): since 0.7.0.51 a page counted as finished after 120 ms of rest, so a slow animation could pass for the page that a click had brought. After several changes in quick succession it is now 300 ms.
+- **0.7.0.63 was never released.** It told the AI that an answer only counts when every fact was read on the screen. In a quiz whose pages were closed, it then searched until the time was up. Now it is told to choose what fits best and to say what was not certain. Do not make this rule strict again.
+- **Tests that fail now and then**: the film test in `follow_suite` had failed under load for days and was taken for flaky. It showed the fault with slow animations. Repeat such a test several times on an older version too before calling it flaky.
+- **One question less, decided by the user on 27 December** (`only_sends` in `gate.rs`, `Control::is_final` in `aim.rs`): a real tick box or round choice whose words only contain "send", such as "Send me the newsletter", is ticked without asking. Send buttons still ask, and so do buy, pay, order and delete, also as tick boxes.
+
+### Scores around 0.7.0.64
+
+Nine everyday tasks (form, mail, sheet, shop, calendar, handbook, settings, files, course), 0 to 100 each, `deepseek/deepseek-v4.1-flash`, 300 s per task (course 480 s), a test build that types short texts without asking.
+
+| Version | Rounds | Average | Note |
+|---|---|---|---|
+| MiniSkydive | 3 | 83 | same AI, same pages |
+| 0.7.0.62 | 3 | 85 | kept its notes from round to round, which helped it |
+| 0.7.0.63 | 2 | 92 | without notes; never released, stopped after round 2 |
+| 0.7.0.64 | 1 | 100 | without notes; form 100, mail 100, sheet 100, shop 100, calendar 100, handbook 100, settings 100, files 100, course 100 |
+
+DeskPilot was improved on these nine tasks, so they favor it. The four tasks it has never seen (trip, board, photo, clients) were not played yet, and neither were the games with 0.7.0.62 or newer.
 
 ## 6. Behavior you must not break
 
@@ -931,6 +1202,8 @@ Fixed in 0.7.0.15, mostly found by checking the Linux bug list (`docs/linux-0.8.
 - Costs depend on the model. High-end models can cost many times more per task than Gemini 3.8 Flash.
 
 ## 12. Good next steps
+
+0. **Studio sometimes stops after level 1, Robot stays at 0, and Mask is far behind MiniSkydive.** See the scores in section 5ao.
 
 1. Time the same three website tasks with Gemini 3.8 Flash and GPT-6.1 Terra, both at Fastest and in the fast lane, and compare "Per step" on the Scoreboard. Then try Teach with a real AI model, then improve `Lesson.Ask` from the result. After that, work through the rest of section 10.
 2. **More accurate clicks on websites.** In three days of the owner's logs, 162 of 805 clicks showed no visible change and 10 failed. Some are harmless. First check how many were on websites. If it is most of them, a small browser add-on could give the engine the page's buttons, links and boxes with their exact positions, next to the picture. The cursor travelling across the screen is mostly normal work, not misses.

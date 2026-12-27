@@ -121,9 +121,11 @@ internal sealed partial class Program {
     try{main.Icon=System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"deskpilot-ai.ico")));}
     catch(Exception){try{using(var i=System.Drawing.Icon.ExtractAssociatedIcon(Tool.Exe))main.Icon=Imaging.CreateBitmapSourceFromHIcon(i.Handle,Int32Rect.Empty,System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());}catch(Exception){}}
     TitleBar(main);RestoreWindow();
-    foreach(var pair in new[]{new[]{"ChkSpeakReplies","speakReplies"},new[]{"ChkClickSound","clickSound"},new[]{"ChkReadPages","readPages"},new[]{"ChkRecordReplay","recordReplays"},new[]{"ChkShowHud","showHud"},new[]{"ChkCard","replyCard"},new[]{"ChkToggle","shiftSpace"},new[]{"ChkAutoScroll","autoScroll"}}){
+    foreach(var pair in new[]{new[]{"ChkSpeakReplies","speakReplies"},new[]{"ChkClickSound","clickSound"},new[]{"ChkReadPages","readPages"},new[]{"ChkRecordReplay","recordReplays"},new[]{"ChkShowHud","showHud"},new[]{"ChkCard","replyCard"},new[]{"ChkToggle","shiftSpace"},new[]{"ChkAwake","keepAwake"},new[]{"ChkAutoScroll","autoScroll"}}){
         var box=(CheckBox)main.FindName(pair[0]);box.IsChecked=saved.Get(pair[1],true);box.Click+=(s,e)=>SaveState();
     }
+    var ear=(CheckBox)main.FindName("ChkPcSound");ear.IsChecked=saved.Get("pcSound",false);ear.Click+=(s,e)=>{SaveState();WarmSpeech();};
+    keepAwake=Check("ChkAwake");((CheckBox)main.FindName("ChkAwake")).Click+=(s,e)=>keepAwake=Check("ChkAwake");SetupSchedule();
     SetupQuick();((CheckBox)main.FindName("ChkShowHud")).Click+=(s,e)=>ShowPill();
     Mode(false).Click+=(s,e)=>SaveState();Mode(true).Click+=(s,e)=>SaveState();
     var hot=saved.Get("emergencyHotkey","Ctrl+Alt+Shift+Escape");
@@ -157,6 +159,7 @@ internal sealed partial class Program {
     if(closing)return;
     ticks++;TeachTick();
     if(active){DrawRun();TaskBadge();}
+    if(planned.Count>0||soon!=null)ScheduleTick(DateTime.Now,Locked());
     if(ticks%4!=0)return;
     if(File.Exists(config)){
         var now=File.GetLastWriteTimeUtc(config);
@@ -175,8 +178,9 @@ internal sealed partial class Program {
     }
     Health("startup");PollRecording();
     if(again)return;
-    // New PC: ask for a key once, then show the tour.
-    WithKeys(names=>{
+    // New PC: offer what is there already or ask for a key, once, then show the tour.
+    FindAIs(names=>{
+        var found=FoundText(ready,ClaudeCode.Here());if(found.Length>0)Line("SYS",found);
         var s=Catalog.Find(settings.Provider);
         if(s!=null&&names!=null&&!HasKey(s,names))ShowKey(null,true);
         if(!saved.Get("tutorialSeen",false)||saved.Get("tour","")!=TourText.Version)Tour(); // A new tutorial opens once, even where the old one was turned off.

@@ -143,6 +143,136 @@ impl Drop for BoundedWire<'_> {
     }
 }
 
+/// A model can lose itself in words until its time is up. It gets another try this often.
+const TALKED: usize = 2;
+/// How often the AI is asked anew when its answers cannot be used.
+const USELESS: usize = 4;
+
+const TOO_LONG: &str = "Your last answer ran on without an end, so it was thrown away and nothing of it was done. Do not think it over again. Say at most one short sentence and take the next step now, or finish.";
+
+/// While something moves or speaks, small copies of the newest pictures stay in the conversation, as
+/// in MiniSkydive. Above the first number the oldest go, down to the second: each time they go, the
+/// service has to read what follows anew.
+const PICTURES: (usize, usize) = (12, 6);
+const SMALL: u32 = 768;
+/// For this many answers after something moved or spoke.
+const LIVELY: u8 = 8;
+/// More words than this without a step are too late when the screen does not wait.
+const WORDY: usize = 4000;
+
+/// How long an answer may take before the AI is asked again.
+struct Bounds {
+    words: usize,
+    silence: std::time::Duration,
+    /// The third time it is what the user wants: the same line a hundred times.
+    repeats: bool,
+}
+
+/// Now and then a service stops in the middle of an answer and sends nothing more. When this AI has
+/// always been quick, waiting for the whole time limit is of no use. A slow one gets its time.
+fn silence(slowest: std::time::Duration, answers: u32) -> std::time::Duration {
+    const LEAST: std::time::Duration = std::time::Duration::from_secs(12);
+    if answers < 3 { std::time::Duration::MAX } else { LEAST.max(slowest * 5) }
+}
+
+/// The end of a step is written again and again: the same few signs, or the same piece.
+fn runs_on(written: &str) -> bool {
+    const TAIL: usize = 1200;
+    let all = written.as_bytes();
+    let Some(tail) = all.len().checked_sub(TAIL).map(|from| &all[from..]) else { return false };
+    (1..=TAIL / 6).any(|round| tail[round..] == tail[..TAIL - round])
+}
+
+/// A second look in the background while the first goes on without waiting, as in MiniSkydive. The
+/// quick one acts without thinking. This one may think and leaves a note for a later answer.
+#[derive(Clone, Default)]
+struct Planner {
+    note: Arc<std::sync::Mutex<Option<String>>>,
+    busy: Arc<std::sync::atomic::AtomicBool>,
+    failed: Arc<std::sync::atomic::AtomicU8>,
+}
+
+/// Answers between two looks, unless something was said.
+const LOOK_EVERY: u32 = 4;
+const PLAN: &str = "This is not a step. It is a second look in the background while the task goes on, so use no tools. In at most 70 words write down what the one who acts must not lose: each spoken instruction or change of mind together with what was on the screen at that second; for something that moved, its way through the pictures from the first place to the last; and any wrong belief or click so far, with what to do instead. No timing, no waiting and no \"now\": the screen has gone on when this is read. If there is nothing of that kind, answer only: -";
+
+/// What a step was, to notice when the same ones come again and again.
+#[derive(Clone, Debug, PartialEq)]
+struct Did {
+    what: String,
+    at: Option<(f64, f64)>,
+}
+
+impl Did {
+    /// Nothing for steps that only look or wait. Those may repeat.
+    fn of(call: &Call) -> Option<Self> {
+        if ["wait", "inspect", "zoom"].contains(&call.name.as_str()) {
+            return None;
+        }
+        let mut args: Value = serde_json::from_str(&call.arguments).ok()?;
+        if let Ok(Some(read)) = tools::from_zoom(&call.name, &args) {
+            args = read;
+        }
+        let fields = args.as_object_mut()?;
+        fields.remove("note");
+        let point = fields.get_mut("target").and_then(Value::as_object_mut).and_then(|target| target.remove("point"));
+        let at = point.and_then(|point| Some((point["x"].as_f64()?, point["y"].as_f64()?)));
+        Some(Self { what: format!("{} {args}", call.name), at })
+    }
+
+    /// An AI that repeats itself never gives exactly the same place.
+    fn same(&self, other: &Self) -> bool {
+        const NEAR: f64 = 0.012;
+        self.what == other.what
+            && match (self.at, other.at) {
+                (Some(a), Some(b)) => (a.0 - b.0).abs() <= NEAR && (a.1 - b.1).abs() <= NEAR,
+                (a, b) => a == b,
+            }
+    }
+}
+
+/// How many of the newest steps make one round of a circle, as in MiniSkydive: one step again and
+/// again, or two or three in turn.
+fn circle(done: &[Did]) -> Option<usize> {
+    (1..=3).find(|&round| {
+        let turns = match round {
+            // Several times "+", or down a long page.
+            1 if done.last().is_some_and(|last| last.what.starts_with("scroll") || last.what.contains("key")) => 9,
+            1 => 5,
+            _ => 3,
+        };
+        let all = round * turns;
+        done.len() >= all && {
+            let last = &done[done.len() - all..];
+            // Eight times down a page is not four times "twice down".
+            (round == 1 || last[1..round].iter().any(|step| !step.same(&last[0]))) && (round..all).all(|at| last[at].same(&last[at - round]))
+        }
+    })
+}
+
+const ROUND: &str = "This is not a step, so use no tools. The last steps went round in a circle or had no effect, and the task did not get further. So something that was believed is wrong. Look at the newest picture as if for the first time and compare it with what the task asks. In at most 90 words: what those steps really did (for example the click landed on another row, or each click undid the one before), what is true on the screen now, and one clearly different way to go on: another control or its number in the list, the exact place, the keyboard, scrolling, or leaving this part and doing the rest of the task first.";
+const STUCK: &str = "Your last steps went round in a circle or had no effect, and the task did not get further. Do not repeat them. Look at the newest picture as if for the first time and take a clearly different way: another control or its number in the list, the keyboard, scrolling, or the rest of the task first.";
+
+/// When the picture was taken and, while things move, how late the answer comes.
+fn taken(now: f32, lag: Option<std::time::Duration>) -> String {
+    let mut text = format!("The picture above was taken at second {now:.1}.");
+    if let Some(lag) = lag {
+        text += &format!(
+            " Your step happens about {:.1} seconds after it. For something that moves, aim at where it will be then, not at where it is in the picture. Steps you already know, such as keys to hold one after the other, belong into one group.",
+            lag.as_secs_f64()
+        );
+    }
+    text
+}
+
+/// It repeats lines that say nothing, as in "Go." and "." over and over.
+fn going_round(text: &str) -> bool {
+    const LINES: usize = 40;
+    let empty = |line: &&str| !line.chars().any(char::is_alphanumeric);
+    let last = || text.lines().rev().filter(|line| !line.trim().is_empty()).take(LINES);
+    last().count() == LINES && last().filter(empty).count() * 2 >= LINES
+}
+
 pub(in crate::models) struct Assistant {
     pub text: String,
     pub calls: Vec<Call>,
@@ -169,6 +299,11 @@ pub(in crate::models) trait Codec: Clone + Send + Sync + 'static {
         None
     }
 
+    /// The service had trouble. True when another model takes over and is to be asked at once.
+    fn fall_back(&self, _error: &ModelError, _passing: bool) -> bool {
+        false
+    }
+
     fn user(&self, text: &str) -> Value;
     fn attach_image(
         &self,
@@ -179,6 +314,15 @@ pub(in crate::models) trait Codec: Clone + Send + Sync + 'static {
     /// Words that go with the picture that was attached last, and away with it.
     fn attach_list(&self, _turn: &mut [Value], _text: String) {}
     fn prune_images(&self, turn: &mut [Value]);
+    /// Puts small copies, each with its label, in the place of the pictures that were taken out.
+    fn remember(&self, _turn: &mut [Value], _kept: Vec<(String, String)>) {}
+    fn has_picture(&self, _message: &Value) -> bool {
+        false
+    }
+    /// The same request for a slower answer that may think and must not act.
+    fn slower(&self, _request: RequestBuilder) -> Option<RequestBuilder> {
+        None
+    }
     fn answer(&self, call: &Call, result: &Value) -> Value;
     fn answers(&self, items: Vec<Value>) -> Vec<Value> {
         items
@@ -196,6 +340,10 @@ pub(in crate::models) trait Codec: Clone + Send + Sync + 'static {
     ) -> RequestBuilder;
     fn absorb(&self, reply: &mut Self::Reply, record: Value) -> Result<bool, AttemptError>;
     fn text(reply: &Self::Reply) -> &str;
+    /// The step that is being written.
+    fn step(_reply: &Self::Reply) -> &str {
+        ""
+    }
     fn finish(
         &self,
         reply: Self::Reply,
@@ -239,6 +387,18 @@ struct Transcript {
     generation: Option<u64>,
     completed: usize,
     merged: Option<Value>,
+    /// Answers left for which pictures are kept.
+    lively: u8,
+    /// The service refused a request with several pictures.
+    plain: bool,
+    began: Option<Instant>,
+    planner: Planner,
+    since_look: u32,
+    /// The newest steps.
+    done: Vec<Did>,
+    /// How long this AI has needed at most, and for how many answers.
+    slowest: std::time::Duration,
+    answers: u32,
 }
 
 enum AfterTools {
@@ -248,6 +408,28 @@ enum AfterTools {
 }
 
 impl Transcript {
+    /// The time of a picture in seconds since the first one.
+    fn second(&mut self, at: Instant) -> f32 {
+        let began = *self.began.get_or_insert(at);
+        at.saturating_duration_since(began).as_secs_f32()
+    }
+
+    fn thin_out(&mut self, codec: &impl Codec) {
+        let all: Vec<usize> = (0..self.messages.len())
+            .filter(|&at| codec.has_picture(&self.messages[at]))
+            .collect();
+        let gone = if self.lively == 0 || self.plain {
+            all.len()
+        } else if all.len() > PICTURES.0 {
+            all.len() - PICTURES.1
+        } else {
+            0
+        };
+        for &at in &all[..gone] {
+            codec.prune_images(&mut self.messages[at..=at]);
+        }
+    }
+
     fn enter(&mut self, generation: u64) -> Result<(), ModelError> {
         if self.generation.is_some_and(|last| last > generation) {
             return Err(ModelError::Cancelled);
@@ -369,10 +551,15 @@ impl<C: Codec> Client<C> {
         retry: bool,
         prior: &[Value],
         turn: &[Value],
+        bounds: Bounds,
         events: &Events<BrainEvent>,
     ) -> Result<Assistant, AttemptError> {
         let cfg = &self.config;
         let mut tools = declarations_for_mode(cfg.motor, epoch.mode(), cfg.blocks, cfg.still);
+        // Here the second picture can be added. A model that names its targets gives no places.
+        if cfg.motor != MotorMode::Grounded {
+            tools.push(tools::zoom());
+        }
         if C::CHAT
             && epoch.mode() != crate::control::ExecutionMode::Guide
             && crate::ending::one_action_may_end_it()
@@ -397,7 +584,11 @@ impl<C: Codec> Client<C> {
         .await?;
         let mut reply = C::Reply::default();
         let mut completed = false;
-        while let Some(record) = wire.next().await.map_err(|e| {
+        let mut looked = 0;
+        while let Some(record) = tokio::time::timeout(bounds.silence, wire.next()).await.unwrap_or_else(|_| {
+            crate::diary::network(format!("The AI service sent nothing for {} s in the middle of an answer.", bounds.silence.as_secs()));
+            Err(ModelError::DeadlineExceeded.into())
+        }).map_err(|e| {
             if C::text(&reply).is_empty() {
                 e
             } else {
@@ -415,12 +606,130 @@ impl<C: Codec> Client<C> {
             let delta = &C::text(&reply)[offset..];
             if !delta.is_empty() {
                 events.emit(BrainEvent::TextDelta(delta.into())).await?;
+                if !completed && (C::text(&reply).len() > bounds.words || going_round(C::text(&reply))) {
+                    return Err(ModelError::DeadlineExceeded.into());
+                }
+            }
+            let step = C::step(&reply);
+            if !completed && step.len() > looked + 400 {
+                looked = step.len();
+                if !bounds.repeats && runs_on(step) {
+                    crate::diary::note(format!("The AI repeats itself without an end inside a step, after {looked} characters."));
+                    return Err(ModelError::DeadlineExceeded.into());
+                }
             }
             if completed && !self.codec.drain_usage() {
                 break;
             }
         }
         Ok(self.codec.finish(reply, completed, wire.records.done)?)
+    }
+
+    /// A request that may think and gives words, no steps. None: this service has no such way.
+    fn thoughtful(&self, history: &Transcript, turn: &[Value], question: &str) -> Option<RequestBuilder> {
+        let cfg = &self.config;
+        let mut asked = turn.to_vec();
+        let mut plan = self.codec.user(question);
+        let mut prior = history.messages.clone();
+        let joined = match (prior.last(), asked.first_mut()) {
+            (Some(last), Some(first)) => self.codec.merge_user(last, first).unwrap_or(false),
+            _ => false,
+        };
+        if joined {
+            prior.pop();
+        }
+        if let Some(last) = asked.last()
+            && self.codec.merge_user(last, &mut plan).unwrap_or(false)
+        {
+            asked.pop();
+        }
+        asked.push(plan);
+        let mut tools = declarations_for_mode(cfg.motor, history.epoch.mode(), cfg.blocks, cfg.still);
+        if cfg.motor != MotorMode::Grounded {
+            tools.push(tools::zoom());
+        }
+        if C::CHAT && crate::ending::one_action_may_end_it() {
+            tools::allow_finish_on_success(&mut tools);
+        }
+        self.codec.slower(self.codec.request(cfg, tools, &history.epoch, &prior, &asked))
+    }
+
+    async fn thoughts(&self, ctx: &Ctx, request: RequestBuilder) -> Result<String, AttemptError> {
+        let cfg = &self.config;
+        let reports = Reports::Cumulative(Some(&cfg.usage));
+        let mut wire = BoundedWire::start(ctx, &cfg.billing, Some(20), reports, move || request).await?;
+        let mut reply = C::Reply::default();
+        while let Some(record) = wire.next().await? {
+            if self.codec.absorb(&mut reply, record)? && !self.codec.drain_usage() {
+                break;
+            }
+        }
+        Ok(C::text(&reply).trim().to_owned())
+    }
+
+    /// The steps go round in a circle. One careful look before the next step, or at least a warning.
+    async fn out_of_the_circle(&self, ctx: &Ctx, history: &Transcript, turn: &[Value], events: &Events<BrainEvent>) -> Result<String, ModelError> {
+        crate::diary::note("The last steps went round in a circle. Looking at the screen once more before the next one.");
+        let Some(request) = self.thoughtful(history, turn, ROUND) else {
+            return Ok(STUCK.into());
+        };
+        events.emit(BrainEvent::Waiting).await?;
+        let answer = tokio::select! {
+            () = ctx.cancellation_token.cancelled() => return Err(ModelError::Cancelled),
+            answer = self.thoughts(ctx, request) => answer,
+        };
+        events.emit(BrainEvent::Waiting).await?;
+        Ok(match answer {
+            Ok(text) if text.chars().filter(|one| one.is_alphanumeric()).count() > 10 => {
+                let text: String = text.chars().take(900).collect();
+                crate::diary::note(format!("The careful look says: {text}"));
+                format!("{STUCK}\nA careful look at this picture found:\n{text}")
+            }
+            Ok(_) => STUCK.into(),
+            Err(error) => {
+                crate::diary::note(format!("The careful look failed: {}", error.error));
+                STUCK.into()
+            }
+        })
+    }
+
+    /// Starts the second look at what the next request shows. It never delays that request.
+    fn look_again(&self, ctx: &Ctx, history: &Transcript, turn: &[Value], second: f32) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let planner = history.planner.clone();
+        // With a spending limit, one request waits for the other.
+        if ctx.budget.is_some() || planner.failed.load(Relaxed) >= 2 || planner.busy.swap(true, Relaxed) {
+            return;
+        }
+        let Some(request) = self.thoughtful(history, turn, PLAN) else {
+            planner.failed.store(2, Relaxed);
+            planner.busy.store(false, Relaxed);
+            return;
+        };
+        let (client, ctx) = (self.clone(), ctx.clone());
+        tokio::spawn(async move {
+            let answer = tokio::select! {
+                () = ctx.cancellation_token.cancelled() => None,
+                answer = client.thoughts(&ctx, request) => Some(answer),
+            };
+            match answer {
+                Some(Ok(text)) => {
+                    planner.failed.store(0, Relaxed);
+                    if text.chars().filter(|one| one.is_alphanumeric()).count() > 2 {
+                        let text: String = text.chars().take(700).collect();
+                        crate::diary::note(format!("Second look at second {second:.1}: {text}"));
+                        let note = format!("Notes of a second look that began at second {second:.1}. The screen has gone on since then, so they help with what was seen and said, not with places or timing:\n{text}");
+                        *planner.note.lock().unwrap_or_else(|broken| broken.into_inner()) = Some(note);
+                    }
+                }
+                Some(Err(error)) => {
+                    planner.failed.fetch_add(1, Relaxed);
+                    crate::diary::note(format!("The second look failed: {}", error.error));
+                }
+                None => {}
+            }
+            planner.busy.store(false, Relaxed);
+        });
     }
 
     async fn respond(
@@ -430,9 +739,26 @@ impl<C: Codec> Client<C> {
         mut turn: Vec<Value>,
         scene: Scene,
         item: &BrainInput,
+        kept: Vec<(String, String)>,
         events: &Events<BrainEvent>,
     ) -> Result<(), ModelError> {
         let config = &self.config;
+        // A new request of the user is no circle, whatever came before.
+        if matches!(item, BrainInput::Text(_)) {
+            history.done.clear();
+            crate::control::strayed();
+        }
+        if circle(&history.done).is_some() | crate::control::strayed() {
+            history.done.clear();
+            let text = self.out_of_the_circle(ctx, history, &turn, events).await?;
+            let mut note = self.codec.user(&text);
+            if let Some(last) = turn.last()
+                && self.codec.merge_user(last, &mut note)?
+            {
+                turn.pop();
+            }
+            turn.push(note);
+        }
         let mut prior = history.messages.as_slice();
         if let Some((last, rest)) = prior.split_last()
             && let Some(first) = turn.first_mut()
@@ -444,6 +770,9 @@ impl<C: Codec> Client<C> {
         let mut recovery = Recovery::default();
         let mut adapted = false;
         let mut dropped = 0;
+        let mut talked = 0;
+        let (began_with, mut useless) = (turn.len(), 0);
+        let bare = std::sync::OnceLock::new();
         let mut trouble = None;
         let limit = request_timeout(&config.billing, config.timeout_secs);
         let (calls, updates, finish_rule, text) = loop {
@@ -455,6 +784,11 @@ impl<C: Codec> Client<C> {
                     adapted || dropped > 0 || recovery.attempts() > 0,
                     prior,
                     &turn,
+                    Bounds {
+                        repeats: talked >= TALKED,
+                        words: if history.lively > 0 && talked == 0 { WORDY } else { usize::MAX },
+                        silence: if talked < TALKED && !history.messages.is_empty() { silence(history.slowest, history.answers) } else { std::time::Duration::MAX },
+                    },
                     events,
                 );
                 tokio::pin!(asking);
@@ -469,8 +803,28 @@ impl<C: Codec> Client<C> {
             };
             let reply = match answer {
                 Ok(reply) => reply,
+                // Some services take only one picture.
+                Err(e)
+                    if bare.get().is_none()
+                        && matches!(&e.error, ModelError::Transport(why) if ["HTTP 400", "HTTP 413", "HTTP 422"].iter().any(|code| why.starts_with(code)))
+                        && prior.iter().any(|message| self.codec.has_picture(message)) =>
+                {
+                    crate::diary::note("The AI service refused the request. Trying again without the earlier pictures.");
+                    prior = bare.get_or_init(|| {
+                        let mut all = prior.to_vec();
+                        self.codec.prune_images(&mut all);
+                        all
+                    });
+                    continue;
+                }
                 Err(e) if self.codec.adapt(&e.error) => {
                     adapted = true;
+                    continue;
+                }
+                Err(e) if self.codec.fall_back(&e.error, e.dropped || e.limited) => {
+                    trouble.get_or_insert(began);
+                    dropped += 1;
+                    events.emit(BrainEvent::Waiting).await?;
                     continue;
                 }
                 // Nothing was done with the lost answer, so asking again is safe.
@@ -497,9 +851,33 @@ impl<C: Codec> Client<C> {
                     tokio::time::sleep(wait).await;
                     continue;
                 }
+                // In the middle of a task that would end it. Nothing of the answer was done.
+                Err(e)
+                    if matches!(e.error, ModelError::DeadlineExceeded)
+                        && !history.messages.is_empty()
+                        && talked < TALKED =>
+                {
+                    talked += 1;
+                    crate::diary::note(format!(
+                        "The AI's answer had no end. It was thrown away and the AI is asked again, number {talked} of {TALKED}."
+                    ));
+                    if talked == 1 {
+                        let mut note = self.codec.user(TOO_LONG);
+                        if let Some(last) = turn.last()
+                            && self.codec.merge_user(last, &mut note)?
+                        {
+                            turn.pop();
+                        }
+                        turn.push(note);
+                    }
+                    events.emit(BrainEvent::Waiting).await?;
+                    continue;
+                }
                 Err(e) => return Err(e.error),
             };
             (dropped, trouble) = (0, None);
+            history.slowest = history.slowest.max(began.elapsed());
+            history.answers += 1;
             let mut ids = HashSet::new();
             if reply
                 .calls
@@ -509,6 +887,7 @@ impl<C: Codec> Client<C> {
                 return Err(invalid_response());
             }
             turn.extend(reply.items);
+            crate::desktop::listing::says(&reply.text);
             match history.epoch.batch(
                 config.motor,
                 reply.calls.iter(),
@@ -532,7 +911,26 @@ impl<C: Codec> Client<C> {
                         tools::declared(&reply.calls),
                         batch.error
                     ));
-                    recovery.retry(batch.error)?;
+                    if let Err(error) = recovery.retry(batch.error) {
+                        // The wrong answers in the conversation bring the same one again. In the
+                        // middle of a task they are taken out, and the AI starts from the picture.
+                        if history.messages.is_empty() || useless == USELESS {
+                            return Err(error);
+                        }
+                        useless += 1;
+                        crate::diary::note(format!("The AI is asked anew without those answers, number {useless} of {USELESS}."));
+                        turn.truncate(began_with);
+                        let mut note = self.codec.user(&format!("Your last answers could not be used, and nothing of them was done ({error}). Take only one single step now, with one tool call."));
+                        if let Some(last) = turn.last()
+                            && self.codec.merge_user(last, &mut note)?
+                        {
+                            turn.pop();
+                        }
+                        turn.push(note);
+                        recovery = Recovery::default();
+                        events.emit(BrainEvent::Waiting).await?;
+                        continue;
+                    }
                     let answers = reply
                         .calls
                         .iter()
@@ -545,7 +943,11 @@ impl<C: Codec> Client<C> {
         };
         if history.epoch.sending_image() {
             self.codec.prune_images(&mut turn);
+            if !kept.is_empty() {
+                self.codec.remember(&mut turn, kept);
+            }
         }
+        history.plain |= bare.get().is_some();
         history.epoch.accepted(events).await?;
         history.epoch.stage(item, &text);
         history.scene = scene;
@@ -557,6 +959,10 @@ impl<C: Codec> Client<C> {
         }
         history.messages.truncate(prior_len);
         history.messages.extend(turn);
+        history.thin_out(&self.codec);
+        history.done.extend(calls.iter().filter_map(Did::of));
+        let old = history.done.len().saturating_sub(9);
+        history.done.drain(..old);
         history.pending = calls;
         // Some models set the flag without having been offered it.
         history.finish_rule = if crate::ending::one_action_may_end_it() {
@@ -581,13 +987,33 @@ impl<C: Codec> Client<C> {
     }
 }
 
-/// The point a model asked to see enlarged.
-fn looked_at(call: &Call) -> Option<(f64, f64)> {
+/// Off with DESKPILOT_PLANNER=0, to measure what it brings.
+fn second_look() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("DESKPILOT_PLANNER").as_deref() != Ok("0"));
+    *ON
+}
+
+/// The same for the pictures, with DESKPILOT_PICTURES=0.
+fn keeps_pictures() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("DESKPILOT_PICTURES").as_deref() != Ok("0"));
+    *ON
+}
+
+/// The area a model asked to see enlarged: left, top, width, height.
+fn looked_at(call: &Call) -> Option<(f64, f64, f64, f64)> {
+    if call.name == "zoom" {
+        return tools::area(&serde_json::from_str(&call.arguments).ok()?).ok();
+    }
     let args = (call.name == "inspect").then(|| serde_json::from_str(&call.arguments).ok())??;
     match tools::update(&call.name, args) {
         Ok(Update::Ready(Action::Inspect {
             target: Some(Target::Point(point)),
-        })) => Some((point.x.into(), point.y.into())),
+        })) => {
+            // A quarter of the picture wide and high.
+            const PART: f64 = 0.25;
+            let start = |at: f64| (at - PART / 2.0).clamp(0.0, 1.0 - PART);
+            Some((start(point.x.into()), start(point.y.into()), PART, PART))
+        }
         _ => None,
     }
 }
@@ -634,7 +1060,7 @@ impl<C: Codec> Brain for Client<C> {
                     }
                 }
                 ctx.memory.snapshot = None;
-                let point = history.pending.last().and_then(looked_at);
+                let area = history.pending.last().and_then(looked_at);
                 let mut turn = match item {
                     BrainInput::FlushEpoch { .. }
                     | BrainInput::RotateEpoch(_)
@@ -695,6 +1121,7 @@ impl<C: Codec> Brain for Client<C> {
                     }
                 }
                 let mut scene = history.scene;
+                let mut kept = Vec::new();
                 if let Some((o, revision)) = screen.take() {
                     history.epoch.offer(&o, revision, &mut scene);
                     let vision = &client.config.vision;
@@ -704,24 +1131,120 @@ impl<C: Codec> Brain for Client<C> {
                     client
                         .codec
                         .attach_image(&mut turn, image, &vision.image_detail)?;
+                    let moving = crate::desktop::motion::take(o.captured_at);
+                    let played = crate::audio::played::take();
+                    let spoke = played.is_some();
+                    let mut look = None;
+                    history.lively = if moving.is_empty() && played.is_none() && !crate::control::live_screen() {
+                        history.lively.saturating_sub(1)
+                    } else {
+                        LIVELY
+                    };
+                    if let Some(told) = crate::control::told() {
+                        client.codec.attach_list(&mut turn, told);
+                    }
+                    if history.lively > 0 && !history.plain {
+                        let now = history.second(o.captured_at);
+                        client.codec.attach_list(&mut turn, taken(now, crate::control::live_screen().then(crate::steps::lag).flatten()));
+                        history.since_look += 1;
+                        if spoke || history.since_look >= LOOK_EVERY {
+                            look = Some(now);
+                        }
+                        let note = history.planner.note.lock().unwrap_or_else(|broken| broken.into_inner()).take();
+                        if let Some(note) = note {
+                            client.codec.attach_list(&mut turn, note);
+                        }
+                        for cue in moving.iter().filter(|one| one.cue) {
+                            let label = format!("[picture of second {:.1}, when a voice began]", (now - cue.age).max(0.0));
+                            kept.push((label, media::jpeg(cue.frame.clone(), SMALL).await?));
+                        }
+                        kept.push((format!("[picture of second {now:.1}]"), media::jpeg(o.frame.clone(), SMALL).await?));
+                        if !keeps_pictures() {
+                            kept.clear();
+                        }
+                    }
+                    if !moving.is_empty() {
+                        client.codec.attach_list(&mut turn, crate::desktop::motion::told(&moving));
+                        for earlier in moving {
+                            let image = media::jpeg(earlier.frame, vision.vision_max_edge).await?;
+                            client.codec.attach_image(&mut turn, image, &vision.image_detail)?;
+                        }
+                    }
                     if let Some(words) = crate::desktop::seen::take() {
+                        client.codec.attach_list(&mut turn, words);
+                    }
+                    if let Some(words) = played {
                         client.codec.attach_list(&mut turn, words);
                     }
                     if let Some(list) = crate::desktop::listing::text(o.bounds).await {
                         client.codec.attach_list(&mut turn, list);
                     }
-                    if let Some(point) = point {
-                        let image = media::closer(o.frame, point).await?;
+                    if let Some(words) = tools::enlarged(area.map(|area| media::shown(&o.frame, area))) {
+                        client.codec.attach_list(&mut turn, words);
+                    }
+                    if let Some(area) = area {
+                        let image = media::closer(o.frame, area).await?;
                         client
                             .codec
                             .attach_image(&mut turn, image, &vision.image_detail)?;
                     }
+                    if let Some(second) = look
+                        && second_look()
+                    {
+                        history.since_look = 0;
+                        client.look_again(&ctx, &history, &turn, second);
+                    }
                 }
                 client
-                    .respond(&ctx, &mut history, turn, scene, &item, &events)
+                    .respond(&ctx, &mut history, turn, scene, &item, kept, &events)
                     .await?;
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn did(name: &str, args: &Value) -> Option<Did> {
+        Did::of(&Call { id: "1".into(), name: name.into(), arguments: args.to_string(), extra_content: None })
+    }
+
+    #[test]
+    fn an_answer_without_an_end_is_noticed() {
+        assert!(runs_on(&format!("{{\"x\":0.{}", "3".repeat(1300))));
+        assert!(runs_on(&"{\"wait\":{\"ms\":10}},".repeat(90)));
+        let text: String = (0..900).map(|n| format!("{n} ")).collect();
+        assert!(!runs_on(&text) && !runs_on("aaaa"));
+        let secs = std::time::Duration::from_secs;
+        assert_eq!(silence(secs(1), 2), std::time::Duration::MAX);
+        assert_eq!((silence(secs(1), 3), silence(secs(20), 9)), (secs(12), secs(100)));
+    }
+
+    #[test]
+    fn steps_that_go_round_are_noticed() {
+        let click = |x: f64, y: f64| did("click", &json!({"target": {"point": {"x": x, "y": y}}, "note": format!("{x}")})).unwrap();
+        // The same row again and again, never exactly the same place.
+        let row: Vec<_> = (0..5).map(|i| click(0.4, 0.37 + f64::from(i % 2) * 0.004)).collect();
+        assert_eq!(circle(&row), Some(1));
+        assert_eq!(circle(&row[..4]), None);
+        // To and fro between two or three places.
+        let fro: Vec<_> = (0..6).map(|i| click(0.2 + 0.3 * f64::from(i % 2), 0.5)).collect();
+        assert_eq!(circle(&fro), Some(2));
+        let three: Vec<_> = (0..9).map(|i| click(0.2 + 0.2 * f64::from(i % 3), 0.5)).collect();
+        assert_eq!(circle(&three), Some(3));
+        // One after another down a list is work.
+        let list: Vec<_> = (0..9).map(|i| click(0.4, 0.1 + 0.05 * f64::from(i))).collect();
+        assert_eq!(circle(&list), None);
+        // A long page and a key may take more of the same.
+        let page: Vec<_> = (0..9).map(|_| did("scroll", &json!({"down": 5})).unwrap()).collect();
+        assert_eq!(circle(&page[..8]), None);
+        assert_eq!(circle(&page), Some(1));
+        // Looking and waiting are no steps.
+        assert!(did("wait", &json!({"seconds": 2})).is_none());
+        assert!(did("zoom", &json!({"x": 0.1})).is_none());
     }
 }

@@ -265,6 +265,58 @@ fn microphone(
     open(device.default_input_config()?)
 }
 
+/// What the PC plays, as an endless recording. Windows delivers nothing while it is silent, so the
+/// silence is put in here: without it a sentence would never seem to end.
+#[cfg(target_os = "windows")]
+pub(super) fn played() -> BoxStream<'static, Pcm> {
+    const GAP: Duration = Duration::from_millis(60);
+    let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
+    tokio::spawn(async move {
+        loop {
+            let (events, mut news) = mpsc::channel(2);
+            let frames = tx.clone();
+            let opened = wasapi::apart(move || speakers(frames, events).map(wasapi::Closing::new)).await;
+            if let Ok(Ok(_stream)) = opened {
+                loop {
+                    let event = tokio::select! {
+                        _ = tx.closed() => return,
+                        event = news.recv() => event,
+                    };
+                    // Another device plays from now on, or it is gone.
+                    if !matches!(event, Some(Ok(()))) {
+                        break;
+                    }
+                }
+            }
+            tokio::select! {
+                _ = tx.closed() => return,
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+        }
+    });
+    Box::pin(futures::stream::unfold(rx, |mut rx| async move {
+        match tokio::time::timeout(GAP, rx.recv()).await {
+            Err(_) => Some((vec![0; 16 * GAP.as_millis() as usize], rx)),
+            Ok(Some(Ok(pcm))) => Some((pcm, rx)),
+            Ok(_) => None,
+        }
+    }))
+}
+
+#[cfg(target_os = "windows")]
+fn speakers(
+    tx: mpsc::Sender<Result<Pcm, AudioError>>,
+    events: mpsc::Sender<CaptureEvent>,
+) -> Result<Stream, cpal::Error> {
+    // Recording from an output device gives what it plays.
+    let device = cpal::default_host()
+        .default_output_device()
+        .ok_or(cpal::ErrorKind::DeviceNotAvailable)?;
+    let stream = build_stream!(input, &device, device.default_output_config()?, tx, events, None)?;
+    stream.play()?;
+    Ok(stream)
+}
+
 fn input<T: SizedSample>(
     device: &Device,
     config: StreamConfig,

@@ -15,12 +15,17 @@ mod chat;
 mod driver;
 pub mod fake;
 pub mod focus;
+pub(crate) mod guard;
 pub(crate) mod press;
 pub mod icons;
+pub(crate) mod kin;
 pub mod listing;
 pub mod seen;
 pub mod site;
 pub mod mark;
+pub mod motion;
+mod track;
+pub(crate) use track::{Moves, hint, went};
 mod geometry;
 pub mod terminal;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -43,6 +48,12 @@ pub mod win32_plan;
 pub mod x11;
 
 /// Whether Windows finds this program without searching the Start menu.
+/// Whether the AI holds the mouse button down between two steps.
+static HOLDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) fn holding() -> bool {
+    HOLDING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) fn program_found(exe: &str) -> bool {
     #[cfg(target_os = "windows")]
     return win32::program_found(exe);
@@ -214,6 +225,10 @@ pub trait DesktopBackend: Send + Sync {
     fn in_front_at(&self, _point: (i32, i32)) -> bool {
         true
     }
+    /// What can be clicked at that pixel at this moment.
+    fn under(&self, point: (i32, i32)) -> BoxFuture<'_, Option<aim::Control>> {
+        Box::pin(std::future::ready(aim::on_top(point, &self.controls()).cloned()))
+    }
     /// Whether that list is ready. An empty one then means that the window names nothing.
     fn controls_known(&self) -> bool {
         true
@@ -234,6 +249,11 @@ pub trait DesktopBackend: Send + Sync {
     fn capture_backend(&self) -> Option<&'static str> {
         None
     }
+    /// Changes the volume, pauses what plays now, or goes on with what was paused this way. With `only_ask` nothing
+    /// happens. `Ok(false)`: there is nothing to pause or to go on with.
+    fn media(&self, _media: Media, _only_ask: bool) -> BoxFuture<'_, Result<bool, DesktopError>> {
+        Box::pin(async { Ok(false) })
+    }
     /// Visible top-level windows available for `focus_window` ranking.
     /// Returns `Ok(None)` when the backend does not support window enumeration.
     fn list_windows(&self) -> BoxFuture<'_, Result<Option<Vec<FocusCandidate>>, DesktopError>> {
@@ -244,6 +264,16 @@ pub trait DesktopBackend: Send + Sync {
     fn focus_window_by_id(&self, _id: &str) -> BoxFuture<'_, Result<bool, DesktopError>> {
         Box::pin(async { Ok(false) })
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Media {
+    Pause,
+    Play,
+    /// By so many points of a hundred.
+    Louder(i8),
+    Level(u8),
+    Mute(bool),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -516,4 +546,7 @@ pub enum DesktopError {
     Cancelled,
     #[error("Desktop operation failed: {0}")]
     Backend(String),
+    /// This name came under the mouse at the last moment, and only the user may press it.
+    #[error("Not pressed: {0}")]
+    Withheld(String),
 }

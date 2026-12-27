@@ -81,19 +81,99 @@ pub(super) fn step(name: Option<&str>, at: (i32, i32), after: &Observation) -> O
     circle.step(name, at, after.clone(), |a, b| moved(a, b) < SAME)
 }
 
+/// Something else came in between. A longer round goes on through that.
+pub(super) fn other() {
+    CIRCLE.lock().unwrap_or_else(|p| p.into_inner()).clicks.clear();
+}
+
 /// Text was typed or a key was pressed: whatever comes now may be new.
 pub(super) fn forget() {
     CIRCLE.lock().unwrap_or_else(|p| p.into_inner()).clicks.clear();
+    ROUND.lock().unwrap_or_else(|p| p.into_inner()).clear();
 }
+
+/// A longer round: the same things opened one after the other a second time, each with the same
+/// picture as before. A model that only writes down what it found opens the rest again and again.
+type Looks = VecDeque<(String, Vec<u8>)>;
+static ROUND: Mutex<Looks> = Mutex::new(VecDeque::new());
+const LONGEST: usize = 8;
+const GRID: (u32, u32) = (96, 54);
+
+/// The picture as a coarse grid of brightness. The newest sixteen pictures themselves would be too much to keep.
+fn coarse(seen: &Observation) -> Vec<u8> {
+    let (width, height) = seen.frame.dimensions();
+    let (wide, high) = ((width / GRID.0).max(1), (height / GRID.1).max(1));
+    let mut cells = Vec::with_capacity((GRID.0 * GRID.1) as usize);
+    for row in 0..GRID.1.min(height) {
+        for column in 0..GRID.0.min(width) {
+            let (mut sum, mut count) = (0u32, 0u32);
+            for y in (row * high..(row + 1) * high).step_by(2) {
+                for x in (column * wide..(column + 1) * wide).step_by(2) {
+                    let [r, g, b, _] = seen.frame.get_pixel(x, y).0;
+                    sum += (u32::from(r) + 2 * u32::from(g) + u32::from(b)) / 4;
+                    count += 1;
+                }
+            }
+            cells.push((sum / count.max(1)) as u8);
+        }
+    }
+    cells
+}
+
+/// One line of a list gone or changed is already more than this. A clock is not.
+fn alike(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 8).count() <= 6
+}
+
+fn rounds(done: &mut Looks, name: &str, look: Vec<u8>) -> Option<Vec<String>> {
+    done.push_back((name.into(), look));
+    while done.len() > 2 * LONGEST {
+        done.pop_front();
+    }
+    let all = done.make_contiguous();
+    let round = (3..=LONGEST).find(|&round| {
+        all.len() >= 2 * round && {
+            let (before, now) = all[all.len() - 2 * round..].split_at(round);
+            let mut names: Vec<_> = now.iter().map(|(name, _)| name).collect();
+            names.sort();
+            names.dedup();
+            names.len() >= 3 && before.iter().zip(now).all(|(a, b)| a.0 == b.0 && !a.0.trim().is_empty() && alike(&a.1, &b.1))
+        }
+    })?;
+    let names = all[all.len() - round..].iter().map(|(name, _)| name.clone()).collect();
+    done.clear();
+    Some(names)
+}
+
+/// The names of the round when the last clicks were the same as the ones before and showed the same.
+pub(super) fn round(name: Option<&str>, after: &Observation) -> Option<Vec<String>> {
+    let mut done = ROUND.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(name) = name else {
+        done.clear();
+        return None;
+    };
+    rounds(&mut done, name, coarse(after))
+}
+
+pub(super) fn again(names: &[String]) -> String {
+    let names: Vec<_> = names.iter().map(|name| format!("\"{}\"", name.chars().take(50).collect::<String>())).collect();
+    format!(
+        "{WENT} you clicked {} one after the other for the second time, and each showed exactly the same as before. They are checked now. Write down for each what it is, also that it is not what you look for, and do not open any of them again. What is still missing is somewhere else: further down the list (scroll it), on the next page, in another place, or by a search.",
+        names.join(", ")
+    )
+}
+
+/// The model gets a second look at what it did: the next answer is thought through.
+pub(crate) const WENT: &str = "You went in a circle:";
 
 pub(super) fn warning(found: &Loop) -> String {
     match found {
         Loop::Stuck(_) => "Three clicks on the same control changed very little. If you meant to press it several times, as for a number or a counter, go on. If you are waiting for something to open, do not click it again: look for a new tab or window, wait, or take another way.".into(),
         Loop::SameName(a) => format!(
-            "You went in a circle: there are two things with the name \"{a}\", and clicking them in turn only leads back to the same two pictures. One of these two is what you need. Decide which, stay there and go on with the task. If neither helps, tell the person what is missing."
+            "{WENT} there are two things with the name \"{a}\", and clicking them in turn only leads back to the same two pictures. One of these two is what you need. Decide which, stay there and go on with the task. If neither helps, tell the person what is missing."
         ),
         Loop::Two(a, b) => format!(
-            "You went in a circle: \"{a}\" and \"{b}\" in turn only lead back to the same two pictures, and one more round changes nothing. Read what the screen says is missing or still open, find that on the page, also above and below, and do it first."
+            "{WENT} \"{a}\" and \"{b}\" in turn only lead back to the same two pictures, and one more round changes nothing. Before the next step look back at your last steps: what did you want, what did the screen show instead, and why? Then do something else than these two. Read what the screen says is missing or still open, find that on the page, also above and below, and do it first."
         ),
     }
 }
@@ -139,6 +219,27 @@ mod tests {
         assert_eq!(run([(80, 1), (80, 2), (80, 1), (80, 2)]), [false; 4]);
         assert_eq!(run([(80, 1), (400, 2), (700, 1), (900, 2)]), [false; 4]);
         assert!(warning(&Loop::SameName("Shop".into())).contains("two things with the name"));
+    }
+
+    #[test]
+    fn opening_the_same_things_a_second_time_is_noticed_and_progress_is_not() {
+        let run = |clicks: &[(&str, u8)]| {
+            let mut done = Looks::new();
+            clicks.iter().map(|&(name, look)| rounds(&mut done, name, vec![look; 100]).map(|names| names.len())).collect::<Vec<_>>()
+        };
+        let list = [("Shop", 10), ("Museum", 40), ("Library", 70), ("Station", 100), ("Office", 130)];
+        let twice = [list, list].concat();
+        assert_eq!(run(&twice).last().unwrap(), &Some(5));
+        assert!(run(&twice[..9]).iter().all(Option::is_none));
+        // Files moved one by one: the same clicks, but the list gets shorter.
+        let moved = [("Row", 10), ("Cut", 40), ("Folder", 70), ("Paste", 100), ("Row", 25), ("Cut", 55), ("Folder", 85), ("Paste", 115)];
+        assert!(run(&moved).iter().all(Option::is_none));
+        // Cells that differ a little, and one line that is gone.
+        let (mut clock, mut line) = (vec![200u8; 100], vec![200u8; 100]);
+        clock[3] = 100;
+        line[10..20].fill(255);
+        assert!(alike(&clock, &[200; 100]) && !alike(&line, &[200; 100]));
+        assert!(again(&["Shop".into(), "Museum".into()]).starts_with(WENT));
     }
 
     /// `DESKPILOT_TRY_CIRCLE="a.jpg|b.jpg;..."`: how different two saved pictures are.

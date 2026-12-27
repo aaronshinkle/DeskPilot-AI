@@ -274,6 +274,14 @@ mod native {
         Ok(())
     }
 
+    /// An empty event that moves and presses nothing. Windows lets only the program with the
+    /// latest input bring a window to the front.
+    pub(crate) fn nudge() {
+        let mut empty = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
+        empty.Anonymous.mi.dwExtraInfo = MARKER;
+        let _ = send(&[empty]);
+    }
+
     fn mouse(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS) -> Result<(), DesktopError> {
         mouse_at(dx, dy, data, flags, 0)
     }

@@ -113,6 +113,14 @@ internal sealed partial class Program {
         list.Children.Clear();empty();note.Text="All forgotten here. Click Save to keep that change.";};
     empty();return gone;
  }
+#if FIXTURE
+ string picked;
+ string AskOpen(){return picked;}
+ string AskSave(string name){return picked;}
+#else
+ string AskOpen(){var f=new Microsoft.Win32.OpenFileDialog{Filter="Skill|*.md|All files|*.*"};return f.ShowDialog()==true?f.FileName:null;}
+ string AskSave(string name){var f=new Microsoft.Win32.SaveFileDialog{Filter="Skill|*.md",FileName=name};return f.ShowDialog()==true?f.FileName:null;}
+#endif
  void EditSkills(){
     var d=Dialog("Skills");var list=(Panel)d.FindName("PnlSkills");var note=(TextBlock)d.FindName("LblSkillStatus");var rules=(TextBox)d.FindName("TxtRules");rules.Text=saved.Rules;var names=(TextBox)d.FindName("TxtNames");names.Text=string.Join(", ",Names.Split(saved.Get("names","")));
     var cards=new List<TextBox[]>();
@@ -122,7 +130,12 @@ internal sealed partial class Program {
         System.Windows.Automation.AutomationProperties.SetName(n,"Skill name");System.Windows.Automation.AutomationProperties.SetName(s,"Skill steps");
         var a=Field(apps,30,"Optional, for example: chrome, excel. The skill then goes along only when a task starts in or mentions that app, or names the skill.");a.MaxLength=100;System.Windows.Automation.AutomationProperties.SetName(a,"Only in these apps");
         var pair=new[]{n,s,a};var head=new DockPanel();var gone=new Button{Content="Delete",Style=(Style)d.FindResource("GhostButtonStyle"),Margin=new Thickness(8,0,0,0)};
-        DockPanel.SetDock(gone,Dock.Right);head.Children.Add(gone);head.Children.Add(Boxed(n,"0"));
+        DockPanel.SetDock(gone,Dock.Right);head.Children.Add(gone);
+        var export=new Button{Content="Export",ToolTip="Save as a SKILL.md file",Style=(Style)d.FindResource("GhostButtonStyle"),Margin=new Thickness(8,0,0,0)};DockPanel.SetDock(export,Dock.Right);head.Children.Add(export);head.Children.Add(Boxed(n,"0"));
+        export.Click+=(x,y)=>Safely("Export",()=>{
+            var one=new List<string[]>{new[]{n.Text,s.Text,a.Text.Trim()}};var bad=one[0][0].Trim().Length==0||one[0][1].Trim().Length==0?"A skill needs a name and steps before it can be exported.":CheckSkills("",one);if(bad!=null){note.Text=bad;return;}
+            var path=AskSave("SKILL.md");if(path==null)return;File.WriteAllText(path,SkillFiles.Write(one[0][0],one[0][1],one[0][2]),new UTF8Encoding(false));note.Text="Saved as "+path;
+        });
         var body=new StackPanel();body.Children.Add(Words("NAME","#71717A",10.5,"Bold","2,0,0,4"));body.Children.Add(head);body.Children.Add(Words("STEPS","#71717A",10.5,"Bold","2,8,0,4"));body.Children.Add(Boxed(s,"0"));body.Children.Add(Words("ONLY IN THESE APPS (OPTIONAL)","#71717A",10.5,"Bold","2,8,0,4"));body.Children.Add(Boxed(a,"0"));
         var card=new Border{Background=Paint("#1A1A1F"),BorderBrush=Paint("#2C2C34"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(10),Padding=new Thickness(12,10,12,12),Margin=new Thickness(0,0,6,10),Child=body};
         gone.Click+=(x,y)=>{if(draft!=null&&s.Text==draft[1])draft=null;cards.Remove(pair);list.Children.Remove(card);empty();note.Text="Deleted here. Click Save to keep that change.";};
@@ -139,6 +152,21 @@ internal sealed partial class Program {
         if(cards.Count>=State.MaxSkills){note.Text="Only "+State.MaxSkills+" skills are allowed.";return;}
         var c=add("","","");d.UpdateLayout();c[0].BringIntoView();c[0].Focus();
     };
+    Action files=()=>{
+        var rows=(Panel)d.FindName("PnlSkillFiles");rows.Children.Clear();
+        foreach(var f in SkillFiles.All(SkillFiles.Folder)){
+            bool good=f.Problem.Length==0;var row=Words(f.Name+(good?"":"  -  not used: "+f.Problem),good?"#E4E4E7":"#FBBF24",12.5,null,"0,2,0,2");row.TextWrapping=TextWrapping.Wrap;row.ToolTip=good?Preview(f.Description,300):f.Folder;rows.Children.Add(row);
+        }
+        if(rows.Children.Count==0)rows.Children.Add(Words("No skill files yet.","#71717A",12.5));
+    };files();
+    d.Activated+=(x,y)=>files();
+    Btn(d,"BtnSkillFolder").Click+=(x,y)=>Safely("Open skills folder",()=>{Directory.CreateDirectory(SkillFiles.Folder);Tool.Open(SkillFiles.Folder);});
+    Btn(d,"BtnSkillImport").Click+=(x,y)=>Safely("Import",()=>{
+        var path=AskOpen();if(path==null)return;var f=SkillFiles.Read(path);if(f.Problem.Length>0){note.Text="This file cannot be used. "+f.Problem;return;}
+        if(f.Steps.Length>State.MaxNote){note.Text="\""+f.Name+"\" is too long to edit here. Put its folder into the skills folder instead (Open Folder).";return;}
+        if(cards.Count>=State.MaxSkills){note.Text="Only "+State.MaxSkills+" skills are allowed.";return;}
+        var c=add(f.Name,f.Steps,f.Apps);note.Text="Read the steps first: the AI will follow them. Then click Save.";d.UpdateLayout();c[0].BringIntoView();
+    });
     Btn(d,"BtnSkillSave").Click+=(x,y)=>{
         var all=cards.ConvertAll(c=>new[]{c[0].Text,c[1].Text,c[2].Text.Trim()});var bad=CheckSkills(rules.Text.Trim(),all);
         if(bad!=null){note.Text=bad;return;}

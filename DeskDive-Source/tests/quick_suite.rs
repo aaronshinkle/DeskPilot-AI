@@ -53,6 +53,7 @@ async fn start() -> (Arc<Harness>, ControlHandle) {
     let at = |name: &str, x: i32| Control {
         text: false,
         opens: false,
+        tick: false,
         name: name.into(),
         bounds: Rect {
             x: bounds.x + x,

@@ -151,7 +151,11 @@ fn activate_hwnd(raw: usize, id: &str, cancelled: &AtomicBool) -> Result<bool, D
     }
     // An accepted request can settle asynchronously. Sample the actual HWND
     // even when another window has the same title.
-    let accepted = unsafe { SetForegroundWindow(hwnd) } != 0;
+    let mut accepted = unsafe { SetForegroundWindow(hwnd) } != 0;
+    if !accepted {
+        super::input::nudge();
+        accepted = unsafe { SetForegroundWindow(hwnd) } != 0;
+    }
     let deadline = Instant::now() + FOREGROUND_SETTLE_TIMEOUT;
     let mut foreground = unsafe { GetForegroundWindow() };
     while accepted && foreground != hwnd && Instant::now() < deadline {
@@ -164,7 +168,11 @@ fn activate_hwnd(raw: usize, id: &str, cancelled: &AtomicBool) -> Result<bool, D
     if cancelled.load(Ordering::Acquire) {
         return Err(DesktopError::Cancelled);
     }
-    win32_plan::activation_result(raw, accepted, foreground as usize)
+    let result = win32_plan::activation_result(raw, accepted, foreground as usize);
+    if let Err(error) = &result {
+        crate::diary::note(format!("The window did not come to the front: {error}"));
+    }
+    result
 }
 
 pub(super) async fn list_windows() -> Result<Option<Vec<FocusCandidate>>, DesktopError> {

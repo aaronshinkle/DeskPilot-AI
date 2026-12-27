@@ -159,6 +159,32 @@ pub fn format_ambiguous(target: &str, matches: &[&FocusCandidate]) -> String {
     )
 }
 
+/// The open windows for the model, the front one marked. What a password manager has open is nobody's business.
+pub(crate) fn listed(windows: &[FocusCandidate], front: Option<&str>) -> String {
+    const MOST: usize = 40;
+    let line = |window: &FocusCandidate| {
+        let app = window.app.as_deref().unwrap_or("unknown program");
+        let title: String = if super::private::private(app) {
+            "(title not shown)".into()
+        } else {
+            window.title.chars().filter(|c| !c.is_control()).take(120).collect()
+        };
+        let front = if front.is_some_and(|id| id.eq_ignore_ascii_case(&window.id)) { ", in front now" } else { "" };
+        format!("- \"{title}\" ({app}, id {}{front})\n", window.id)
+    };
+    // The desktop itself and the invisible helpers of Windows.
+    let shell = |window: &&FocusCandidate| !matches!(window.title.as_str(), "Program Manager" | "Windows Input Experience");
+    let all: Vec<_> = windows.iter().filter(shell).collect();
+    if all.is_empty() {
+        return "No window is open.".into();
+    }
+    let mut text: String = all.iter().take(MOST).map(|window| line(window)).collect();
+    if all.len() > MOST {
+        text.push_str(&format!("and {} more\n", all.len() - MOST));
+    }
+    text
+}
+
 /// Parse a raw X11 `WM_CLASS` property (`instance\0Class\0`) into separate
 /// `(instance, class)` fields without splitting on dots or whitespace.
 pub fn parse_x11_wm_class(raw: &[u8]) -> (Option<String>, Option<String>) {
@@ -193,6 +219,18 @@ mod tests {
             app: app.map(str::to_owned),
             class: class.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn the_list_names_windows_but_no_secrets() {
+        let windows = [
+            candidate("0x1", "Report.docx - Word", Some("WINWORD.EXE"), None),
+            candidate("0x2", "My bank - KeePass", Some("KeePass.exe"), None),
+            candidate("0x3", "Program Manager", Some("explorer.exe"), None),
+        ];
+        let text = listed(&windows, Some("0X1"));
+        assert_eq!(text, "- \"Report.docx - Word\" (WINWORD.EXE, id 0x1, in front now)\n- \"(title not shown)\" (KeePass.exe, id 0x2)\n");
+        assert_eq!(listed(&windows[2..], None), "No window is open.");
     }
 
     #[test]

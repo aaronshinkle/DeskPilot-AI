@@ -60,6 +60,22 @@ pub async fn next_report() -> String {
     REPORTS.next().await
 }
 
+/// Text that somebody else wrote, between marks that it cannot contain itself. Tokens that some model
+/// servers take for the beginning of a new message are taken out.
+pub(crate) fn outside(text: &str) -> String {
+    let mut clean = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("<|") {
+        clean.push_str(&rest[..at]);
+        let after = &rest[at + 2..];
+        let end = after.find("|>").filter(|end| *end <= 40 && !after[..*end].contains(char::is_whitespace));
+        rest = end.map_or(after, |end| &after[end + 2..]);
+    }
+    clean.push_str(rest);
+    let clean = clean.replace("<<<", "< < <").replace(">>>", "> > >");
+    format!("<<<TEXT FROM OUTSIDE\n{clean}\nEND OF TEXT FROM OUTSIDE>>>")
+}
+
 /// Addresses on the internet. Not this PC, not the home network, not a router's or cloud's own pages.
 fn public(ip: IpAddr) -> bool {
     match ip {

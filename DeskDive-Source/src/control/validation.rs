@@ -145,7 +145,7 @@ impl ControlValidation {
 
     pub fn action_block(block: &ActionBlock) -> Result<(), ControlError> {
         require(
-            (1..=ActionBlock::most()).contains(&block.steps().len()),
+            block.fits(),
             "Too many or no steps",
         )?;
         block

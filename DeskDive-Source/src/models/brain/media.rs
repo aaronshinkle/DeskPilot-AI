@@ -72,23 +72,38 @@ pub(in crate::models) async fn realtime_jpeg(
     encode(frame, limit, 256 * 1024, None).await
 }
 
-/// The area around a point, a quarter of the picture wide and high, enlarged.
+/// What an enlarged area really shows: left, top, width and height in pixels.
+fn cut((width, height): (u32, u32), (x, y, w, h): (f64, f64, f64, f64)) -> [u32; 4] {
+    /// Less than this shows nothing that could be recognized.
+    const LEAST: u32 = 48;
+    // A very small area grows around its middle.
+    let part = |at: f64, part: f64, all: u32| {
+        let size = ((part * f64::from(all)).round() as u32).max(LEAST).min(all).max(1);
+        let middle = ((at + part / 2.0) * f64::from(all)) as u32;
+        (middle.saturating_sub(size / 2).min(all.saturating_sub(size)), size)
+    };
+    let ((left, w), (top, h)) = (part(x, w, width), part(y, h, height));
+    [left, top, w, h]
+}
+
+/// The same as fractions of the picture.
+pub(in crate::models) fn shown(frame: &RgbaImage, area: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+    let (width, height) = frame.dimensions();
+    let [left, top, w, h] = cut((width, height), area).map(f64::from);
+    let (width, height) = (f64::from(width), f64::from(height));
+    (left / width, top / height, w / width, h / height)
+}
+
+/// An area of the picture, enlarged: left, top, width and height as fractions.
 pub(in crate::models) async fn closer(
     frame: Arc<RgbaImage>,
-    (x, y): (f64, f64),
+    area: (f64, f64, f64, f64),
 ) -> Result<String, ModelError> {
     const EDGE: u32 = 1024;
-    let (width, height) = frame.dimensions();
-    let (w, h) = ((width / 4).max(1), (height / 4).max(1));
-    let start = |at: f64, part: u32, all: u32| {
-        ((at * f64::from(all)) as u32)
-            .saturating_sub(part / 2)
-            .min(all.saturating_sub(part))
-    };
-    let (left, top) = (start(x, w, width), start(y, h, height));
+    let [left, top, w, h] = cut(frame.dimensions(), area);
     let part = tokio::task::spawn_blocking(move || {
         let part = image::imageops::crop_imm(frame.as_ref(), left, top, w, h);
-        let scale = (f64::from(EDGE) / f64::from(w.max(h))).clamp(1.0, 4.0);
+        let scale = (f64::from(EDGE) / f64::from(w.max(h))).clamp(1.0, 8.0);
         let size = |n: u32| (f64::from(n) * scale).round() as u32;
         image::imageops::resize(&*part, size(w), size(h), FilterType::CatmullRom)
     });
@@ -179,6 +194,25 @@ pub(in crate::models) fn pcm(encoded: &str) -> Result<crate::models::Pcm, ModelE
 mod tests {
     use super::*;
     use image::DynamicImage;
+
+    #[tokio::test]
+    async fn an_area_is_cut_out_and_enlarged() {
+        // Left half black, right half white, one red icon of 20 pixels.
+        let frame = Arc::new(RgbaImage::from_fn(1000, 500, |x, y| match (x, y) {
+            (800..820, 400..420) => image::Rgba([255, 0, 0, 255]),
+            (0..500, _) => image::Rgba([0, 0, 0, 255]),
+            _ => image::Rgba([255; 4]),
+        }));
+        let look = async |area| image::load_from_memory(&STANDARD.decode(closer(frame.clone(), area).await.unwrap()).unwrap()).unwrap().to_rgb8();
+        let icon = look((0.8, 0.8, 0.02, 0.04)).await;
+        assert_eq!(icon.dimensions(), (384, 384), "48 pixels, eight times as large");
+        assert!(icon.get_pixel(192, 192)[0] > 200 && icon.get_pixel(192, 192)[1] < 60, "the icon is in the middle");
+        assert!(icon.get_pixel(5, 5)[1] > 200);
+        // At the edge it stays inside the picture.
+        let corner = look((0.0, 0.0, 0.01, 0.01)).await;
+        assert!(corner.get_pixel(10, 10)[0] < 40);
+        assert_eq!(look((0.0, 0.0, 1.0, 1.0)).await.dimensions(), (1024, 512));
+    }
 
     #[tokio::test]
     async fn jpeg_encoding_matches_dynamic_image_reference_for_shared_frames() {

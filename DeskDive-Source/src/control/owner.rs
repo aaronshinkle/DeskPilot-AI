@@ -131,6 +131,8 @@ pub(super) struct Owner {
     takeover_until: Option<Instant>,
     progress: gate::ProgressGuard,
     verify_budget: work::VerifyBudget,
+    /// How often this task was sent on with a careful look instead of a pause.
+    chances: usize,
     decider_calls_saved: u64,
     bytes_avoided: u64,
     block: Option<block::BlockRun>,
@@ -252,6 +254,7 @@ impl Owner {
             takeover_until: None,
             progress: gate::ProgressGuard::default(),
             verify_budget: work::VerifyBudget::default(),
+            chances: 0,
             decider_calls_saved: 0,
             bytes_avoided: 0,
             block: None,
@@ -473,6 +476,10 @@ impl Owner {
                             self.client_observation = None;
                         }
                         if let Some(run) = &mut self.block {
+                            // Asking whether a step is allowed is a job of its own and says nothing about windows.
+                            if let [Some(before), after] = &work.fronts {
+                                run.watch(work.field, before, after.as_ref());
+                            }
                             run.learn(work.field, work.shown);
                         }
                         match (work.marker, completion) {
@@ -977,6 +984,12 @@ impl Owner {
                         "Repeated identical desktop action blocked. Inspect the screen or try a different approach.",
                     )));
                 }
+                Ok(AdmissionDecision::RepeatBlocked) if self.another_chance() => {
+                    self.repeats.reset();
+                    self.finish_step(reply, None, Ok(self.nack(
+                        "The same step came too often, so it was not done again. Take a clearly different way.",
+                    )));
+                }
                 Ok(AdmissionDecision::RepeatBlocked) => {
                     self.status.pause_cause = Some(PauseCause::NoProgress);
                     self.repeats.reset();
@@ -1036,8 +1049,14 @@ impl Owner {
                     Ok(ResultMsg::Verified(Evidence { verdict: Verdict::Confirmed { reason }, .. })) => !reason.contains(flip::FLIPPED),
                     _ => false,
                 };
-                if worked && !reply.idle_click && matches!(progress, Some(gate::ActionProgress::Compared(true))) {
-                    self.repeats.worked();
+                if worked && matches!(progress, Some(gate::ActionProgress::Compared(true))) {
+                    if reply.idle_click {
+                        if reply.far_change {
+                            self.repeats.perhaps_worked();
+                        }
+                    } else {
+                        self.repeats.worked();
+                    }
                 }
                 let [no_progress, _, verify, _] = self.config.limits;
                 let halt = if progress.is_some_and(|progress| {
@@ -1053,6 +1072,14 @@ impl Owner {
                     Some("Desktop action cancelled".to_owned())
                 } else {
                     None
+                };
+                let halt = if halt.is_some() && self.status.pause_cause == Some(PauseCause::NoProgress) && result.is_ok() && self.another_chance() {
+                    self.status.pause_cause = None;
+                    self.progress = gate::ProgressGuard::default();
+                    self.verify_budget = work::VerifyBudget::default();
+                    None
+                } else {
+                    halt
                 };
                 if let Some(reason) = halt {
                     self.finalize_active_step(&result);
@@ -1140,8 +1167,11 @@ impl Owner {
             pacing: self.config.pacing,
             post_action: PostAction::Automatic,
             settle: None,
+            ahead: false,
             turned: false,
             looks: vec![],
+            again: false,
+            moves: false,
             entry: None,
             enter_without_review: self.config.enter_without_review,
             browser_keys: false,
@@ -1160,6 +1190,8 @@ impl Owner {
             planned_on: None,
             field: None,
             shown: None,
+            fronts: [None, None],
+            approved: None,
         }
     }
 
@@ -1173,6 +1205,17 @@ impl Owner {
             },
             None,
         )
+    }
+
+    /// A task of the AI that does not get further is sent on a few times before it pauses.
+    fn another_chance(&mut self) -> bool {
+        let more = self.dialogue.is_some() && self.chances < self.config.chances;
+        if more {
+            self.chances += 1;
+            crate::diary::note(format!("No progress. The AI looks carefully and tries another way, number {} of {}.", self.chances, self.config.chances));
+            super::stray();
+        }
+        more
     }
 
     fn nack(&self, reason: &str) -> ResultMsg {
@@ -1604,10 +1647,12 @@ impl Owner {
                 || (approval.is_some()
                     && reply.tool.is_none()
                     && matches!(update, Update::Ready(Action::Key { .. } | Action::Text(_)))));
+        work.ahead = self.block.is_none() && super::settle::ahead();
         let presentation = (entering || instant).then(|| (self.scene(), self.hud_context()));
         let cues = self.feedback();
         let fragment = matches!(update, Update::Begin(_) | Update::Delta(_));
         let unproven = self.block.as_ref().and_then(block::BlockRun::unproven);
+        let front = self.block.as_ref().and_then(block::BlockRun::front);
         work.planned_on = self.block.as_ref().and_then(|run| run.planned_on.clone());
         let ack = self.ack();
         self.active_command = reply.active_tool();
@@ -1622,8 +1667,13 @@ impl Owner {
                 }
                 let raw_desktop = work.desktop.clone();
                 ActionFeedback::attach(&mut work, cues.clone());
-                let is_move = matches!(update, Update::Ready(Action::Move { .. }));
+                let grip = matches!(update, Update::Ready(Action::Click { count: crate::control::FOLLOW.., .. }));
+                let is_move = grip || matches!(update, Update::Ready(Action::Move { .. }));
                 let waits = matches!(update, Update::Ready(Action::Wait(_)));
+                let key = match &update {
+                    Update::Ready(Action::Key { chord }) => Some(chord.clone()),
+                    _ => None,
+                };
                 let clicked = match &update {
                     Update::Ready(Action::Click { target, .. }) => Some(target.clone()),
                     _ => None,
@@ -1633,9 +1683,39 @@ impl Owner {
                 } else {
                     None
                 };
+                if let Some(before) = &before {
+                    work.fronts = [before.active_window.clone(), None];
+                    if let Some(reason) = block::covered(front.as_deref(), before.active_window.as_ref()) {
+                        crate::diary::note("Another window came to the front between two steps. The rest of the group was not done.");
+                        return Ok(ResultMsg::Failed(reason));
+                    }
+                }
+                // A click looks for its target by itself.
+                if let Some(before) = &before
+                    && clicked.is_none()
+                    && super::settle::outdated(&work.ctx.session_id, before, &update)
+                {
+                    crate::diary::note("The screen went on changing after the AI's picture. The step was not done.");
+                    return Ok(ResultMsg::Failed(
+                        "Not done: the screen was still changing when your picture was taken. Nothing is wrong with this kind of step. Look at the new picture and choose it again if it still fits.".into(),
+                    ));
+                }
                 let result = work
                     .execute(update, instant, pin.as_ref(), before.as_mut())
-                    .await?;
+                    .await;
+                // The next answer needs a picture that is known, or it is refused as well.
+                if matches!(result, Err(ControlError::Desktop(DesktopError::StaleObservation(_)))) {
+                    let _ = work.capture(work.capture_request.clone()).await;
+                }
+                let result = match result {
+                    Err(ControlError::Desktop(DesktopError::Withheld(name))) => {
+                        crate::desktop::mark::forget();
+                        ResultMsg::Failed(format!(
+                            "Not done: \"{name}\" is under the mouse now, and the user has to confirm that first. Nothing was pressed or dropped there. If the task needs it, choose it again: the user is then asked. If not, look at the new picture and choose something else."
+                        ))
+                    }
+                    result => result?,
+                };
                 if instant {
                     work.last = None;
                     return Ok(result);
@@ -1679,13 +1759,20 @@ impl Owner {
                     ) && let Some(after) = &work.last
                         && before.observation_id != after.observation_id
                     {
+                        work.fronts[1] = after.active_window.clone();
                         if reply.options.return_observation && reply.caller.is_some() {
                             reply.post_frame = Some(Box::new(after.clone()));
                         }
                         work.shown = unproven.map(|field| super::settle::written(&before, after, field));
                         let made_progress = gate::progressed_for(is_move, &before, after);
-                        reply.idle_click = clicked.is_some_and(|target| !gate::click_worked(&target, &before, after));
+                        reply.idle_click = !grip && clicked.as_ref().is_some_and(|target| !gate::click_worked(target, &before, after));
+                        reply.far_change = reply.idle_click && gate::plainly_changed(&before, after);
                         progress = Some(gate::ActionProgress::Compared(made_progress));
+                        if let Some(reason) = super::again::pressed(key.as_deref(), super::settle::moved(&before, after) == 0.)
+                            && let ResultMsg::Executed { receipt, .. } = result
+                        {
+                            return Ok(ResultMsg::AppliedUnverified { receipt, reason });
+                        }
                     }
                 }
                 Ok(result)

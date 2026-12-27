@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use image::RgbaImage;
 
 use super::{settle::moved, work::Work, *};
-use crate::desktop::{aim, listing::{self, Place}};
+use crate::desktop::{Moves, Primitive, aim, listing::{self, Place}};
 
 /// Half the size of what must be found again: about a button with its text.
 const PIECE: (i32, i32) = (60, 16);
@@ -34,6 +34,47 @@ enum Track {
     /// It is this many pixels further down.
     Moved(i32),
     Gone,
+}
+
+/// What a click does with the button.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Grip {
+    None,
+    Hold,
+    /// The mouse stays on it from now on.
+    Follow,
+}
+
+/// What the AI gets to know about it with its next picture.
+static TOLD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub(crate) fn tell(text: String) {
+    *TOLD.lock().unwrap_or_else(|broken| broken.into_inner()) = Some(text);
+}
+
+/// The last steps brought nothing, so the AI looks carefully before the next one.
+static STRAYED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn stray() {
+    STRAYED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn strayed() -> bool {
+    STRAYED.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn told() -> Option<String> {
+    TOLD.lock().unwrap_or_else(|broken| broken.into_inner()).take()
+}
+
+fn pace(speed: (f64, f64), bounds: Rect) -> String {
+    let (across, down) = (speed.0 / f64::from(bounds.width.max(1)), speed.1 / f64::from(bounds.height.max(1)));
+    let (share, way) = if across.abs() >= down.abs() {
+        (across, if across < 0.0 { "left" } else { "right" })
+    } else {
+        (down, if down < 0.0 { "up" } else { "down" })
+    };
+    format!("about {:.3} of the picture per second to the {way}", share.abs()).replace("to the up", "up").replace("to the down", "down")
 }
 
 enum Aim {
@@ -178,11 +219,12 @@ impl Work {
         target: &mut Target,
         id: &mut Option<u64>,
         arrived: bool,
+        press: Grip,
     ) -> Result<Option<ResultMsg>, ControlError> {
         let Target::Point(point) = *target else {
             return Ok(None);
         };
-        match self.follow(before, point, id, arrived).await? {
+        match self.follow(before, point, id, arrived, press).await? {
             Aim::AsPlanned => Ok(None),
             Aim::Moved(there) => {
                 if let Some(name) = aim::named(point) {
@@ -200,6 +242,102 @@ impl Work {
         }
     }
 
+    /// The same on a screen that keeps moving. None: Windows did not answer in time.
+    async fn at_once(&self, bounds: Rect, id: Option<u64>, name: Option<&str>, at: (i32, i32)) -> Result<Option<Aim>, ControlError> {
+        self.desktop.look_at_controls();
+        if !self.wait(async { Ok::<_, ModelError>(listing::fresh().await) }).await? {
+            return Ok(None);
+        }
+        let (place, to) = match id {
+            Some(id) => match self.whereabouts(id, name, at).await? {
+                Place::At(to) => (Place::At(to), to),
+                other => (other, at),
+            },
+            None => (Place::Unknown, at),
+        };
+        let below = aim::on_top(to, &self.desktop.controls()).map(|control| control.name.clone());
+        // With this name the user would have been asked. It came here after that was decided.
+        let slipped_in = below.as_deref().is_some_and(super::gate::final_click) && below.as_deref() != name;
+        if place == Place::Taken || slipped_in {
+            crate::diary::note("Something else is now where the AI aimed. Not clicked.");
+            return Ok(Some(Aim::Gone));
+        }
+        WITHHELD.store(false, Ordering::Relaxed);
+        Ok(Some(if to == at { Aim::AsPlanned } else { Aim::Moved(NormPoint::from_pixel(bounds, to.0, to.1)?) }))
+    }
+
+    /// Where that is now, and how many pixels it goes in a second. None: it is where it was, or out of sight.
+    async fn gone_on(
+        &self,
+        seen: &Observation,
+        now: &Observation,
+        at: (i32, i32),
+        least: i32,
+    ) -> Result<Option<((i32, i32), Moves)>, ControlError> {
+        /// How far something can have gone. Most things that move by themselves go sideways.
+        const REACH: (i32, i32) = (480, 120);
+        let time = now.captured_at.saturating_duration_since(seen.captured_at).as_secs_f64();
+        if time < 0.2 || now.bounds != seen.bounds {
+            return Ok(None);
+        }
+        let (old, new) = (seen.frame.clone(), now.frame.clone());
+        let found = tokio::task::spawn_blocking(move || crate::desktop::went(&old, &new, at, REACH, least));
+        let found = self.wait(async { Ok::<_, ModelError>(found.await.ok().flatten()) }).await?;
+        let Some((to, small)) = found else {
+            return Ok(None);
+        };
+        let speed = (f64::from(to.0 - at.0) / time, f64::from(to.1 - at.1) / time);
+        Ok(Some((to, Moves { small, speed })))
+    }
+
+    /// A drag to something that moves by itself: dropped there, the mouse would be behind it again
+    /// at once. It takes hold where the drag begins, goes to where the thing is now and stays with
+    /// it. The next step that needs the mouse lets go. The result is where the mouse has to go.
+    pub(super) async fn drag_along(&mut self, before: &Observation, from: &Target, to_go: &mut Target) -> Result<Option<Target>, ControlError> {
+        /// Long enough to see that it still moves. A page that was scrolled has come to rest by then.
+        const AGAIN: Duration = Duration::from_millis(250);
+        let (&Target::Point(from), &mut Target::Point(to)) = (from, &mut *to_go) else {
+            return Ok(None);
+        };
+        if self.settle.is_none() {
+            return Ok(None);
+        }
+        let seen = self.planned_on.clone().unwrap_or_else(|| before.clone());
+        let now = self.look().await?;
+        let (x, y) = to.to_pixel(seen.bounds)?;
+        let at = (x - seen.bounds.x, y - seen.bounds.y);
+        let Some((place, first)) = self.gone_on(&seen, &now, at, 4).await? else {
+            return Ok(None);
+        };
+        self.wait(async {
+            tokio::time::sleep(AGAIN).await;
+            Ok::<_, ModelError>(())
+        })
+        .await?;
+        let later = self.look().await?;
+        let on_screen = |place: (i32, i32)| NormPoint::from_pixel(seen.bounds, place.0 + seen.bounds.x, place.1 + seen.bounds.y);
+        // It goes on the same way as before.
+        let still = self.gone_on(&now, &later, place, 2).await?;
+        let Some((place, _)) = still.filter(|(_, on)| first.speed.0 * on.speed.0 + first.speed.1 * on.speed.1 > 0.0) else {
+            // The page slid and rests now: a normal drag, to where the place is now.
+            if !first.small {
+                *to_go = Target::Point(on_screen(place)?);
+            }
+            return Ok(None);
+        };
+        let there = on_screen(place)?;
+        self.planned_on = None;
+        self.apply(before, Primitive::Click { point: from, button: crate::desktop::MouseButton::Left, count: super::FOLLOW }).await?;
+        // The speed over the longer time is the better one.
+        crate::desktop::hint(Some(first));
+        crate::diary::note("What the AI drags to moves by itself. The mouse holds on to it instead of letting go.");
+        tell(format!(
+            "What you dragged to moves by itself, {}. So the button is still down and the mouse stays on it without you, also while you press keys. Do not drag to it again: press the keys that belong to it now. Your next click or drag lets go first, and click with hold: release does as well.",
+            pace(first.speed, seen.bounds)
+        ));
+        Ok(Some(Target::Point(there)))
+    }
+
     /// Where the click has to go now. `before` is the newest known picture and is replaced when the
     /// page moved.
     async fn follow(
@@ -208,6 +346,7 @@ impl Work {
         point: NormPoint,
         id: &mut Option<u64>,
         arrived: bool,
+        press: Grip,
     ) -> Result<Aim, ControlError> {
         /// Rounding, not movement.
         const HERE: i32 = 3;
@@ -244,6 +383,27 @@ impl Work {
             return Ok(Aim::AsPlanned);
         }
         let at = (x - seen.bounds.x, y - seen.bounds.y);
+        // What the mouse takes hold of may move by itself: it has gone on since the AI's picture.
+        if press != Grip::None
+            && id.is_none()
+            && let Some((to, moves)) = self.gone_on(&seen, &now, at, 4).await?
+        {
+            self.moves = true;
+            crate::diary::note(format!(
+                "What the AI aimed at has moved by {}, {} pixels since its picture. The mouse goes to where it is now.",
+                to.0 - at.0,
+                to.1 - at.1
+            ));
+            crate::desktop::hint(Some(moves));
+            if press == Grip::Hold {
+                tell(format!(
+                    "What you hold moves by itself, {}. The mouse stays on it without you until your next move or release, so no move is needed to keep up.",
+                    pace(moves.speed, seen.bounds)
+                ));
+            }
+            return Ok(Aim::Moved(NormPoint::from_pixel(before.bounds, to.0 + seen.bounds.x, to.1 + seen.bounds.y)?));
+        }
+        let press = press != Grip::None;
         let track = |seen: &Observation, now: &Observation| {
             Piece { seen: &seen.frame, now: &now.frame, at }.track()
         };
@@ -255,6 +415,9 @@ impl Work {
         let name = aim::named(point);
         let name = name.as_deref();
         let slid = moved(&seen, &now) >= SLID;
+        if !arrived {
+            super::settle::stirs(&self.ctx.session_id, &now, slid, false);
+        }
         // Browsers tell Windows about a scroll a moment late, so the list can be older than its
         // picture. By now it is right.
         if !slid && arrived && let Some(id) = id && let Some(to) = elsewhere(self.whereabouts(id, name, (x, y)).await?) {
@@ -265,6 +428,13 @@ impl Work {
         if !slid || (id.is_none() && track(&seen, &now) == Track::Same) {
             WITHHELD.store(false, Ordering::Relaxed);
             return Ok(Aim::AsPlanned);
+        }
+        // What never rests is not waited for. Windows still says where a listed control is now, and
+        // what must not be pressed without the user.
+        if (press || super::settle::live(&self.ctx.session_id))
+            && let Some(aim) = self.at_once(before.bounds, id, name, (x, y)).await?
+        {
+            return Ok(aim);
         }
         let started = Instant::now();
         while started.elapsed() < REST {

@@ -122,6 +122,9 @@ pub(super) struct RepeatGuard {
 /// Even equal steps that work end somewhere: a slider has about this many places.
 const REPEAT_WORKING_LIMIT: usize = 100;
 
+/// Enter and Space can confirm something each time, so they end much sooner, also when they work.
+const REPEAT_PRESS_LIMIT: usize = 30;
+
 impl RepeatGuard {
     #[cfg(test)]
     pub(super) fn blocks(&mut self, update: &Update) -> bool {
@@ -144,14 +147,26 @@ impl RepeatGuard {
     }
 
     /// The last step changed the screen: an arrow key on a slider, or Next on a long page. The
-    /// same text over and over stays suspicious, and so do keys that delete, send or confirm.
+    /// same text over and over stays suspicious, and so do keys that delete. Enter and Space go on
+    /// for a while: a game or a list can want them many times.
     pub(super) fn worked(&mut self) {
         let fine = match &self.last {
-            Some(Update::Ready(Action::Key { chord })) => moves_only(chord),
+            Some(Update::Ready(Action::Key { chord })) => moves_only(chord) || (presses(chord) && self.total < REPEAT_PRESS_LIMIT),
             Some(Update::Ready(Action::Click { .. } | Action::Scroll { .. })) => true,
+            // Turning a view, or steering with the mouse.
+            Some(Update::Ready(Action::Drag { .. } | Action::Move { .. })) => self.total < REPEAT_PRESS_LIMIT,
             _ => false,
         };
         if fine {
+            self.streak = 0;
+        }
+    }
+
+    /// A click after which only something far from it changed, such as the counter of a Next button.
+    /// It can also be an advertisement, so this goes on for a while and not for ever.
+    pub(super) fn perhaps_worked(&mut self) {
+        const LIMIT: usize = 60;
+        if self.total < LIMIT && matches!(self.last, Some(Update::Ready(Action::Click { .. }))) {
             self.streak = 0;
         }
     }
@@ -161,12 +176,35 @@ impl RepeatGuard {
     }
 }
 
+/// Enter, Space or a steering key alone, or any key that is held.
+fn presses(chord: &[String]) -> bool {
+    matches!(chord, [key] if matches!(key.to_ascii_lowercase().as_str(), "enter" | "return" | "space" | " " | "w" | "a" | "s" | "d"))
+        || matches!(chord, [key, hold] if key.chars().count() == 1 && held_for(hold).is_some())
+}
+
 /// Keys that only move or turn something up and down, alone or with Shift.
 fn moves_only(chord: &[String]) -> bool {
     let plain = |key: &String| key.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
-    let keys: Vec<_> = chord.iter().map(plain).filter(|key| key != "shift").collect();
+    let keys: Vec<_> = chord.iter().filter(|key| held_for(key).is_none()).map(plain).filter(|key| key != "shift").collect();
     matches!(&keys[..], [key] if matches!(key.strip_prefix("arrow").unwrap_or(key),
         "left" | "right" | "up" | "down" | "pageup" | "pagedown" | "tab" | "volumeup" | "volumedown"))
+}
+
+/// Whether anything on the screen looks different to the eye. A clock or a few dots are not enough.
+pub(super) fn plainly_changed(before: &Observation, after: &Observation) -> bool {
+    let (width, height) = after.frame.dimensions();
+    if before.frame.dimensions() != (width, height) {
+        return true;
+    }
+    let spots = || (0..height).step_by(2).flat_map(|y| (0..width).step_by(2).map(move |x| (x, y)));
+    let changed = spots()
+        .filter(|&(x, y)| {
+            let (one, two) = (before.frame.get_pixel(x, y), after.frame.get_pixel(x, y));
+            (0..3).any(|i| one[i].abs_diff(two[i]) > 24)
+        })
+        .count();
+    // About the number in a counter on a full screen.
+    changed >= 100 && changed * 5000 >= spots().count()
 }
 
 /// Whether a click did something: a change close to it, or on a good part of the screen. An
@@ -334,7 +372,7 @@ fn places_order(words: &[&str]) -> bool {
             matches!(*word, "place" | "complete" | "confirm" | "finalize" | "finish")
                 && words[at + 1..].iter().take(2).any(|word| matches!(*word, "order" | "orders"))
         })
-        || (words.len() <= 5 && words.contains(&"order") && words.iter().any(|word| DO.contains(word)))
+        || (words.len() <= 5 && words.contains(&"order") && !words.windows(2).any(|two| two == ["in", "order"]) && words.iter().any(|word| DO.contains(word)))
 }
 
 /// Whether this label needs a confirmation. The owner approved plain Submit without one. What also
@@ -370,13 +408,35 @@ pub(crate) fn final_click(label: &str) -> bool {
     // "Pay $1,299.00 now" is short.
     let plain: Vec<&str> = words.into_iter().filter(|word| !word.starts_with(|c: char| c.is_ascii_digit())).collect();
     let (order, rest) = if plain.len() <= SHORT { (plain.len(), plain.len()) } else { (4, 2) };
-    places_order(&plain[..order]) || plain[..rest].iter().any(|word| FINAL.contains(word))
+    places_order(&plain[..order]) || shares_account(&plain) || plain[..rest].iter().any(|word| FINAL.contains(word))
+}
+
+/// Whether "send" is all that makes this label ask, and nothing in it is about money or deleting.
+/// It counts for tick boxes only. See `aim::Control::is_final`.
+pub(crate) fn only_sends(label: &str) -> bool {
+    let label = label.to_lowercase();
+    let rest: Vec<&str> = label.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty() && *word != "send").collect();
+    let rest = rest.join(" ");
+    // With "submit", the words for money count too.
+    !final_click(&rest) && !needs_card(&format!("submit {rest}"))
+}
+
+/// "Continue as Robin", "Sign in with Google": one click gives a website the name, address and
+/// picture of the user. On 2026-12-25 that happened by a misheard word.
+fn shares_account(words: &[&str]) -> bool {
+    const WHO: [&str; 9] = ["google", "facebook", "apple", "microsoft", "amazon", "github", "linkedin", "x", "twitter"];
+    match words {
+        ["continue", "as", _, ..] => true,
+        ["sign" | "log", "in" | "up", "with", who, ..] | ["continue" | "login" | "signin" | "signup" | "register", "with", who, ..] => {
+            WHO.contains(who)
+        }
+        _ => false,
+    }
 }
 
 /// The same for the place of a click, by what the model called it.
 fn final_point(point: NormPoint) -> bool {
-    crate::desktop::aim::named(point).is_some_and(|name| final_click(&name))
-
+    crate::desktop::aim::named(point).is_some_and(|name| final_click(&name) && !(crate::desktop::listing::ticks(point) && only_sends(&name)))
 }
 
 pub(super) fn destructive(label: &str) -> bool {
@@ -462,7 +522,7 @@ pub(super) fn effect(update: &Update) -> Effect {
     match update {
         Update::StillExport => Effect::StillExport,
         // Reads the internet, touches nothing on the desktop.
-        Update::SemanticAction { intent, .. } if intent == crate::reader::INTENT => Effect::ReadOnly,
+        Update::SemanticAction { intent, .. } if [crate::reader::INTENT, crate::models::WINDOWS, super::instant::PAUSE, super::instant::PLAY, super::instant::VOLUME].contains(&intent.as_str()) => Effect::ReadOnly,
         Update::SemanticAction { .. } | Update::Block(_) => Effect::DesktopInput,
         Update::Ready(action) => match action {
             Action::Move { .. }
@@ -564,12 +624,16 @@ pub(super) fn requires_review(update: &Update) -> bool {
                 to: Target::Query(label),
                 ..
             },
-        ) => needs_card(label),
+        ) => needs_card(label) || final_click(label),
         Update::Ready(
             Action::Click { target: Target::Point(point), button: MouseButton::Left, .. }
             | Action::Drag { to: Target::Point(point), .. },
         ) => final_point(*point),
-
+        // With the button held, a move is a drag: letting go there would drop it there.
+        Update::Ready(Action::Move { target }) if crate::desktop::holding() => match target {
+            Target::Query(label) => needs_card(label) || final_click(label),
+            Target::Point(point) => final_point(*point),
+        },
         Update::SemanticAction {
             intent,
             target,
@@ -580,6 +644,7 @@ pub(super) fn requires_review(update: &Update) -> bool {
             let target = if place { "" } else { target };
             // Together: "Submit" may stand in one part and "payment" in another.
             needs_card(&format!("{intent} {target} {expected_effect}"))
+                || intent.eq_ignore_ascii_case("click") && final_click(target)
                 || shell(intent)
                 || shell(target)
                 || (intent.eq_ignore_ascii_case("clipboard_paste") && has_control_key(target))
@@ -720,7 +785,7 @@ pub(super) fn details(
         }) => ReviewDetails {
             action: ReviewAction::Click {
                 button: *button,
-                count: *count,
+                count: crate::control::clicks(*count),
             },
             target: target_text(target),
             application: None,
@@ -905,9 +970,11 @@ pub(super) fn runs_without_review(update: &Update) -> bool {
 }
 
 /// Long writing. Words such as "send" or "remove" in it do nothing by being typed.
+/// The owner wants the question for short texts, except in the benchmarks.
 pub(super) fn long_writing(update: &Update) -> bool {
+    let words = if cfg!(feature = "test-typing") { 1 } else { 12 };
     runs_without_review(update)
-        && matches!(update, Update::Ready(Action::Text(text)) if text.split_whitespace().nth(11).is_some())
+        && matches!(update, Update::Ready(Action::Text(text)) if text.split_whitespace().nth(words - 1).is_some())
 }
 
 // A sentence may contain "grant" or "truncate". It is a command only where a shell would run it.
@@ -1050,6 +1117,24 @@ mod tests {
     }
 
     #[test]
+    fn a_tick_box_that_only_talks_about_sending_does_not_ask() {
+        let control = |name: &str, tick| crate::desktop::aim::Control {
+            name: name.into(),
+            bounds: crate::desktop::Rect { x: 0, y: 0, width: 20, height: 20 },
+            text: false,
+            opens: false,
+            tick,
+        };
+        for name in ["Send me the newsletter", "Please send me news by e-mail", "Send a copy to myself"] {
+            assert!(!control(name, true).is_final(), "{name}");
+        }
+        assert!(control("Send me the newsletter", false).is_final() && control("Send", false).is_final());
+        for name in ["Send payment", "Send the order", "Buy now", "Pay in full", "Delete my account", "Send and delete", "Send a donation"] {
+            assert!(control(name, true).is_final(), "{name}");
+        }
+    }
+
+    #[test]
     fn plain_submit_needs_no_card_and_everything_else_still_does() {
         for free in ["Submit", "SUBMIT", "Submit answer", "submit the form", "Next"] {
             assert!(!needs_card(free), "{free}");
@@ -1072,6 +1157,16 @@ mod tests {
         assert!(action("click", "Submit", "Send the message") && action("click", "Buy", ""));
         // It still counts as a click when the model uses it as the name of an action.
         assert!(destructive("submit"));
+    }
+
+    #[test]
+    fn giving_a_website_the_account_asks_first() {
+        for asks in ["Continue as Robin, someone@example.com", "Continue as Robin", "Sign in with Google", "Continue with Facebook", "Sign up with Apple", "Log in with Microsoft account"] {
+            assert!(final_click(asks), "{asks}");
+        }
+        for free in ["Continue", "Sign in", "Log In", "Continue reading", "Continue with email", "Close", "Sign in with your library card", "Continue as"] {
+            assert!(!final_click(free), "{free}");
+        }
     }
 
     #[test]
@@ -1156,6 +1251,25 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "test-typing")]
+    fn in_a_benchmark_only_typing_words_is_free() {
+        let text = |s: &str| Update::Ready(Action::Text(s.into()));
+        assert!(long_writing(&text("Total to pay: 512.00\nPlease send it.")));
+        for s in ["rm -rf /", "del a.txt", "shell\x08"] {
+            assert!(!long_writing(&text(s)), "{s}");
+        }
+        for label in ["Send", "Buy now", "Pay", "Delete"] {
+            assert!(final_click(label), "{label}");
+        }
+        assert!(!long_writing(&Update::Ready(Action::Click {
+            target: Target::Query("Send".into()),
+            button: MouseButton::Left,
+            count: 1,
+        })));
+    }
+
+    #[test]
+    #[cfg(not(feature = "test-typing"))]
     fn only_long_writing_skips_the_word_check() {
         let text = |s: &str| Update::Ready(Action::Text(s.into()));
         for s in ["DELETE", "confirm", "send money to Sam", "rm -rf /"] {
@@ -1244,6 +1358,30 @@ mod tests {
     }
 
     #[test]
+    fn dragging_and_steering_may_repeat_while_they_work() {
+        let point = |x| Target::Point(NormPoint { x, y: 0.5 });
+        for step in [
+            Action::Drag { from: point(0.4), to: point(0.6) },
+            Action::Move { target: point(0.4) },
+            Action::Key { chord: vec!["w".into()] },
+        ] {
+            let step = Update::Ready(step);
+            let mut guard = RepeatGuard::default();
+            let stopped = (1..200).find(|_| {
+                let stop = guard.blocks_at(&step, 8);
+                guard.worked();
+                stop
+            });
+            assert_eq!(stopped, Some(37), "{step:?}");
+            let mut idle = RepeatGuard::default();
+            assert_eq!((1..20).find(|_| idle.blocks_at(&step, 8)), Some(8));
+        }
+        let mut typed = RepeatGuard::default();
+        let x = Update::Ready(Action::Key { chord: vec!["x".into()] });
+        assert_eq!((1..20).find(|_| { let stop = typed.blocks_at(&x, 8); typed.worked(); stop }), Some(8));
+    }
+
+    #[test]
     fn equal_steps_that_work_go_on_and_others_do_not() {
         let key = Update::Ready(Action::Key { chord: vec!["ArrowRight".into()] });
         let mut guard = RepeatGuard::default();
@@ -1266,7 +1404,7 @@ mod tests {
             chord(&["Delete"]),
             chord(&["Shift", "Delete"]),
             chord(&["Backspace"]),
-            chord(&["Enter"]),
+            chord(&["Ctrl", "Enter"]),
             chord(&["Alt", "Left"]),
             chord(&["Ctrl", "Right"]),
         ] {
@@ -1276,6 +1414,17 @@ mod tests {
                 guard.worked();
             }
         }
+        for key in ["Enter", "Space"] {
+            let mut guard = RepeatGuard::default();
+            let stops = (1..60).find(|_| {
+                let stop = guard.blocks_at(&chord(&[key]), 8);
+                guard.worked();
+                stop
+            });
+            assert_eq!(stops, Some(37), "{key} that works");
+            let mut guard = RepeatGuard::default();
+            assert_eq!((1..60).find(|_| guard.blocks_at(&chord(&[key]), 8)), Some(8), "{key} without effect");
+        }
         for keys in [&["Right"][..], &["Shift", "ArrowDown"], &["Page_Down"], &["Tab"]] {
             let mut guard = RepeatGuard::default();
             for _ in 0..20 {
@@ -1283,6 +1432,35 @@ mod tests {
                 guard.worked();
             }
         }
+    }
+
+    #[test]
+    fn holding_needs_the_same_card_as_a_click_or_a_key() {
+        for count in [1, HOLD, crate::control::FOLLOW, LET_GO] {
+            for (name, card) in [("Place order", true), ("Delete", true), ("Next", false)] {
+                let click = Update::Ready(Action::Click { target: Target::Query(name.into()), button: MouseButton::Left, count });
+                assert_eq!(requires_review(&click), card, "{name} {count}");
+            }
+        }
+        let key = |key: &str| Update::Ready(Action::Key { chord: vec![key.into(), hold_for(500)] });
+        assert!(requires_review(&key("Enter")) && requires_review(&key("Delete")));
+        assert!(!requires_review(&key("s")) && !is_plain_enter(&key("Enter")));
+    }
+
+    #[test]
+    fn a_click_with_a_change_far_from_it_may_repeat_for_a_while() {
+        let click = Update::Ready(Action::Click {
+            target: Target::Point(NormPoint { x: 0.5, y: 0.5 }),
+            button: MouseButton::Left,
+            count: 1,
+        });
+        let mut guard = RepeatGuard::default();
+        let done = (1..100).find(|_| {
+            let stop = guard.blocks_at(&click, 8);
+            guard.perhaps_worked();
+            stop
+        });
+        assert_eq!(done, Some(67));
     }
 
     #[test]

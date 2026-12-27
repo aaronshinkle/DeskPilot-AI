@@ -32,6 +32,7 @@ pub(in crate::models) enum Protocol {
         disable_thinking: bool,
         extras: Extras,
         stronger: Stronger,
+        backup: Backup,
     },
     Anthropic {
         thinking_budget: Option<u32>,
@@ -76,10 +77,82 @@ struct Helper {
     busy: AtomicU8,
 }
 
+/// Another model of the same service that takes over while the chosen one does not answer.
+#[derive(Clone, Default)]
+pub(in crate::models) struct Backup(Option<Arc<Spare>>);
+
+#[derive(Default)]
+struct Spare {
+    model: String,
+    /// Failed requests in a row.
+    failed: AtomicU8,
+    on: AtomicBool,
+    /// It failed as well. The chosen model goes on.
+    spent: AtomicBool,
+}
+
+impl Backup {
+    const AFTER: u8 = 3;
+
+    pub fn new(profile: &ProfileConfig) -> Self {
+        Self::with(crate::pace::backup_model(), profile.model.as_deref())
+    }
+
+    fn with(model: Option<String>, chosen: Option<&str>) -> Self {
+        let other = model.filter(|model| Some(model.as_str()) != chosen);
+        Self(other.map(|model| Arc::new(Spare { model, ..Spare::default() })))
+    }
+
+    fn now(&self) -> Option<&str> {
+        let spare = self.0.as_ref()?;
+        spare.on.load(Ordering::Relaxed).then_some(&spare.model)
+    }
+
+    fn worked(&self) {
+        if let Some(spare) = &self.0 {
+            spare.failed.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// `passing`: trouble that may be over in a moment, so it takes several in a row.
+    fn failed(&self, reason: &str, passing: bool) -> bool {
+        let Some(spare) = self.0.as_ref().filter(|s| !s.spent.load(Ordering::Relaxed)) else {
+            return false;
+        };
+        // The key or the account is the same for both, so another model would not help.
+        let gone = ["HTTP 404", "HTTP 5"].iter().any(|code| reason.starts_with(code));
+        if !passing && !gone {
+            return false;
+        }
+        let count = spare.failed.load(Ordering::Relaxed).saturating_add(1);
+        spare.failed.store(count, Ordering::Relaxed);
+        if passing && count < Self::AFTER {
+            return false;
+        }
+        spare.failed.store(0, Ordering::Relaxed);
+        if spare.on.swap(true, Ordering::Relaxed) {
+            spare.on.store(false, Ordering::Relaxed);
+            spare.spent.store(true, Ordering::Relaxed);
+            loose::led_by(None);
+            crate::diary::network(format!("The backup model {} does not answer either. Back to the chosen model.", spare.model));
+        } else {
+            loose::led_by(Some(&spare.model));
+            crate::diary::network(format!("The chosen model does not answer. The backup model {} goes on with this task.", spare.model));
+        }
+        true
+    }
+}
+
 /// Whether a step or a group of steps had an effect. None: that says nothing, or only a part did.
+fn went_round(reason: &str) -> bool {
+    reason.contains(crate::control::circle::WENT)
+}
+
 fn worked(result: &ResultMsg) -> Option<bool> {
     use crate::control::BlockOutcome;
     match result {
+        // Every click changed something, and yet it only went round.
+        ResultMsg::Verified(Evidence { verdict: Verdict::Confirmed { reason }, .. }) if went_round(reason) => Some(false),
         ResultMsg::Verified(Evidence {
             verdict: Verdict::Confirmed { .. },
             ..
@@ -183,6 +256,8 @@ impl Effort {
         let Some(harder) = &self.harder else { return };
         let count = harder.fruitless.load(Ordering::Relaxed);
         let next = match (result, worked(result)) {
+            // A second look at once, not only after several more rounds.
+            (ResultMsg::Verified(Evidence { verdict: Verdict::Confirmed { reason }, .. }), _) if went_round(reason) => 2,
             // Waiting or moving the mouse proves nothing, but the step that was thought through is over.
             (ResultMsg::Executed { .. }, _) => count.saturating_add(self.stuck().into()),
             (ResultMsg::Block(_), None) | (_, Some(true)) => 0,
@@ -260,10 +335,21 @@ impl Extras {
         if host == Some("openrouter.ai") {
             // Keeps a session on the server that already holds its beginning. A random name.
             fields.push(("session_id", json!(uuid::Uuid::new_v4())));
+            // At its own setting a model without thinking tends to talk to itself.
+            // Those of OpenAI and Anthropic keep to their own, and some refuse the field.
+            let model = profile.model.as_deref().unwrap_or_default().trim_start_matches('~');
+            if !["openai/", "anthropic/"].iter().any(|own| model.starts_with(own)) {
+                fields.push(("temperature", json!(0.2)));
+            }
             if let Some(sort @ ("latency" | "throughput")) = route {
                 fields.push(("provider", json!({"sort":sort})));
                 // The paid fast lane where a service has one, otherwise the normal one.
                 fields.push(("service_tier", json!("priority")));
+            }
+            // Only for measuring: the same company every time, or luck decides.
+            if let Ok(only) = std::env::var("DESKPILOT_PROVIDER") {
+                fields.retain(|(name, _)| *name != "provider");
+                fields.push(("provider", json!({"only":[only]})));
             }
             marks = wants_marks(profile.model.as_deref().unwrap_or_default());
         }
@@ -322,6 +408,9 @@ pub(super) fn mark_repeated(messages: &mut [Value]) {
     }
 }
 
+/// In the place of a picture that is not sent again.
+const OMITTED: &str = "[prior screenshot omitted]";
+
 /// The list that `attach_list` put beside a picture.
 pub(super) fn listed(part: &Value) -> bool {
     part["text"].as_str().is_some_and(|text| text.starts_with(listing::HEAD))
@@ -368,6 +457,7 @@ impl Chat {
                 disable_thinking: disable_thinking(profile),
                 extras: Extras::new(profile),
                 stronger: Stronger::new(profile),
+                backup: Backup::new(profile),
             },
             "anthropic" => Protocol::Anthropic {
                 thinking_budget: anthropic::thinking_budget(profile)?,
@@ -404,8 +494,17 @@ impl Codec for Protocol {
     fn drain_usage(&self) -> bool {
         !matches!(self, Self::Anthropic { .. } | Self::Ollama { .. })
     }
+    fn fall_back(&self, error: &ModelError, passing: bool) -> bool {
+        match (self, error) {
+            (Self::OpenAI { backup, .. }, ModelError::Transport(reason)) => backup.failed(reason, passing),
+            (Self::OpenAI { backup, .. }, _) if passing => backup.failed("", passing),
+            _ => false,
+        }
+    }
     fn note(&self, result: &ResultMsg) {
-        if let Self::OpenAI { effort, stronger, .. } = self {
+        if let Self::OpenAI { effort, stronger, backup, .. } = self {
+            // A result means that the model had answered.
+            backup.worked();
             effort.note(result);
             stronger.note(result);
         }
@@ -515,8 +614,59 @@ impl Codec for Protocol {
         }
     }
 
+    fn slower(&self, request: reqwest::RequestBuilder) -> Option<reqwest::RequestBuilder> {
+        if !matches!(self, Self::OpenAI { .. }) {
+            return None;
+        }
+        let (client, request) = request.build_split();
+        let mut request = request.ok()?;
+        let mut payload: Value = serde_json::from_slice(request.body()?.as_bytes()?).ok()?;
+        // `thinking` of DeepSeek's own service stays: with it on, that one wants the thoughts of every earlier step.
+        if let Some(fields) = payload.as_object_mut() {
+            fields.remove("chat_template_kwargs");
+        }
+        payload["reasoning_effort"] = json!("low");
+        payload["tool_choice"] = json!("none");
+        payload["max_tokens"] = json!(2000);
+        let body = serde_json::to_vec(&payload).ok()?;
+        request.headers_mut().remove(reqwest::header::CONTENT_LENGTH);
+        *request.body_mut() = Some(body.into());
+        Some(reqwest::RequestBuilder::from_parts(client, request))
+    }
+
+    fn has_picture(&self, message: &Value) -> bool {
+        message["content"].as_array().is_some_and(|parts| {
+            parts.iter().any(|part| part["type"] == "image_url" || part["type"] == "image")
+        })
+    }
+
+    fn remember(&self, turn: &mut [Value], kept: Vec<(String, String)>) {
+        // To the screen, not to the answer after it: a model can not have sent a picture, and strict
+        // services refuse the whole request.
+        let Some(last) = turn.iter_mut().rfind(|message| message["role"] == "user") else {
+            return;
+        };
+        if matches!(self, Self::Ollama { .. }) {
+            return;
+        }
+        let mut parts = match last["content"].take() {
+            Value::Array(parts) => parts,
+            Value::String(text) => vec![json!({"type":"text","text":text})],
+            _ => Vec::new(),
+        };
+        parts.retain(|part| part["text"] != OMITTED);
+        for (label, data) in kept {
+            parts.push(json!({"type":"text","text":label}));
+            parts.push(if matches!(self, Self::Anthropic { .. }) {
+                json!({"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":data}})
+            } else {
+                json!({"type":"image_url","image_url":{"url":format!("data:image/jpeg;base64,{data}"),"detail":"auto"}})
+            });
+        }
+        last["content"] = Value::Array(parts);
+    }
+
     fn prune_images(&self, messages: &mut [Value]) {
-        const OMITTED: &str = "[prior screenshot omitted]";
         for message in messages {
             match self {
                 Self::DeepSeek(_) | Self::OpenAI { .. } => {
@@ -596,8 +746,9 @@ impl Codec for Protocol {
                 effort,
                 extras,
                 stronger,
+                backup,
             } => {
-                let helper = stronger.now();
+                let helper = backup.now().or_else(|| stronger.now());
                 if let Some(model) = helper {
                     payload["model"] = json!(model);
                 }
@@ -648,6 +799,9 @@ impl Codec for Protocol {
     fn text(reply: &Reply) -> &str {
         &reply.text
     }
+    fn step(reply: &Reply) -> &str {
+        reply.calls.values().next_back().map_or("", |call| &call.arguments)
+    }
     fn finish(&self, reply: Reply, completed: bool, done: bool) -> Result<Assistant, ModelError> {
         if reply.truncated {
             return Err(ModelError::Protocol("Incomplete chat completion".into()));
@@ -694,6 +848,9 @@ mod tests {
                 endpoint.starts_with("https://openrouter.ai/")
             );
             session.map(|at| fields.remove(at));
+            let calm = fields.iter().position(|(name, _)| *name == "temperature");
+            assert_eq!(calm.is_some(), session.is_some());
+            calm.map(|at| fields.remove(at));
             fields
         };
         let router = "https://openrouter.ai/api/v1";
@@ -725,7 +882,10 @@ mod tests {
                 "adapter='openai-compat'\nmodel='{model}'\nendpoint='https://openrouter.ai/api/v1'"
             ))
             .unwrap();
-            assert_eq!(Extras::with(&profile, None).marks, marks, "{model}");
+            let extras = Extras::with(&profile, None);
+            assert_eq!(extras.marks, marks, "{model}");
+            let calm = extras.fields.iter().any(|(name, _)| *name == "temperature");
+            assert_eq!(calm, !model.contains("anthropic"), "{model}");
         }
         // Given up once, and only when there is something to give up.
         assert!(!Extras::default().refuse());
@@ -774,6 +934,29 @@ mod tests {
         mark_repeated(&mut plain);
         assert_eq!(plain[0]["content"], marked("task"));
         mark_repeated(&mut []);
+    }
+
+    #[test]
+    fn a_backup_model_takes_over_when_the_chosen_one_does_not_answer() {
+        let make = || Backup::with(Some("spare".into()), Some("small"));
+        let backup = make();
+        // Two hiccups are nothing, and an answer in between starts the count anew.
+        assert!(!backup.failed("HTTP 503: busy", true) && !backup.failed("", true));
+        backup.worked();
+        assert!(!backup.failed("", true) && !backup.failed("", true) && backup.now().is_none());
+        assert!(backup.failed("HTTP 429: busy", true));
+        assert_eq!(backup.now(), Some("spare"));
+        // It fails too: the chosen one goes on, and there is no going back and forth.
+        assert!(!backup.failed("", true) && !backup.failed("", true) && backup.failed("", true));
+        assert!(backup.now().is_none());
+        assert!((0..9).all(|_| !backup.failed("", true)));
+        // Not there at all: at once. A bad key or no credit: never.
+        assert!(make().failed("HTTP 404: no such model", false));
+        for reason in ["HTTP 401: key", "HTTP 402: credit", "HTTP 400: bad"] {
+            assert!(!make().failed(reason, false), "{reason}");
+        }
+        assert!(Backup::with(Some("small".into()), Some("small")).0.is_none());
+        loose::led_by(None);
     }
 
     #[test]
@@ -842,6 +1025,14 @@ mod tests {
         effort.note(&ResultMsg::Block(crate::control::BlockOutcome::Completed { completed_steps: 3 }));
         assert_eq!(effort.now(), Some(none));
         (0..2).for_each(|_| effort.note(&result(false)));
+        assert_eq!(effort.now(), Some(medium));
+        // Clicks that all "worked" but only went round get a second look at once.
+        effort.note(&result(true));
+        effort.note(&ResultMsg::Verified(Evidence {
+            observation_id: 1,
+            verdict: Verdict::Confirmed { reason: format!("Changed. {} again", crate::control::circle::WENT) },
+            elapsed: Default::default(),
+        }));
         assert_eq!(effort.now(), Some(medium));
         // A model without that level keeps its own from then on.
         assert!(effort.refuse());

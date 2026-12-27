@@ -44,9 +44,25 @@ pub(crate) fn stronger_model() -> Option<String> {
         .filter(|model| !model.is_empty())
 }
 
+static BACKUP: Mutex<Option<String>> = Mutex::new(None);
+
+/// The model of the same service that takes over for the rest of a task when the chosen one keeps
+/// failing. Empty: none. From another language: DESKPILOT_BACKUP.
+pub fn backup(model: &str) {
+    *BACKUP.lock().unwrap_or_else(|e| e.into_inner()) = Some(model.into());
+}
+
+pub(crate) fn backup_model() -> Option<String> {
+    let chosen = BACKUP.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    chosen
+        .or_else(|| std::env::var("DESKPILOT_BACKUP").ok())
+        .map(|model| model.trim().to_owned())
+        .filter(|model| !model.is_empty())
+}
+
 /// Said with every request, typed or spoken: a website in one step instead of three, and no
 /// switch that is already right gets flipped to the wrong side.
-const HINTS: &str = "To go to a website, use open_url with its full https address instead of typing it. Before using a switch or tick box, look whether it is already as wanted; if so, leave it. Before reporting success, check in the newest picture that the result is really there. When the user wants to know something, give the answer itself, not only that you searched for it. Before you copy or report something that is cut off with dots, open it or point at it to get all of it. When it depends on a whole list, table or page, scroll to the end before you answer. In a quiz or form, begin at the first question and see after scrolling that no number was passed over. Enter a number, a sum or a word in one go with text, also in a calculator, and not with one key or button for each character. Clear a calculator with Escape. Do only what the newest request says and stop there: \"close the pop-up\" means the one that is in the way, not every ad on the page, and nothing is scrolled or opened besides. A player that shows a pause sign or a moving time is playing already: leave it alone. A text field needs one click at most, then type.";
+const HINTS: &str = "To go to a website, use open_url with its full https address instead of typing it. After you press play, look once whether it plays and report; do not wait for the video unless the task needs it watched. To go through the pictures of a page, use the arrow on the large picture or the Right key, one at a time, about two seconds each so the user can see them; small preview pictures often react only to the pointer resting on them. Never choose \"Continue as\", \"Sign in with\" or a similar account button to get rid of a pop-up: close it with its X. Before using a switch or tick box, look whether it is already as wanted; if so, leave it. Before reporting success, check in the newest picture that the result is really there. When the user wants to know something, give the answer itself, not only that you searched for it. Before you copy or report something that is cut off with dots, open it or point at it to get all of it. When it depends on a whole list, table or page, scroll to the end before you answer. In a quiz or form, begin at the first question and see after scrolling that no number was passed over. Enter a number, a sum or a word in one go with text, also in a calculator, and not with one key or button for each character. Clear a calculator with Escape. To fill several cells of a spreadsheet, click the first cell once and send the whole table as one text, a tab between columns and a line break between rows, never cell by cell; then compare the filled cells with what you meant. Do only what the newest request says and stop there: \"close the pop-up\" means the one that is in the way, not every ad on the page, and nothing is scrolled or opened besides. A player that shows a pause sign or a moving time is playing already: leave it alone. A text field needs one click at most, then type. Before a step write one short sentence at most, or nothing: every word costs the user time.";
 /// Only the Windows screen capture covers them.
 const COVERED: &str = " A plain grey area hides a password manager: ask the user to act there.";
 const STEPS: &str = "When you already know the next steps, send up to three together with action_block, for example click a field, type the text and press Enter. Do not include a click on something that only appears after an earlier step. Only the picture after the last step reaches you, so a click that opens something you must read is the last of its group.";
@@ -62,10 +78,17 @@ fn grouping(step_groups: bool, by_name: bool) -> &'static str {
 }
 
 /// The notes for a run: the person's own rules and skills first, then ours.
+const WATCHES: &str = " To see how something moves, use a wait of up to 2 seconds: it ends once something has moved. To press and hold, use click with hold: press, then move, then click with hold: release; for something that moves by itself, hold: follow keeps the mouse on it until you release. To take, hit or change something that moves, do not nudge towards it key by key, as it has moved on by your next answer: click it with hold: follow and give the keys in then, all in one step. Follow lets go when you release or click something else. A key is held with seconds. Small pictures of the movement come with your next picture after a wait. While things move or speak, small copies of your last pictures stay in the conversation, each with its second: look at them to see what was there before, but take every position from the newest full picture. Then also begin each answer with one short line, State: and what you must not lose, such as where the thing is now, what was said and what was on the screen at that moment.";
+const HEARS: &str = " You can hear what the PC plays: spoken words reach you in writing with your next picture, about a second after they were said. When the task depends on them, use wait to listen. It ends as soon as something was said.";
+
+/// The first thing that fits half of the words is often the wrong one.
+const ALIKE: &str = " When the user names something by what it is or what it says, make sure that it is exactly that before you act on it. The same person, company or title often stands there several times: look at all that could be meant, open them where the title does not tell, and take the one that fits every word of the request. If what you opened calls itself something else than the user did, it is not the one: go on looking. \"The cheapest\", \"the newest\" and the like mean one single thing, also with a word that is always plural, such as headphones or trousers: \"3 of them\" is then that same one three times, not three different ones. A group, such as \"the four newsletters\" or \"all unpaid bills\", needs the same care: a sender or a title is only a guess. Before you move, delete, mark or send any of them, open each one that could belong to it, note for each one what in it shows that it does or that it does not, so that none is opened twice, and go through the whole list down to its end. That the right number of likely ones stands at the top proves nothing. When you copy figures or names from one place into another that has a different order, first write down each pair, such as Oslo 412, then type them in the order of the target. Before you finish, look at the source once more and compare it line by line with what stands there now, not with what you remember. When you look something up, read each fact on the screen. If a question leads through a person, place or thing, open its page first and follow what it says; never assume the link between them. When a fact cannot be reached any more, as in a quiz whose pages are closed, do not go looking for it again and again: choose the answer that fits best by what you remember and know, go on, and say at the end which one was not certain.";
+
 pub fn notes(own: &str, step_groups: bool) -> String {
     let covered = if cfg!(windows) { COVERED } else { "" };
     let steps = grouping(step_groups, crate::models::motor::quick::on());
-    format!("{own}\n{HINTS}{covered} {steps}").trim().into()
+    let hears = if crate::audio::played::on() { HEARS } else { "" };
+    format!("{own}\n{HINTS}{covered} {steps}{ALIKE}{WATCHES}{hears}").trim().into()
 }
 
 /// "Continue", said by the user or sent by a window after a pause: the request before it goes on.
@@ -88,7 +111,7 @@ pub fn task(text: &str, continuous: bool) -> String {
         return text.into();
     }
     format!(
-        "{text}\nFor this task keep using tools until done. The task ends where the user's request ends: do not begin a next page, section or chapter that it does not cover. If something was only asked, answer as soon as the screen shows it, without looking for a second source. End a finished answer with TASK_COMPLETE. If blocked or you need the user, say NEEDS_INPUT and explain why. Only for an unfinished progress update needing another turn, end with a separate line CONTINUE_TASK."
+        "{text}\nFor this task keep using tools until done. The task ends where the user's request ends: do not begin a next page, section or chapter that it does not cover. If something was only asked, answer as soon as the screen shows it, without looking for a second source. End a finished answer with TASK_COMPLETE. If blocked or you need the user, say NEEDS_INPUT and explain why; a sign-in, a code or a captcha is theirs to do, so tell them in one sentence what to do, and you go on afterwards. Only for an unfinished progress update needing another turn, end with a separate line CONTINUE_TASK."
     )
 }
 

@@ -11,6 +11,9 @@ use crate::desktop::Observation;
 
 pub(super) const FIELD: &str = "Not clicked again. Your last click was on this text field, so it has the cursor. A field that is ready looks the same after another click. Type now with text. To replace what is in it, press Ctrl+A first, then type.";
 pub(super) const PLAYING: &str = "Not clicked. You pressed play a moment ago, and pressing it again pauses. A pause sign, a moving bar or a running time means that it plays: then this part is done. Only if the newest picture shows that nothing plays, send the click again.";
+pub(super) const SLIDE_NOW: &str = "The click was on the handle of a slider. It has the focus now, even if it looks as before. Now send type_text with the wanted value, such as 65: it is set exactly. Do not click it again.";
+pub(super) const SLIDE: &str = "You clicked this slider twice, and it was ready after the first click. Clicking does not set it. Send only type_text now, with the wanted value, such as 65: it is set exactly.";
+pub(super) const LOCKED: &str = "Nothing happened: this control is switched off by the page (disabled). Clicking it again, exactly in its middle or with the keyboard will not help. Do first what the page waits for: scroll the box with the rules or terms above it to its very end, fill what is empty, tick what is required, or wait.";
 pub(super) const TYPE_NOW: &str = "The click was on a text field. It has the cursor now, even if it looks as before: type next, do not click it again.";
 
 /// More than this share of the screen looks different: it may be another page by now.

@@ -258,7 +258,9 @@ namespace DeskPilotSpeech
                     return;
                 }
                 Interlocked.Increment(ref _requests);
-                if (Muted) { while (ctx.Request.InputStream.Read(new byte[65536], 0, 65536) > 0) { } Reply(ctx, 200, "{\"text\":\"\"}"); return; }
+                // What the PC plays, not the user: the microphone switch does not count, and it is not shown as heard.
+                bool played = ctx.Request.Url.AbsolutePath.StartsWith("/pc/");
+                if (Muted && !played) { while (ctx.Request.InputStream.Read(new byte[65536], 0, 65536) > 0) { } Reply(ctx, 200, "{\"text\":\"\"}"); return; }
                 if (!OwnServerReady() && !EnsureStarted(20000))
                 {
                     Reply(ctx, 503, "{\"error\":{\"message\":\"local speech server could not start\"}}");
@@ -280,7 +282,7 @@ namespace DeskPilotSpeech
                     }
                     body = ms.ToArray();
                 }
-                if (Muted) { Reply(ctx, 200, "{\"text\":\"\"}"); return; }
+                if (Muted && !played) { Reply(ctx, 200, "{\"text\":\"\"}"); return; }
                 if (_running == "large") body = FitToClip(body, ctx.Request.ContentType);
                 else if (_running == "parakeet") Louder(body);
                 if (!OwnServerReady()) { Reply(ctx, 503, "{}"); return; }
@@ -290,7 +292,7 @@ namespace DeskPilotSpeech
                     using (HttpResponseMessage resp = _client.PostAsync("http://127.0.0.1:" + WhisperPort + (_running == "parakeet" ? "/v1/audio/transcriptions" : "/inference"), content).Result)
                     {
                         string answer = resp.Content.ReadAsStringAsync().Result;
-                        Reply(ctx, (int)resp.StatusCode, resp.IsSuccessStatusCode ? FilterHeard(answer) : answer);
+                        Reply(ctx, (int)resp.StatusCode, resp.IsSuccessStatusCode ? FilterHeard(answer, played) : answer);
                     }
                 }
             }
@@ -360,7 +362,7 @@ namespace DeskPilotSpeech
             return once.StartsWith(rest, StringComparison.OrdinalIgnoreCase) ? once : text;
         }
 
-        private string FilterHeard(string json)
+        private string FilterHeard(string json, bool played = false)
         {
             System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(json, "\"text\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"");
             if (!m.Success) return json;
@@ -375,6 +377,7 @@ namespace DeskPilotSpeech
             try { text = System.Text.RegularExpressions.Regex.Unescape(m.Groups[1].Value.Replace("\\/", "/")).Trim(); }
             catch (ArgumentException) { return json; }
             bool noise = IsNoise(text);
+            if (played) return noise ? "{\"text\":\"\"}" : json;
             string right = noise ? text : DeskPilot.Names.Fix(text, Names);
             if (right != text && Heard.Count < 200) Heard.Enqueue("=" + text);
             if (Heard.Count < 200) Heard.Enqueue((noise ? "~" : "") + right);

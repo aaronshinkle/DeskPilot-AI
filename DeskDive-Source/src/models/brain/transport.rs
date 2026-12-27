@@ -208,6 +208,8 @@ impl Transport {
         }
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(8))
+            .tcp_keepalive(std::time::Duration::from_secs(15))
             .build()
             .map_err(|_| ModelError::Transport("Cannot initialize HTTP client".into()))?;
         Ok(Self {

@@ -16,7 +16,7 @@ type Frames = mpsc::Sender<Result<Pcm, AudioError>>;
 
 /// Runs on a thread that nobody waits for. Windows takes half a second to open or close a sound
 /// device, and a stop that waited for it came too late: the window then ended the whole program.
-async fn apart<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Error> {
+pub(super) async fn apart<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Error> {
     let failed = |e: &dyn ToString| Error::with_message(ErrorKind::Other, e.to_string());
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()

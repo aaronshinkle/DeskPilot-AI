@@ -147,7 +147,10 @@ impl SafetyAdmission {
                 Update::Ready(Action::Click {
                     target: Target::Point(_),
                     ..
-                }) if self.visual_context => (None, Some(risk_capture(work).await?.frame)),
+                }) if self.visual_context => match &work.last {
+                    Some(seen) if !work.decider.looks_itself() => (None, Some(seen.frame.clone())),
+                    _ => (None, Some(risk_capture(work).await?.frame)),
+                },
                 _ => (None, None),
             };
             let input = RiskInput {

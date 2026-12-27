@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -142,10 +143,11 @@ internal sealed partial class Program {
     if(teach!=TeachState.Off){Line("TEACH","Teaching is on. Click Done or the X on the pill first.","WARN");return;}
     if(!active&&!listen&&!again&&prompt.Length>0&&SameAgain.IsMatch(s)){s=prompt;Line("TASK","Doing the last task again.");}
     if(!active&&!again&&!PlanRepeat(listen))return;
+    if(!active&&!again){handover=nextHandover;nextHandover="";}
     prompt=s.Trim();task.Text=prompt;entry.Clear();
     if(active){editing=false;Send(Engine.Op.Command,prompt);Line("TASK","New instruction: "+prompt,"CMD");Remember(prompt);Progress("New instruction: "+prompt);}
     else{
-        next=null;spoke=false;pillOpen=true;Quiet();voice=listen;cardError="";HideCard();JournalRun(listen);rechecking=false;offline=0;if(toggle!=null)toggle.Renew();muted=false;relay.Muted=false;speechNow=speech;relay.Model=speech=="online"?"small":speech;relay.Names=Names.Split(saved.Get("names",""));hushed=false;Environment.SetEnvironmentVariable("DESKPILOT_SPEECH",speech);Environment.SetEnvironmentVariable("DESKPILOT_LEARNED",LearnedFile);Environment.SetEnvironmentVariable("DESKPILOT_CLICKCHECK",aim);Environment.SetEnvironmentVariable("DESKPILOT_READER",Check("ChkReadPages")?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_RING",saved.Get("clickRing",true)?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_LIST",saved.Get("clickList",true)?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_QUICK",Check("ChkQuick")?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_CODEX",settings.Provider==Codex.Service?Codex.Find():"");var effort=EffortNow();Environment.SetEnvironmentVariable("DESKPILOT_EFFORT",effort);Environment.SetEnvironmentVariable("DESKPILOT_STRONGER",StrongerFor(stronger,settings.Provider,settings.Model));Environment.SetEnvironmentVariable("DESKPILOT_ROUTE",pace=="turbo"?"throughput":"");Environment.SetEnvironmentVariable("DESKPILOT_STEPS",pace=="fastest"||pace=="turbo"?"1":"");front=listen||target==IntPtr.Zero?"":Lesson.Title(target);reply.Clear();active=true;cancel=false;continuing=false;state="";Line("TASK",listen?"Listening for a spoken task.":again?RoundName+": "+prompt:"Task: "+prompt,"CMD");between=again;if(!again){BeginRun(listen);if(effort.Length>0)Line("TASK","Thinking level: "+(effort=="none"?"off":effort)+" (Speed: "+Array.Find(PaceChoices,x=>x[0]==pace)[1]+").");}
+        next=null;spoke=false;pillOpen=true;Quiet();voice=listen;cardError="";HideCard();JournalRun(listen);rechecking=false;offline=0;if(toggle!=null)toggle.Renew();muted=false;relay.Muted=false;speechNow=speech;relay.Model=speech=="online"?"small":speech;relay.Names=Names.Split(saved.Get("names",""));hushed=false;Environment.SetEnvironmentVariable("DESKPILOT_SPEECH",speech);Environment.SetEnvironmentVariable("DESKPILOT_LEARNED",LearnedFile);Environment.SetEnvironmentVariable("DESKPILOT_CLICKCHECK",aim);Environment.SetEnvironmentVariable("DESKPILOT_READER",Check("ChkReadPages")?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_RING",saved.Get("clickRing",true)?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_LIST",saved.Get("clickList",true)?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_QUICK",Check("ChkQuick")?"1":"0");pcSound=Check("ChkPcSound");Environment.SetEnvironmentVariable("DESKPILOT_PCSOUND",pcSound?"1":"0");Environment.SetEnvironmentVariable("DESKPILOT_CODEX",settings.Provider==Codex.Service?Codex.Find():"");var effort=EffortNow();Environment.SetEnvironmentVariable("DESKPILOT_EFFORT",effort);Environment.SetEnvironmentVariable("DESKPILOT_BACKUP",StrongerFor(backup,settings.Provider,settings.Model));Environment.SetEnvironmentVariable("DESKPILOT_STRONGER",StrongerFor(stronger,settings.Provider,settings.Model));Environment.SetEnvironmentVariable("DESKPILOT_ROUTE",pace=="turbo"?"throughput":"");Environment.SetEnvironmentVariable("DESKPILOT_STEPS",pace=="fastest"||pace=="turbo"?"1":"");front=listen||target==IntPtr.Zero?"":Lesson.Title(target);reply.Clear();active=true;cancel=false;continuing=false;state="";Line("TASK",listen?"Listening for a spoken task.":again?RoundName+": "+prompt:"Task: "+prompt,"CMD");between=again;if(!again){BeginRun(listen);if(effort.Length>0)Line("TASK","Thinking level: "+(effort=="none"?"off":effort)+" (Speed: "+Array.Find(PaceChoices,x=>x[0]==pace)[1]+").");}
         placed=false;gone=DateTime.UtcNow;ThreadPool.QueueUserWorkItem(delegate{Worker();});
     }
     status=listen?"Starting voice...":"Starting...";Draw();if(again){placed=true;return;}
@@ -181,34 +183,76 @@ internal sealed partial class Program {
     minimised=false;if(main.WindowState==WindowState.Minimized)main.WindowState=WindowState.Normal;
     main.Activate();SetForegroundWindow(new WindowInteropHelper(main).Handle);
  }
+ // Windows counts this per thread, so only the thread of the run may ask for it and take it back. A spoken session
+ // that only listens lets the screen go dark as usual.
+ volatile bool keepAwake=true;
+ bool awake;
+ void KeepAwake(){
+    bool want=keepAwake&&(!voice||state=="running"||state=="reviewing");if(want==awake)return;
+    StayAwake(want);awake=want;
+ }
+ // Skills from files that fit this task.
+ List<string[]> FromFiles(){
+    var use=SkillFiles.For(SkillFiles.All(SkillFiles.Folder),saved.Skills.ToArray(),prompt,voice);
+    if(use.Count>0){var names=string.Join(", ",use.Select(x=>x[0]).ToArray());Post(delegate{Line("MEMORY","Skill files for this task: "+names+".");});}
+    return use;
+ }
+#if !FIXTURE
+ void NoSpeech(){
+    var why=relay.LastError;
+    Post(delegate{Line("VOICE","Speech recognition unavailable. "+why+" The voice task was ended. Retry or select Text Only.","WARN");if(run!=null)run.Error="Speech recognition unavailable.";});
+ }
+#endif
  void Worker(){
     string final="failed",source="Stop button";Emergency g=null;Engine e=null;
-    if(!voice)StayAwake(true);
+    System.Threading.Tasks.Task<bool> ready=null,ear=null;System.Diagnostics.Stopwatch loading=null;
+    KeepAwake();
     try{
         if(round>1&&!WaitRound(ref source)){final="stopped";return;}
         if(manual||recording){Post(delegate{Line("RECORD","Ending the screen recording first; a run and the recorder cannot share the desktop.");});RecorderOff();Post(delegate{SetRecording("IDLE","");});}
         #if !FIXTURE
         if(voice&&speechNow=="online")Post(delegate{Line("VOICE","Using online speech recognition: what you say is sent to OpenRouter.");});
         else if(voice){
-            Post(delegate{Line("VOICE","Starting speech recognition on this PC: "+SpeechName(speechNow)+".");});
-            var ready=relay.BeginStartup(25000);
-            while(!ready.Wait(50))if(cancel){final="stopped";return;}
-            var told=relay.Notice;if(told!=null)Post(delegate{Line("VOICE",told,"WARN");});
-            if(!ready.Result){
-                Post(delegate{Line("VOICE","Speech recognition unavailable. "+relay.LastError+" Voice task not started. Retry or select Text Only.","WARN");if(run!=null)run.Error="Speech recognition unavailable.";});return;
-            }
+            // The microphone does not wait for the model: what is said meanwhile is kept and understood once it is there.
+            // Until 0.7.0.49 it waited three seconds, and the first words were lost.
+            loading=System.Diagnostics.Stopwatch.StartNew();
+            if(relay.StartRelay())ready=relay.BeginStartup(25000);
+            if(ready==null||ready.Wait(0)&&!ready.Result){NoSpeech();return;}
+            var there=ready.IsCompleted;
+            Post(delegate{Line("VOICE","Speech recognition on this PC: "+SpeechName(speechNow)+(there?".":". It is still loading, but you can already talk."));});
+        }
+#endif
+#if !FIXTURE
+        if(pcSound){
+            bool open=relay.StartRelay();if(open&&ready==null)ear=relay.BeginStartup(25000);
+            Post(delegate{if(open)Line("VOICE","The AI hears what this PC plays, as words.");else Line("VOICE","The sound of this PC cannot be understood: the speech port is in use.","WARN");});
         }
 #endif
 #if !FIXTURE
         if(!voice)WaitForPage();
 #endif
         if(cancel){final="stopped";return;}
-        e=new Engine(config,RoundText(prompt),Notes(saved.Rules,Fitting(saved.Skills,front,prompt)),voice);
+        e=new Engine(config,RoundText(prompt),Notes(saved.Rules,Fitting(saved.Skills,front,prompt).Concat(FromFiles())),voice);
         engine=e;g=new Emergency(e);guard=g;
         var b=bridge;bridge=null;if(b!=null){if((int)b.Trigger!=0)g.Stop(b.Trigger);b.Dispose();}
         if(cancel)g.Stop(stopCause);
         Post(Publish);
         while(true){
+            KeepAwake();
+#if !FIXTURE
+            // A typed task goes on without the sound of the PC, but the user should know.
+            if(ear!=null&&ear.IsCompleted){
+                var deaf=ear.IsFaulted||!ear.Result;var why=relay.LastError;var notice=relay.Notice;ear=null;
+                if(deaf)Post(delegate{Line("VOICE","The sound of this PC cannot be understood: speech recognition did not start. "+why+" The task goes on without it.","WARN");});
+                else if(notice!=null)Post(delegate{Line("VOICE",notice,"WARN");});
+            }
+            if(ready!=null&&ready.IsCompleted){
+                var ok=ready.Result;var told=relay.Notice;var took=loading.ElapsedMilliseconds;ready=null;
+                if(told!=null)Post(delegate{Line("VOICE",told,"WARN");});
+                if(!ok){NoSpeech();e.Stop();}
+                else if(took>400)Post(delegate{Line("VOICE","The speech model is loaded, "+took+" ms after the start.");});
+            }
+#endif
             var item=e.Poll();
             if(item!=null){
                 if((string)item["event"]=="finished")final=(string)item["result"];
@@ -233,7 +277,7 @@ internal sealed partial class Program {
         if(rounds!=0&&g!=null&&!cancel&&final!="stopped")try{bridge=new Emergency(null);}catch(InvalidOperationException){}
         bool hit=g!=null&&(int)g.Trigger!=0;
         if(g!=null)g.Dispose();
-        StayAwake(false);
+        if(awake){StayAwake(false);awake=false;}
         Post(delegate{
             // Escape or the hotkey, pressed while switching to Voice Mode, means stop: do not start listening.
             bool speak=speakNext&&!closing&&source=="Stop button";speakNext=false;if(speak&&final=="stopped")source="switched to Voice Mode";

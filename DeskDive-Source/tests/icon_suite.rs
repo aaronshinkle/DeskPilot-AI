@@ -91,6 +91,7 @@ async fn a_second_click_on_the_same_icon_is_a_double_click() {
         bounds: Rect { x: x - 40, y: y - 40, width: 80, height: 80 },
         text: false,
         opens,
+        tick: false,
     };
     let key = || Update::Ready(Action::Key { chord: vec!["F5".into()] });
     for (opens, between, wanted) in [(true, false, 2), (false, false, 1), (true, true, 1)] {

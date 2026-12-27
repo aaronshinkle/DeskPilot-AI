@@ -123,6 +123,7 @@ async fn a_text_field_that_is_ready_is_not_clicked_again() {
         bounds: Rect { x: x - 40, y: y - 10, width: 80, height: 20 },
         text: true,
         opens: false,
+        tick: false,
     }];
     io.no_effect.store(true, std::sync::atomic::Ordering::Relaxed);
     aim::set_mode(aim::Mode::Report);

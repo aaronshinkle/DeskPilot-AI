@@ -39,6 +39,20 @@ async fn submit(handle: &ControlHandle, steps: Vec<ActionBlockStep>) -> ResultMs
         .unwrap()
 }
 
+/// A form may be longer than other groups. Two texts in a row or a drag through a page are no form.
+#[test]
+fn a_form_may_have_more_steps() {
+    let field = |x: f64| ActionBlockStep::Click { target: deskdive::models::Target::Point(NormPoint { x, y: 0.5 }), button: MouseButton::Left, count: 1 };
+    let form = |fields: usize| (0..fields).flat_map(|i| [field(i as f64 / 10.0), text("a")]).collect::<Vec<_>>();
+    assert!(ActionBlock::new(form(5)).is_ok());
+    assert!(ActionBlock::new(form(6)).is_err());
+    assert!(ActionBlock::new(vec![field(0.1); 4]).is_err());
+    assert!(ActionBlock::new([form(2), vec![text("b")]].concat()).is_err());
+    let mut wheel = form(2);
+    wheel.push(ActionBlockStep::Wait { ms: 5 });
+    assert!(ActionBlock::new(wheel).is_err());
+}
+
 #[tokio::test]
 async fn bounded_opt_in_only() {
     for steps in [vec![], vec![text("a"); 4], vec![text("a"), text("")]] {
@@ -264,10 +278,12 @@ fn terse_proposals_are_complete_and_mode_checked() {
         "key name=\"a\"\ntype text=\"b\"",
         "stop",
         r#"type text="ok"; key name="""#,
-        r#"key name="a"; key name="b"; key name="c"; key name="d""#,
     ] {
         assert!(parse(line).is_err(), "{line}");
     }
+    // Of a group that is only too long the beginning is done, and the model hears how far it got.
+    let long = parse(r#"key name="a"; key name="b"; key name="c"; key name="d""#).unwrap();
+    assert_eq!(long.steps().len(), 3);
     for line in [
         r#"click target="0.3,0.4""#,
         r#"click x=0.3 y=0.4"#,
@@ -316,13 +332,17 @@ async fn progress_and_reset_session_break_the_streak() {
                 .await
                 .unwrap();
         }
-        assert_eq!(
-            submit(&h, vec![text("a"), text("b")]).await,
-            ResultMsg::Block(BlockOutcome::Completed { completed_steps: 2 })
-        );
+        let result = submit(&h, vec![text("a"), text("b")]).await;
+        if i == 2 {
+            // The other window came up while the first text was typed. The rest is not typed into it.
+            assert!(matches!(&result, ResultMsg::Block(BlockOutcome::Aborted { completed_steps: 1, reason, .. })
+                if reason.to_string().contains("Another window")), "{result:?}");
+        } else {
+            assert_eq!(result, ResultMsg::Block(BlockOutcome::Completed { completed_steps: 2 }));
+        }
         assert_eq!(h.status().await.unwrap().state, SessionState::Ready);
     }
-    assert_eq!(io.applied.lock().unwrap().len(), 8);
+    assert_eq!(io.applied.lock().unwrap().len(), 7);
 }
 
 #[tokio::test]

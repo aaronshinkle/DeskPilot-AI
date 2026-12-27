@@ -64,7 +64,18 @@ internal sealed partial class Program {
     // The list on disk is what a run uses.
     var path=Path.Combine(Path.GetDirectoryName(config),"model-prices.json");
     File.WriteAllText(path,"[{\"id\":\"a/b\",\"p\":1,\"c\":2,\"e\":\"none,low\"},{\"id\":\"old\",\"p\":1,\"c\":2}]");prices=null;
-    var p1=Price("a/b");Need(p1!=null&&p1[1]==2&&thinkLevels["a/b"]=="none,low"&&!thinkLevels.ContainsKey("old")&&p1[2]==1&&!repeatPrices,"saved list");File.WriteAllText(path,"[{\"id\":\"a/b\",\"p\":1,\"c\":2,\"r\":0.1,\"e\":\"none\"}]");prices=null;Need(Price("a/b")[2]==0.1&&repeatPrices,"repeat price");File.Delete(path);prices=null;
+    var p1=Price("a/b");Need(p1!=null&&p1[1]==2&&thinkLevels["a/b"]=="none,low"&&!thinkLevels.ContainsKey("old")&&p1[2]==1&&!repeatPrices,"saved list");File.WriteAllText(path,"[{\"id\":\"a/b\",\"p\":1,\"c\":2,\"r\":0.1,\"e\":\"none\"}]");prices=null;Need(Price("a/b")[2]==0.1&&repeatPrices,"repeat price");
+    // New models: only those that see pictures and use tools, newest first, none twice, and never chosen by themselves.
+    var now=(long)(DateTime.UtcNow-new DateTime(1970,1,1)).TotalSeconds;
+    Func<string,string,string,double> fresh=(id,sees,takes)=>Fresh((Dictionary<string,object>)new System.Web.Script.Serialization.JavaScriptSerializer().DeserializeObject("{\"id\":\""+id+"\",\"created\":"+now+",\"architecture\":{\"input_modalities\":["+sees+"]},\"supported_parameters\":["+takes+"]}"));
+    Need(fresh("a/new","\"text\",\"image\"","\"tools\"")==now&&fresh("a/new","\"text\"","\"tools\"")==0&&fresh("a/new","\"image\"","\"seed\"")==0&&fresh("a/new:batch","\"image\"","\"tools\"")==0&&fresh("~a/latest","\"image\"","\"tools\"")==0&&Fresh(new Dictionary<string,object>{{"id","a/b"}})==0,"which models are new");
+    var known=Catalog.Models[0].Slug;var chosen=Combo("CmbModel").Text;var service0=Combo("CmbProvider").SelectedItem;
+    File.WriteAllText(path,"[{\"id\":\"a/older\",\"p\":0.000001,\"c\":0.000002,\"n\":"+(now-86400*9)+"},{\"id\":\"a/newest\",\"p\":0.0000003,\"c\":0.0000012,\"n\":"+(now-86400)+"},{\"id\":\"a/ancient\",\"p\":1,\"c\":2,\"n\":"+(now-86400*90)+"},{\"id\":\"a/blind\",\"p\":1,\"c\":2,\"n\":0},{\"id\":\""+known+"\",\"p\":1,\"c\":2,\"n\":"+now+"}]");newModels=null;
+    var fresher=New();Need(fresher.Count==2&&fresher[0].Slug=="a/newest"&&fresher[1].Slug=="a/older"&&fresher[0].Note.Contains("$0.30/$1.20"),"new models "+string.Join(" ",fresher.Select(m=>m.Slug+" "+m.Note)));
+    if(ProviderShown=="openrouter"){FillModels();Need(Combo("CmbModel").Items.OfType<ComboBoxItem>().Count(i=>(string)i.Tag=="a/newest")==1,"new model in the menu");}
+    Need(Combo("CmbModel").Text==chosen&&Combo("CmbProvider").SelectedItem==service0,"a new model was chosen");
+    File.WriteAllText(path,"{broken");newModels=null;Need(New().Count==0,"broken list");
+    File.Delete(path);prices=null;newModels=null;FillModels();
  }
  [DllImport("user32")] static extern IntPtr WindowFromPoint(PointI p);
  [StructLayout(LayoutKind.Sequential)] struct PointI{public int x,y;}
@@ -226,9 +237,75 @@ internal sealed partial class Program {
         var s=new Service{Id=id,Vendor=id=="openrouter"?null:id};
         foreach(var slug in new[]{"plain","deepseek/custom","openai/custom"})Need(Fits(slug,s)==(id=="openrouter"?slug.Contains("/"):slug=="plain"||slug.StartsWith(id+"/")),"model filter");
     }
-    Need(Catalog.Models.Length>=20&&Catalog.Services.Length==8&&Catalog.Models.All(m=>Slug(m.Slug)),"catalog");ChatGptTest();
+    Need(Catalog.Models.Length>=20&&Catalog.Services.Length==9&&Catalog.Models.All(m=>Slug(m.Slug)),"catalog");ChatGptTest();OllamaTest();SkillFileTest();PlanTest();TurnTest();
  }
  // The settings end as they began.
+ // A stand-in for Ollama with three models. Only one of them can see and use tools.
+ void OllamaTest(){
+    var before=File.ReadAllBytes(config);var box=Combo("CmbProvider");
+    var probe=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0);probe.Start();int port=((System.Net.IPEndPoint)probe.LocalEndpoint).Port;probe.Stop();
+    var web=new System.Net.HttpListener();web.Prefixes.Add("http://127.0.0.1:"+port+"/");web.Start();
+    var serve=new System.Threading.Thread(()=>{try{while(true){
+        var c=web.GetContext();string body;using(var r=new StreamReader(c.Request.InputStream))body=r.ReadToEnd();
+        var a=c.Request.Url.AbsolutePath=="/api/tags"?"{\"models\":[{\"name\":\"text:1b\"},{\"name\":\"eyes:8b\"},{\"name\":\"blind-tool:3b\"},{\"name\":\"bad name\"}]}":body.Contains("eyes:8b")?"{\"capabilities\":[\"completion\",\"vision\",\"tools\"]}":body.Contains("blind")?"{\"capabilities\":[\"tools\"]}":"{}";
+        var b=System.Text.Encoding.UTF8.GetBytes(a);c.Response.OutputStream.Write(b,0,b.Length);c.Response.Close();
+    }}catch(Exception){}}){IsBackground=true};serve.Start();
+    try{
+        Ollama.Test="http://127.0.0.1:"+port;Ollama.Look();Need(Ollama.Running&&Ollama.Models.Length==1&&Ollama.Models[0]=="eyes:8b","Ollama models "+string.Join(",",Ollama.Models));
+        ready=Usable(new[]{"openrouter"});Need(ready.Contains("ollama")&&ready.Contains("openrouter")&&!ready.Contains("chatgpt"),"usable "+string.Join(",",ready));
+        Need(FoundText(ready,true).Contains("Ollama with eyes:8b")&&FoundText(ready,true).Contains("needs an Anthropic key")&&FoundText(new string[0],false)=="","found text");
+        LoadConfig(false,false);Need(box.Items.Contains("ollama"),"Ollama is not offered");
+        ClaudeCode.Test=true;opened=null;ShowKey(null,true);opened.UpdateLayout();var row=(Panel)opened.FindName("PnlFound");var save=Btn(opened,"BtnApiKeySave");Need(save.TranslatePoint(new Point(0,save.ActualHeight),opened).Y<opened.ActualHeight-30,"the Save button is cut off");Need(row.IsVisible&&row.Children.Count==ready.Length+1,"offers "+row.Children.Count);Shot(opened,"first-key");
+        row.Children.OfType<Button>().First(b=>((string)b.Content).Contains("eyes")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var c=Config.Read(config);Need(!opened.IsVisible&&c.Provider=="ollama"&&c.Model=="eyes:8b","Ollama is not chosen "+c.Provider+c.Model);
+        var text=File.ReadAllText(config);var at=text.IndexOf("[providers.ollama]");Need(at>=0&&text.Substring(at).Contains("\"ollama\"")&&text.Substring(at).Contains("127.0.0.1:11434"),"Ollama section");Need(PriceSlug()=="","price of a local model");
+        Need(StrongerFor("openai/gpt-6.1-terra","openrouter","google/gemini-3.8-flash")=="openai/gpt-6.1-terra"&&StrongerFor("openai/gpt-6.1-terra","ollama","eyes:8b")==""&&backup=="","backup is off at first");
+    }finally{
+        web.Close();Ollama.Test="http://127.0.0.1:1";Ollama.Look();Need(!Ollama.Running&&Ollama.Models.Length==0,"Ollama is gone");Ollama.Test=null;ClaudeCode.Test=null;ready=new string[0];File.WriteAllBytes(config,before);LoadConfig(false,false);
+    }
+ }
+ void SkillFileTest(){
+    var f=SkillFiles.Parse("\uFEFF---\r\nname: weekly-report\r\ndescription: >\r\n  Build the weekly sales\r\n  report in Excel.\r\nlicense: MIT\r\n---\r\n\r\n# Steps\r\n1. Open Excel\r\n---\r\n2. Save\r\n");
+    Need(f.Problem==""&&f.Name=="weekly-report"&&f.Description=="Build the weekly sales report in Excel."&&f.Steps=="# Steps\n1. Open Excel\n---\n2. Save","skill file "+f.Problem+f.Name+f.Description+f.Steps);
+    var back=SkillFiles.Parse(SkillFiles.Write("My \"best\" \\ skill: x","One\r\nTwo # not a comment","excel, word"));Need(back.Problem==""&&back.Name=="My \"best\" \\ skill: x"&&back.Steps=="One\nTwo # not a comment"&&back.Apps=="excel, word","round trip "+back.Problem+back.Name);
+    foreach(var bad in new[]{"no front","---\nname: a\n---\n","---\ndescription: a\n---\nx","---\nname: a\n---\npassword: hunter2","---\nname: a\n---\n"+new string('x',SkillFiles.MostSteps+1),""})Need(SkillFiles.Parse(bad).Problem.Length>0,"bad skill file "+Preview(bad,30));
+    Need(SkillFiles.Wanted(f,"do my weekly report")&&SkillFiles.Wanted(f,"Build something with sales in it")&&!SkillFiles.Wanted(f,"open the report")&&!SkillFiles.Wanted(f,"write a letter"),"which task wants it");
+    var dir=SkillFiles.Folder;Action<string,string> put=(n,t)=>{Directory.CreateDirectory(Path.Combine(dir,n));File.WriteAllText(Path.Combine(dir,n,"SKILL.md"),t);};
+    try{
+        put("a","---\nname: Alpha tidy\n---\nTidy up.");put("b","---\nname: alpha tidy\n---\nOther.");put("c","nothing");Directory.CreateDirectory(Path.Combine(dir,"empty"));
+        var all=SkillFiles.All(dir);Need(all.Count==3&&all.Count(x=>x.Problem=="")==1,"skills folder "+all.Count);
+        Need(SkillFiles.For(all,new string[0][],"alpha tidy please",false).Count==1&&SkillFiles.For(all,new string[0][],"something else",false).Count==0&&SkillFiles.For(all,new string[0][],"",true).Count==1&&SkillFiles.For(all,new[]{new[]{"ALPHA TIDY","mine"}},"alpha tidy",false).Count==0,"which files go along");
+        picked=Path.Combine(dir,"a","SKILL.md");opened=null;EditSkills();var cards=(Panel)opened.FindName("PnlSkills");int had=cards.Children.Count;Need(((Panel)opened.FindName("PnlSkillFiles")).Children.Count==3,"files are not listed");
+        Press(opened,"BtnSkillImport");Need(cards.Children.Count==had+1,"import");opened.UpdateLayout();Shot(opened,"skill-files");picked=Path.Combine(dir,"c","SKILL.md");Press(opened,"BtnSkillImport");Need(cards.Children.Count==had+1&&((TextBlock)opened.FindName("LblSkillStatus")).Text.Contains("cannot be used"),"bad import");opened.Close();
+    }finally{picked=null;Directory.Delete(dir,true);}
+ }
+ void PlanTest(){
+    foreach(var x in new[]{"8|08:00","8:30 pm|20:30","12 am|00:00","12:05PM|12:05","17:30|17:30"}){var p=x.Split('|');Need(Planned.Clock(p[0]).Value.ToString(@"hh\:mm")==p[1],"clock "+x);}
+    foreach(var x in new[]{"","25:00","8:75","13 pm","soon"})Need(!Planned.Clock(x).HasValue,"bad clock "+x);
+    var friday=new DateTime(2026,12,25,8,10,0);var one=new Planned{Task="Do my morning setup"};
+    Need(one.Due(friday)==1&&one.Due(friday.AddMinutes(-11))==0&&one.Due(friday.AddMinutes(30))==-1&&one.Due(friday.AddDays(1))==0&&one.When()=="Every weekday at 8:00 AM","due");
+    one.Done(friday);Need(one.Due(friday)==0&&one.Due(friday.AddDays(3))==1,"once a day");
+    opened=null;EditSchedule();((TextBox)opened.FindName("TxtPlanTask")).Text="Do my morning setup";((TextBox)opened.FindName("TxtPlanTime")).Text="late";Press(opened,"BtnPlanAdd");Need(planned.Count==0,"bad time added");
+    ((TextBox)opened.FindName("TxtPlanTime")).Text="8:00 am";Press(opened,"BtnPlanAdd");Need(planned.Count==1&&Planned.Read(State.Load()).Count==1&&(string)Btn(main,"BtnSchedule").Content=="Schedule (1)","planned");opened.UpdateLayout();Shot(opened,"schedule");opened.Close();
+    // Locked: it waits. Then the card, and the Skip button there.
+    planned[0].Last="";ScheduleTick(friday,true);Need(soon==null&&held=="the PC is locked","waits while locked");ScheduleTick(friday,false);Need(soon!=null&&Seen("CardSkip")&&!Seen("CardReady"),"notice before a scheduled task");Shot(pill,"card-schedule");
+    ScheduleTick(friday.AddSeconds(4),false);Need(((TextBlock)pill.FindName("CardTitle")).Text.EndsWith("IN 6 S")&&!active,"countdown");Btn(pill,"CardSkip").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Need(soon==null&&!Seen("Card")&&planned[0].Last.Length>0,"skip today");
+    planned[0].Last="";ScheduleTick(friday.AddHours(2),false);Need(soon==null&&planned[0].Due(friday.AddHours(2))==0,"too late");planned.Clear();KeepPlanned();DrawSchedule();SaveState();
+ }
+ void TurnTest(){
+    var was=prompt;prompt="Pay the bill";voice=false;ReplyCard("needs_input","Please sign in. NEEDS_INPUT");Need(Seen("CardReady")&&Seen("CardSkip")&&Seen("CardStop")&&turnTask=="Pay the bill","your turn");Shot(pill,"card-turn");
+    Btn(pill,"CardStop").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Need(!Seen("Card")&&turnTask==""&&!active,"left as it is");
+    Need(Handover("Sign in","".Length==0).Contains("done their part")&&Handover("Sign in",false).Contains("leave that part out"),"what the AI hears");
+    handover="(more)";round=0;Need(RoundText("x")=="x(more)","handover");round=2;rounds=3;Need(!RoundText("x").Contains("(more)"),"only in the first round");round=rounds=0;handover="";
+    ShowCard("REPLY","ok","#34D399",false,0);Need(!Seen("CardReady")&&!Seen("CardSkip")&&!Seen("CardStop"),"buttons on an ordinary card");
+    // Ignored words: said at the pill, also over an old answer, but not over a card that waits for the person.
+    const string over="Not acted on, as it was not a clear instruction: ";
+    Need(!Seen("CardDo"),"Do it on an ordinary card");PassedOver(over+"\"Well\"");Need(((TextBlock)pill.FindName("CardTitle")).Text=="REPLY","one word is no notice");
+    PassedOver(over+"\"You need to hit everything in the module.\"");Need(Seen("CardDo")&&!Seen("CardReady")&&!Seen("CardSkip")&&((TextBlock)pill.FindName("CardText")).Text.Contains("hit everything in the module")&&ignored=="You need to hit everything in the module.","ignored words at the pill");Shot(pill,"card-ignored");
+    Press(pill,"CardDo");Need(!Seen("Card")&&ignored==""&&!active,"nothing runs, so nothing is sent");
+    ShowCard("YOUR TURN","sign in","#FBBF24",false,0,Turn.Yours);PassedOver(over+"\"Hold on a second\"");Need(Seen("CardReady")&&!Seen("CardDo")&&ignored=="","a card that waits stays");
+    HideCard();prompt=was;
+ }
  void ChatGptTest(){
     var before=File.ReadAllBytes(config);LoadConfig(false,false);var box=Combo("CmbProvider");Need(!box.Items.Contains("chatgpt"),"ChatGPT is offered without the app");
     try{
@@ -302,7 +379,9 @@ internal sealed partial class Program {
     var pages=(CheckBox)main.FindName("ChkReadPages");Need(pages.IsChecked==true,"reading pages is on at first");pages.IsChecked=false;pages.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));Need(!State.Load().Get("readPages",true),"reading pages saved");
     pages.IsChecked=true;pages.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));Need(State.Load().Get("readPages",false),"reading pages back on");
     var quick=(CheckBox)main.FindName("ChkQuick");Need(quick.IsChecked==false,"quick clicks are off at first");
-    foreach(var x in new[]{"ChkQuick","ChkReadPages"}){var look=(CheckBox)main.FindName(x);Need(look.Style==((CheckBox)main.FindName("ChkActionBlock")).Style,"readable box "+x);}
+    var ear=(CheckBox)main.FindName("ChkPcSound");Need(ear.IsChecked==false,"hearing the PC is off at first");
+    foreach(var on in new[]{true,false}){ear.IsChecked=on;ear.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));Need(State.Load().Get("pcSound",!on)==on,"hearing the PC is saved");}
+    foreach(var x in new[]{"ChkQuick","ChkReadPages","ChkPcSound"}){var look=(CheckBox)main.FindName(x);Need(look.Style==((CheckBox)main.FindName("ChkActionBlock")).Style,"readable box "+x);}
     opened=null;asked.Clear();quick.IsChecked=true;quick.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
     Need(asked.Count==1&&asked[0].Contains("Google")&&asked[0].Contains("No picture")&&State.Load().Get("quickClicks",false),"quick clicks ask and are saved");
     for(int i=0;i<300&&opened==null;i++){System.Threading.Thread.Sleep(10);Settle();}

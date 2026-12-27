@@ -13,6 +13,9 @@ use super::*;
 pub struct NoopDecider;
 
 impl Decider for NoopDecider {
+    fn looks_itself(&self) -> bool {
+        false
+    }
     fn addressability(&self, _: Ctx, _: String) -> Decision<AddressabilityVerdict> {
         Box::pin(ready(Ok(AddressabilityVerdict::Uncertain)))
     }
@@ -202,6 +205,10 @@ fn instruction(phrase: &str) -> bool {
 }
 
 impl Decider for LocalDecider {
+    /// It only notices a picture that is one flat colour.
+    fn looks_itself(&self) -> bool {
+        false
+    }
     fn addressability(&self, ctx: Ctx, transcript: String) -> Decision<AddressabilityVerdict> {
         self.addressability_with_context(ctx, transcript, Vec::new())
     }

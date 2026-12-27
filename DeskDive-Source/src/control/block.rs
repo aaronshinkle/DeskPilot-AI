@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Action, ControlError, ControlValidation, Reason, ResultMsg, SessionState};
 use crate::{
-    desktop::{MouseButton, Rect},
+    desktop::{MouseButton, Rect, WindowInfo},
     models::Target,
     overlay::PreviewGeometry,
 };
@@ -17,7 +17,7 @@ pub struct ActionBlock(Vec<ActionBlockStep>);
 
 impl ActionBlock {
     const FEW: usize = 3;
-    const MANY: usize = 10;
+    pub(crate) const MANY: usize = 10;
 
     /// Longer groups only make sense while later clicks can be found by name.
     pub fn most() -> usize {
@@ -26,6 +26,21 @@ impl ActionBlock {
         } else {
             Self::FEW
         }
+    }
+
+    /// Clicks into fields, each followed by its text. The fields stay where they are, and every
+    /// step is checked, so such a group may be longer than others.
+    fn form(&self) -> bool {
+        use ActionBlockStep as Step;
+        let enters = |step: &Step| matches!(step, Step::Click { .. } | Step::PressKey { .. });
+        self.0.iter().all(|step| enters(step) || matches!(step, Step::TypeText { .. }))
+            && self.0.windows(2).all(|two| enters(&two[0]) || enters(&two[1]))
+            && self.0.windows(2).any(|two| matches!(two, [Step::Click { .. }, Step::TypeText { .. }]))
+    }
+
+    pub(super) fn fits(&self) -> bool {
+        let most = if self.form() { Self::MANY } else { Self::most() };
+        (1..=most).contains(&self.0.len())
     }
 
     pub fn new(steps: Vec<ActionBlockStep>) -> Result<Self, ControlError> {
@@ -142,6 +157,24 @@ pub(super) struct BlockRun {
     /// That click showed no effect, so the text has to show in here before anything follows it.
     unproven: Option<Rect>,
     shown: Option<bool>,
+    /// The window that has to be in front when the next step begins. None: any.
+    front: Option<String>,
+}
+
+/// These come and go while one types into the Start menu.
+fn search(window: &WindowInfo) -> bool {
+    let app = window.app.as_deref().unwrap_or_default().to_ascii_lowercase();
+    ["searchhost", "searchapp", "searchui", "startmenuexperiencehost", "shellexperiencehost"]
+        .iter()
+        .any(|name| app.starts_with(name))
+}
+
+/// Why the next step must not be done: another window has come to the front.
+pub(super) fn covered(front: Option<&str>, now: Option<&WindowInfo>) -> Option<String> {
+    let (front, now) = (front?, now?);
+    (front != now.id && !search(now)).then(|| {
+        "Another window came to the front between two steps, so nothing more was typed or clicked. Look at the new picture first".into()
+    })
 }
 
 impl BlockRun {
@@ -162,6 +195,7 @@ impl BlockRun {
                 field: None,
                 unproven: None,
                 shown: None,
+                front: None,
             },
             super::Update::Ready(first.into()),
         )
@@ -180,6 +214,32 @@ impl BlockRun {
     /// Where the text of this step has to show.
     pub fn unproven(&self) -> Option<Rect> {
         self.unproven
+    }
+
+    pub fn front(&self) -> Option<String> {
+        self.front.clone()
+    }
+
+    /// Typing does not open windows, and a click into a text field at most brings its own window
+    /// forward. After anything else a new window may be just what was wanted.
+    pub fn watch(&mut self, field: Option<Rect>, before: &WindowInfo, after: Option<&WindowInfo>) {
+        if matches!(self.now, ActionBlockStep::Move { .. }) {
+            // Nothing was done that could have brought another window.
+            return;
+        }
+        let stays = match (&self.now, field) {
+            (ActionBlockStep::TypeText { text }, _) => !text.contains(['\r', '\n']),
+            (ActionBlockStep::Click { .. }, Some(field)) => {
+                let (x, y) = (field.x + field.width as i32 / 2, field.y + field.height as i32 / 2);
+                if let Some(after) = after.filter(|w| w.bounds.is_some_and(|b| b.contains(x, y))) {
+                    self.front = (!search(after)).then(|| after.id.clone());
+                    return;
+                }
+                true
+            }
+            _ => false,
+        };
+        self.front = (stays && !search(before)).then(|| before.id.clone());
     }
 
     /// What the step that was just done has to say besides its result.

@@ -32,6 +32,9 @@ pub fn build(
 }
 
 impl Decider for CompositeDecider {
+    fn looks_itself(&self) -> bool {
+        self.remote.is_some()
+    }
     fn addressability(&self, ctx: Ctx, transcript: String) -> Decision<AddressabilityVerdict> {
         self.addressability_with_context(ctx, transcript, Vec::new())
     }

@@ -881,9 +881,17 @@
                         <ComboBox x:Name="CmbStronger" Width="200" Style="{StaticResource DarkComboBoxStyle}"
                                   ToolTip="When three steps in a row have no effect, this model takes over until things work again. It uses the same service and key as your model."/>
                     </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <TextBlock Text="If no answer" Foreground="#A1A1AA" FontSize="12.5" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <ComboBox x:Name="CmbBackup" Width="176" Style="{StaticResource DarkComboBoxStyle}"
+                                  ToolTip="When your model does not answer three times in a row, this one goes on with the task. It uses the same service and key, and has its own price."/>
+                    </StackPanel>
                     <CheckBox x:Name="ChkReadPages" Content="Look things up without the browser" IsChecked="True" Margin="0,8,0,0"
                               Style="{StaticResource ModernCheckBoxStyle}" FontSize="12.5" HorizontalAlignment="Left"
                               ToolTip="The AI may read public web pages as text. That takes about a second instead of many clicks. It is never signed in, and every page shows in the console."/>
+                    <CheckBox x:Name="ChkPcSound" Content="Hear PC sound" IsChecked="False" Margin="0,8,0,0"
+                              Style="{StaticResource ModernCheckBoxStyle}" FontSize="12.5" HorizontalAlignment="Left"
+                              ToolTip="The AI gets the words that videos, pages and calls play on this PC, in writing, while a task runs. The sound is understood on this PC and not kept. The words go to your AI service with the pictures and show in the console."/>
                     <CheckBox x:Name="ChkQuick" Content="Quick clicks (Gemini Decision 2)" IsChecked="False" Margin="0,8,0,0"
                               Style="{StaticResource ModernCheckBoxStyle}" FontSize="12.5" HorizontalAlignment="Left"
                               ToolTip="The AI plans several clicks at once by name, and a small fast model from Google finds them. Needs your own Google Gemini key. The names of buttons and links on the screen go to Google."/>
@@ -927,6 +935,9 @@
                         <CheckBox x:Name="ChkSpeakReplies" Content="Speak replies" IsChecked="True" VerticalAlignment="Center"
                                   Style="{StaticResource ModernCheckBoxStyle}" Margin="12,0,0,0"
                                   ToolTip="After a typed or spoken task, read the answer aloud with Windows' built-in voice (works offline, about 30 seconds at most). Untick to silence it."/>
+                        <CheckBox x:Name="ChkAwake" Content="Keep PC awake" IsChecked="True" VerticalAlignment="Center"
+                                  Style="{StaticResource ModernCheckBoxStyle}" Margin="12,0,0,0"
+                                  ToolTip="The screen and the PC do not go to sleep while a task runs or repeats. Afterwards everything is as before."/>
                         <CheckBox x:Name="ChkClickSound" Content="Click sound" IsChecked="True" VerticalAlignment="Center"
                                   Style="{StaticResource ModernCheckBoxStyle}" Margin="12,0,0,0"
                                   ToolTip="Plays a soft tick each time DeskPilot clicks. Tick or untick it at any time, also while a task runs."/>
@@ -1011,6 +1022,8 @@
                     <ComboBox x:Name="CmbRepeatWait" Width="160" Margin="0,0,18,0" Style="{StaticResource DarkComboBoxStyle}" ToolTip="How long to wait between two rounds"/>
                     <Button x:Name="BtnTeach" Content="Teach a Skill" Style="{StaticResource GhostButtonStyle}" Margin="0,0,8,0"
                             ToolTip="Do a task once while DeskPilot watches. The AI then writes the steps for you to check and save as a skill."/>
+                    <Button x:Name="BtnSchedule" Content="Schedule" Style="{StaticResource GhostButtonStyle}" Margin="0,0,8,0"
+                            ToolTip="Do a task at a set time on the days you choose, while DeskPilot is open"/>
                     <Button x:Name="BtnSkills" Content="Memory &amp; Skills" Style="{StaticResource GhostButtonStyle}"
                             ToolTip="Standing instructions the AI always gets, and named skills you can ask for by typing or speaking"/>
                 </StackPanel>

@@ -63,10 +63,17 @@ internal sealed partial class Program {
     c.SelectedIndex=Array.FindIndex(SpeechChoices,x=>x[0]==speech);
     c.SelectionChanged+=(s,e)=>{
         if(c.SelectedIndex<0)return;
-        var x=SpeechChoices[c.SelectedIndex];speech=x[0];SaveState();SpeechFooter();
+        var x=SpeechChoices[c.SelectedIndex];speech=x[0];SaveState();SpeechFooter();WarmSpeech();
         Line("VOICE",x[1]+". "+x[2]+(voice&&active?" Takes effect at the next voice task.":""));
     };
-    SpeechFooter();
+    SpeechFooter();WarmSpeech();
+ }
+ // Loading takes about three seconds. Whoever talks to DeskPilot finds the model ready.
+ void WarmSpeech(){
+#if !FIXTURE
+    if(active||!saved.Get("pcSound",false)&&(speech=="online"||!(saved.Get("runMode","text")=="voice"||saved.Runs.Any(r=>r.Voice))))return;
+    relay.Model=speech=="online"?"small":speech;relay.BeginStartup(25000);
+#endif
  }
  bool SpeechReady(string x){return x=="large"?relay.HasLarge:x!="parakeet"||relay.HasParakeet;}
  static string SpeechName(string x){return x=="online"?"Online speech":x=="parakeet"?"Parakeet speech":x=="large"?"Whisper Large":"Whisper Small";}
@@ -194,9 +201,9 @@ internal sealed partial class Program {
  }
  void SyncRelay(){
     relay.Muted=muted||talking!=null||voice&&next==false;
-    // Online speech does not pass through the relay, so the engine itself ignores DeskPilot's own voice.
+    // Online speech and the sound of the PC are not muted by the relay, so the engine itself ignores DeskPilot's own voice.
     bool hush=talking!=null;
-    if(active&&voice&&engine!=null&&speechNow=="online"&&hush!=hushed){hushed=hush;Send(hush?Engine.Op.Hush:Engine.Op.Unhush);}
+    if(active&&engine!=null&&(pcSound||voice&&speechNow=="online")&&hush!=hushed){hushed=hush;Send(hush?Engine.Op.Hush:Engine.Op.Unhush);}
  }
  void Quiet(){
     if(talking!=null){talking=null;try{speaker.SpeakAsyncCancelAll();}catch(InvalidOperationException){}}

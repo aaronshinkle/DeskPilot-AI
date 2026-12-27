@@ -129,6 +129,16 @@ pub struct Control {
     pub text: bool,
     /// One click only selects it. See `icons`.
     pub opens: bool,
+    /// A tick box or a round choice: a click only sets it.
+    pub tick: bool,
+}
+
+impl Control {
+    /// Whether a click on it needs the user. A box called "Send me the newsletter" sends nothing by
+    /// being ticked. One that pays, orders or deletes by its words asks all the same.
+    pub(crate) fn is_final(&self) -> bool {
+        crate::control::final_click(&self.name) && !(self.tick && crate::control::only_sends(&self.name))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -444,6 +454,7 @@ mod tests {
         Control {
             text: false,
             opens: false,
+            tick: false,
             name: name.into(),
             bounds: Rect {
                 x,

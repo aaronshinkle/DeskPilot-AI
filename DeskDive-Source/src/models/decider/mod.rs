@@ -50,6 +50,10 @@ pub trait Decider: Send + Sync {
     ) -> Decision<RiskEscalation> {
         self.risk_escalation(ctx, input)
     }
+    /// Whether it judges what the picture shows, so that it needs one of this very moment.
+    fn looks_itself(&self) -> bool {
+        true
+    }
     fn rerank_candidates(&self, ctx: Ctx, input: RerankInput) -> Decision<RerankVerdict>;
     /// Semantic visual condition assessment for passive watchers.
     /// Text-only or luminance-diff routes MUST return `Uncertain`.

@@ -65,7 +65,8 @@ pub(crate) fn scrolled(before: &[String], now: &[String]) {
             continue;
         }
         // A line longer than everything that fits would hold up all the lines after it.
-        let end = (0..=line.len().min(PAGE)).rev().find(|&at| line.is_char_boundary(at)).unwrap_or(0);
+        let most = if line.len() <= PAGE { PAGE } else { PAGE - '\u{2026}'.len_utf8() };
+        let end = (0..=line.len().min(most)).rev().find(|&at| line.is_char_boundary(at)).unwrap_or(0);
         let stored = if end < line.len() { format!("{}\u{2026}", &line[..end]) } else { line.clone() };
         if waiting.is_empty() && size + stored.len() <= PAGE {
             size += stored.len();

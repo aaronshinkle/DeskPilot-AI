@@ -2,12 +2,19 @@
 
 A Windows control center for an AI desktop agent. Describe a task in plain English, typed or spoken, and DeskPilot AI moves the mouse and types to get it done in any app on your PC.
 
-**This is a preview (0.7.0.47).** It works, but it is still being tested. Do not leave it alone with anything important.
+**This is a preview (0.7.0.64).** It works, but it is still being tested. Do not leave it alone with anything important.
 
 ## What is new in 0.7.0
 
+- **Finds the AIs you have:** at the first start it offers the ChatGPT app, Ollama and saved keys. Claude Code is found too, but Claude needs an Anthropic API key, because Anthropic does not allow other programs to use a Claude plan.
+- **Schedule:** a task at a set time on the days you choose, while DeskPilot is open and the PC is unlocked. Nothing runs in the background.
+- **Talks back and forth:** "pause this" pauses a video and "turn it up" changes the volume at once, "undo that" takes back what it just typed, and "don't" or "wait" holds the next click until you have finished your sentence.
+- **Your turn:** when a task needs you, for example to sign in, a card has the buttons Ready, Skip and Stop.
+- **Skill files:** skills can be exported and imported as SKILL.md, and folders with a SKILL.md file can be dropped into the `skills` folder. Only add files you trust.
+- **Backup model (optional):** goes on with a task when your model does not answer. **Keep PC awake** stops the PC from going to sleep during a task.
+- **Windows and small things:** the AI can list windows, bring one to the front, start a program by name and zoom into any part of the screen.
 - **Speed:** every model runs at the lowest thinking level it accepts. The Speed box in Quick Config also offers Balanced and Careful, which are slower and may make fewer mistakes, and one that also uses the quickest servers and the paid fast lane, which can cost about double. With the two fastest settings the AI may send up to three steps at once, and long texts are pasted instead of typed. When two actions in a row change nothing, the AI thinks one step through properly, then goes back to fast. It also waits for a page to react before it looks at it.
-- **A full tutorial:** 21 short chapters with pointers to the real buttons and example tasks. It opens at start until you turn that off, and the Tour button brings it back.
+- **A full tutorial:** 22 short chapters with pointers to the real buttons and example tasks. It opens at start until you turn that off, and the Tour button brings it back.
 - **GPT-6.1 Terra** and other fast models are in the list, and the Scoreboard shows the seconds per step for each model.
 - **Sharper eyes:** the AI can look at a small part of the screen enlarged, without moving your mouse.
 - **Password managers are hidden:** windows of 1Password, Bitwarden, KeePass and others are covered with grey in every picture. This works for the programs, not for a password manager inside your browser.
@@ -41,7 +48,7 @@ A Windows control center for an AI desktop agent. Describe a task in plain Engli
 
 ## Install
 
-1. Download `DeskPilotAI-0.7.0.47-win-x64.zip` from Releases and extract it to a folder of your own, such as `Documents\DeskPilotAI`. No admin rights are needed.
+1. Download `DeskPilotAI-0.7.0.64-win-x64.zip` from Releases and extract it to a folder of your own, such as `Documents\DeskPilotAI`. No admin rights are needed.
 2. Run `DeskPilotAI.exe`. Windows may warn you because the program is not signed.
 3. Click **API Keys** and add a key. One OpenRouter key covers most models.
 
@@ -65,7 +72,7 @@ Press Shift+Space, or use the Stop button, Escape, or Ctrl+Alt+Shift+Escape. Shi
 - For long texts DeskPilot uses the clipboard and puts your copied text back afterwards.
 - With Parakeet or Whisper speech, your voice stays on your PC. With Online speech, it is sent to OpenRouter.
 - Replays (small screenshots of each run), your history and the debug log are kept on your PC only. The log has your tasks and the AI's answers, but no keys and no typed text.
-- DeskPilot AI runs with few confirmations by default (`shell_confirm = "never"`). Buttons that buy, pay, order, send or delete ask first, by their name. A button without a name, or with an unusual one, does not. Watch it while it works.
+- DeskPilot AI runs with few confirmations by default (`shell_confirm = "never"`). Buttons that buy, pay, order, send or delete, or that give a website your account, ask first, by their name. A button without a name, or with an unusual one, does not. Watch it while it works.
 
 ## Build from source
 

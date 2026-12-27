@@ -5,6 +5,8 @@ mod focus;
 pub(crate) mod gdi;
 mod input;
 mod launcher;
+mod media;
+mod volume;
 mod paste;
 mod shield;
 
@@ -402,7 +404,7 @@ impl Driver for Win32Desktop {
         let front = self.active_window().ok().flatten();
         let program = focus::front_program().unwrap_or_default();
         let mut start = 0;
-        if body.chars().count() >= paste::FROM
+        if paste::worth(body)
             && paste::suits(&program)
             && paste::through_clipboard(body, input::paste)?
         {
@@ -444,6 +446,14 @@ impl Driver for Win32Desktop {
         controls::in_front_at(point)
     }
 
+    async fn under(&self, point: (i32, i32)) -> Option<super::aim::Control> {
+        controls::under(point).await
+    }
+
+    async fn press(&self, point: (i32, i32), name: String) -> bool {
+        controls::press(point, name).await
+    }
+
     fn controls_known(&self) -> bool {
         controls::ready()
     }
@@ -454,6 +464,10 @@ impl Driver for Win32Desktop {
 
     async fn list_windows(&self) -> Result<Option<Vec<FocusCandidate>>, DesktopError> {
         focus::list_windows().await
+    }
+
+    async fn media(&self, media: super::Media, only_ask: bool) -> Result<bool, DesktopError> {
+        media::control(media, only_ask).await
     }
 
     async fn focus_window_by_id(&self, id: &str) -> Result<bool, DesktopError> {

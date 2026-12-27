@@ -35,7 +35,7 @@ foreach($repo in @($app,'DeskPilotAI-App'),@($engine,'DeskDive-Source')){
  }
 }
 Copy-Item "$app\README.md","$app\HANDOFF.md","$app\DEBUGGING.md","$app\WHERE-WE-ARE.md","$engine\LICENSE-MIT","$engine\LICENSE-APACHE","$engine\NOTICE" $source
-Set-Content "$source\.gitignore" "target/`r`nbin/`r`nobj/`r`ntest/`r`ngui-state.json`r`nlearned.json`r`nreplays/`r`nlogs/`r`nenv`r`n*.bak`r`n*.log" -Encoding ASCII
+Set-Content "$source\.gitignore" "target/`r`nbin/`r`nobj/`r`ntest/`r`ngui-state.json`r`nlearned.json`r`nskills/`r`nreplays/`r`nlogs/`r`nenv`r`n*.bak`r`n*.log" -Encoding ASCII
 
 # Nothing private
 $latin=[Text.Encoding]::GetEncoding(28591)
@@ -43,7 +43,7 @@ $keys='sk-or-v1-[A-Za-z0-9]{20}|sk-ant-[A-Za-z0-9-]{20}|sk-proj-[A-Za-z0-9_-]{20
 $me='(?i)users[\\/]+'+[regex]::Escape($env:USERNAME)+'\b'
 $count=0
 foreach($f in Get-ChildItem $stage -Recurse -File -Force){
- if($f.Name -in 'gui-state.json','learned.json','env','deskdive.toml','PROGRESS.md' -or $f.FullName -match '\\(replays|logs)\\' -or $f.Name -like 'debug-report-*'){throw "Private file: $($f.FullName)"}
+ if($f.Name -in 'gui-state.json','learned.json','env','deskdive.toml','PROGRESS.md' -or $f.FullName -match '\\(replays|logs|DeskPilotAI\\skills)\\' -or $f.Name -like 'debug-report-*'){throw "Private file: $($f.FullName)"}
  if($f.Name -like 'ggml-*' -or $f.Extension -eq '.gguf'){continue}
  $text=$latin.GetString([IO.File]::ReadAllBytes($f.FullName))
  if($text -cmatch $keys){throw "Possible API key in $($f.FullName)"}

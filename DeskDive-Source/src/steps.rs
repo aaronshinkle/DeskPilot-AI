@@ -26,6 +26,24 @@ pub fn take() -> Option<Value> {
     serde_json::from_str(&STEPS.take()?).ok()
 }
 
+/// How long the last few steps took from the picture to the action.
+static LAGS: std::sync::Mutex<Vec<Duration>> = std::sync::Mutex::new(Vec::new());
+
+/// The usual time between a picture and the step that follows it. A slow answer now and then does not count.
+pub(crate) fn lag() -> Option<Duration> {
+    let mut lags = LAGS.lock().unwrap_or_else(|broken| broken.into_inner()).clone();
+    lags.sort();
+    lags.get(lags.len() / 2).copied()
+}
+
+fn took(thinking: Duration) {
+    let mut lags = LAGS.lock().unwrap_or_else(|broken| broken.into_inner());
+    if lags.len() == 5 {
+        lags.remove(0);
+    }
+    lags.push(thinking);
+}
+
 /// `thinking` is everything since the step before, `acting` the step itself.
 pub fn report(
     action: &impl serde::Serialize,
@@ -35,6 +53,7 @@ pub fn report(
     thinking: Duration,
     acting: Duration,
 ) {
+    took(thinking);
     let step = json!({
         "action": action,
         "label": label,
@@ -65,6 +84,12 @@ fn target(target: &Target) -> String {
 /// What the step is about, in a few words. Empty when there is nothing safe or useful to say.
 pub(crate) fn label(update: &Update) -> String {
     match update {
+        Update::Ready(Action::Click { target: to, count: crate::control::HOLD, .. }) => format!("hold {}", target(to)).trim().into(),
+        Update::Ready(Action::Click { target: to, count: crate::control::FOLLOW, .. }) => format!("hold and follow {}", target(to)).trim().into(),
+        Update::Ready(Action::Click { target: to, count: crate::control::LET_GO, .. }) => format!("let go {}", target(to)).trim().into(),
+        Update::Ready(Action::Click { target: to, count, .. }) if !crate::control::along(*count).is_empty() => {
+            format!("with {}: {}", crate::control::along(*count).join("+"), target(to))
+        }
         Update::Ready(Action::Click { target: to, .. } | Action::Move { target: to }) => target(to),
         Update::Ready(Action::Drag { to, .. }) => target(to),
         Update::Ready(Action::Scroll { delta, .. }) => {
@@ -72,6 +97,7 @@ pub(crate) fn label(update: &Update) -> String {
         }
         // A single character may be part of a password.
         Update::Ready(Action::Key { chord }) => match chord.as_slice() {
+            [key, hold] if key.chars().count() == 1 && crate::control::held_for(hold).is_some() => hold.clone(),
             [key] if key.chars().count() == 1 => String::new(),
             [shift, key] if shift.eq_ignore_ascii_case("shift") && key.chars().count() == 1 => {
                 String::new()

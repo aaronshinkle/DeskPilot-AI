@@ -169,6 +169,7 @@ pub(super) fn control(found: Found, scale: f64, files: bool, double: bool) -> Op
         bounds,
         text: may_be_text(found.role) && (editable || found.role != COMBO_BOX),
         opens: file && double,
+        tick: false,
     })
 }
 

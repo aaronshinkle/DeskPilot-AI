@@ -1,6 +1,6 @@
 [package]
 name = "deskpilot_engine"
-version = "0.7.0"
+version = "0.7.0+64"
 edition = "2024"
 publish = false
 
@@ -10,6 +10,8 @@ crate-type = ["cdylib"]
 [features]
 fixture = []
 fixture-hud = ["fixture"]
+# Only for the benchmarks, never for a release.
+test-typing = ["deskdive/test-typing"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }

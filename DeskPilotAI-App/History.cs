@@ -113,9 +113,9 @@ internal sealed partial class Program {
  bool SaveState(){
     try{
         saved.Data["theme"]=Theme.Light?"light":"dark";saved.Data["runMode"]=ShownVoice?"voice":"text";
-        saved.Data["speakReplies"]=Check("ChkSpeakReplies");saved.Data["clickSound"]=Check("ChkClickSound");saved.Data["saberSound"]=SaberOn;saved.Data["readPages"]=Check("ChkReadPages");saved.Data["quickClicks"]=Check("ChkQuick");saved.Data["recordReplays"]=Check("ChkRecordReplay");
-        saved.Data["speech"]=speech;saved.Data["pace"]=pace;saved.Data["strongerModel"]=stronger;
-        saved.Data["showHud"]=Check("ChkShowHud");saved.Data["replyCard"]=Check("ChkCard");saved.Data["shiftSpace"]=Check("ChkToggle");saved.Data["autoScroll"]=Check("ChkAutoScroll");
+        saved.Data["speakReplies"]=Check("ChkSpeakReplies");saved.Data["clickSound"]=Check("ChkClickSound");saved.Data["saberSound"]=SaberOn;saved.Data["readPages"]=Check("ChkReadPages");saved.Data["quickClicks"]=Check("ChkQuick");saved.Data["pcSound"]=Check("ChkPcSound");saved.Data["recordReplays"]=Check("ChkRecordReplay");
+        saved.Data["speech"]=speech;saved.Data["pace"]=pace;saved.Data["strongerModel"]=stronger;saved.Data["backupModel"]=backup;
+        saved.Data["showHud"]=Check("ChkShowHud");saved.Data["replyCard"]=Check("ChkCard");saved.Data["shiftSpace"]=Check("ChkToggle");saved.Data["keepAwake"]=Check("ChkAwake");saved.Data["autoScroll"]=Check("ChkAutoScroll");
         saved.Data["voiceHotkey"]=saved.Get("voiceHotkey","Ctrl+Alt+Space");saved.Data["emergencyHotkey"]=saved.Get("emergencyHotkey","Ctrl+Alt+Shift+Escape");
         if(main.IsLoaded){
             var b=main.WindowState==WindowState.Normal?new Rect(main.Left,main.Top,main.ActualWidth,main.ActualHeight):main.RestoreBounds;
@@ -293,25 +293,51 @@ internal sealed partial class Program {
     bool little=pace=="balanced"||service!="openrouter";
     return levels.Split(',').FirstOrDefault(x=>!little||x!="none"&&x!="minimal")??"";
  }
+ bool pcSound;
  string EffortNow(){
     var slug=PriceSlug();string found;Price(slug);
     if(!thinkLevels.TryGetValue(slug,out found)&&!thinkLevels.TryGetValue(slug.Split(':')[0],out found))found=null;
     return Effort(pace,found,settings.Provider);
  }
  int fetching;
+ bool listed; // The list of models was looked at since the start: once then, and each week while the program stays open.
+ // When a model came out, in seconds since 1970, if it can do the work: see pictures and use tools. Otherwise 0.
+ // Variants such as ":batch" answer too late or are the same model again, and "~" names only point to another one.
+ internal static double Fresh(Dictionary<string,object> m){
+    var id=RunStats.Str(m,"id");if(id.IndexOf(':')>=0||id.StartsWith("~",StringComparison.Ordinal)||!Slug(id))return 0;
+    object v;var a=m.TryGetValue("architecture",out v)?v as Dictionary<string,object>:null;object[] sees=null,takes=null;
+    if(a!=null&&a.TryGetValue("input_modalities",out v))sees=v as object[];if(m.TryGetValue("supported_parameters",out v))takes=v as object[];
+    return sees!=null&&takes!=null&&sees.Contains("image")&&takes.Contains("tools")?RunStats.Num(m,"created"):0;
+ }
+ // The newest models that the built-in list does not have yet, newest first.
+ List<Model> newModels;
+ const int NewModels=12;
+ List<Model> New(){
+    if(newModels!=null)return newModels;
+    newModels=new List<Model>();
+    try{
+        var path=Path.Combine(Path.GetDirectoryName(config),"model-prices.json");if(!File.Exists(path))return newModels;
+        var list=((object[])new JavaScriptSerializer{MaxJsonLength=64<<20}.DeserializeObject(File.ReadAllText(path))).OfType<Dictionary<string,object>>();
+        var since=(DateTime.UtcNow.AddDays(-60)-new DateTime(1970,1,1)).TotalSeconds;
+        foreach(var m in list.Where(m=>RunStats.Num(m,"n")>since&&!Catalog.Models.Any(x=>x.Slug==RunStats.Str(m,"id"))).OrderByDescending(m=>RunStats.Num(m,"n")).Take(NewModels))
+            newModels.Add(new Model(RunStats.Str(m,"id"),"New "+new DateTime(1970,1,1).AddSeconds(RunStats.Num(m,"n")).ToString("d MMM",System.Globalization.CultureInfo.InvariantCulture)+", not tried yet ("+Cents(RunStats.Num(m,"p"))+"/"+Cents(RunStats.Num(m,"c"))+")"));
+    }catch(Exception){}
+    return newModels;
+ }
+ static string Cents(double perToken){return "$"+(perToken*1e6).ToString("0.00",System.Globalization.CultureInfo.InvariantCulture);}
  bool repeatPrices; // A list saved before 0.7.0.46 lacks them and is fetched anew.
  double[] Price(string slug){
     var path=Path.Combine(Path.GetDirectoryName(config),"model-prices.json");
 #if !FIXTURE
     LoadPrices(path);
-    if((thinkLevels.Count==0||!repeatPrices||!File.Exists(path)||File.GetLastWriteTime(path)<DateTime.Now.AddDays(-7))&&Interlocked.Exchange(ref fetching,1)==0)ThreadPool.QueueUserWorkItem(delegate{
+    if((thinkLevels.Count==0||!repeatPrices||!File.Exists(path)||File.GetLastWriteTime(path)<DateTime.Now.AddHours(listed?-168:-1))&&Interlocked.Exchange(ref fetching,1)==0&&(listed=true))ThreadPool.QueueUserWorkItem(delegate{
         try{
             ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;var json=new JavaScriptSerializer{MaxJsonLength=64<<20};
             using(var web=new WebClient{Encoding=Encoding.UTF8}){
                 var list=(object[])((Dictionary<string,object>)json.DeserializeObject(web.DownloadString("https://openrouter.ai/api/v1/models")))["data"];
                 var slim=new List<object>();
-                foreach(Dictionary<string,object> m in list){object v;var p=m.TryGetValue("pricing",out v)?v as Dictionary<string,object>:null;if(p!=null)slim.Add(new Dictionary<string,object>{{"id",m["id"]},{"p",RunStats.Num(p,"prompt")},{"c",RunStats.Num(p,"completion")},{"r",p.ContainsKey("input_cache_read")?RunStats.Num(p,"input_cache_read"):RunStats.Num(p,"prompt")},{"e",Levels(m)}});}
-                if(slim.Count>0){AtomicFile.WriteAllBytes(path,new UTF8Encoding(false).GetBytes(json.Serialize(slim)));Post(()=>{prices=null;});}
+                foreach(Dictionary<string,object> m in list){object v;var p=m.TryGetValue("pricing",out v)?v as Dictionary<string,object>:null;if(p!=null)slim.Add(new Dictionary<string,object>{{"id",m["id"]},{"p",RunStats.Num(p,"prompt")},{"c",RunStats.Num(p,"completion")},{"r",p.ContainsKey("input_cache_read")?RunStats.Num(p,"input_cache_read"):RunStats.Num(p,"prompt")},{"e",Levels(m)},{"n",Fresh(m)}});}
+                if(slim.Count>0){AtomicFile.WriteAllBytes(path,new UTF8Encoding(false).GetBytes(json.Serialize(slim)));Post(()=>{prices=null;newModels=null;if(!Combo("CmbModel").IsDropDownOpen)FillModels();});}
             }
         }catch(Exception){}finally{Interlocked.Exchange(ref fetching,0);}
     });

@@ -36,7 +36,7 @@ impl FinishOnSuccess {
 /// A click target always has a name. The point may be left out: then the name alone is looked for.
 fn by_number_too(mut target: Value) -> Value {
     target["properties"]["item"] = json!({
-        "type":"integer","minimum":1,
+        "type":"integer","minimum":crate::desktop::listing::FIRST,
         "description":"The number of the control in the list below the newest picture. Whenever what you mean is listed, give this instead of a point: it always hits."
     });
     let named = target["properties"].get("name").is_some();
@@ -117,6 +117,13 @@ fn numbered(name: &str, args: &Value, last: bool) -> Option<Result<Value, ModelE
                 "Number {number} of the newest list is \"{is}\", not \"{said}\". The numbers change with every picture. Look for the number again in the newest list"
             ))));
         }
+        if let Some(number) = number
+            && let Some(is) = listing::unsaid(number, said)
+        {
+            return Some(Err(invalid(format!(
+                "Not clicked: number {number} of the newest list is \"{is}\", and you did not write that you want that. If you meant something else, look for its number again or give its point. If you do want \"{is}\", do it again with that name"
+            ))));
+        }
         Some(match number.and_then(|number| listing::meant(number, said)) {
             Some((name, at)) => Ok(json!({"name":name,"point":{"x":at.x,"y":at.y}})),
             None if value.get("point").is_some() => {
@@ -124,6 +131,10 @@ fn numbered(name: &str, args: &Value, last: bool) -> Option<Result<Value, ModelE
                 rest.as_object_mut()?.remove("item");
                 Ok(rest)
             }
+            None if number.is_some_and(|number| number < listing::FIRST) => Err(invalid(format!(
+                "The numbers of the list begin at {}. If you mean an option of the page itself, give its point",
+                listing::FIRST
+            ))),
             None => Err(invalid("There is no control with this number in the newest list. Give a point")),
         })
     }
@@ -268,6 +279,12 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         clicked
     };
     let block_click = clicked.clone();
+    let hold = json!({"type":"string","enum":["press","follow","release"],"description":"Only for something that must be held. press keeps the button down after this step: go on with move, as often as needed, then click with release where it should be let go. follow is press on something that moves by itself: the mouse then stays on it without you, also between your answers and while keys are held. What has to be done to it while it moves, such as holding one key and then pressing another, goes into then. Use move only when it is on the wrong thing. Leave it out for a normal click."});
+    let in_zoom = json!({"type":"boolean","description":"Only right after a zoom. true: the point is a place in the enlarged second picture, not in the full one. This is the exact way to hit something tiny."});
+    let keys = json!({"type":"array","items":{"type":"string","enum":["Ctrl","Shift"]},"maxItems":2,"description":"Keys that are down during this click. To select several files, rows or messages: click the first normally, then each other one with [\"Ctrl\"], or only the last of a row of them with [\"Shift\"]."});
+    let then = json!({"type":"array","maxItems":THEN,"items":{"type":"object","properties":{"chord":{"type":"array","items":{"type":"string"}},"seconds":{"type":"number","minimum":0,"maximum":5}},"required":["chord"]},"description":"Only with hold: follow. Keys that are pressed right away, one after the other, while the mouse stays on the moving thing. This is the way to do something to a thing that moves: one key per step comes too late, as it has moved on by your next answer. Example, to lower something onto it, take it and lift it: [{\"chord\":[\"s\"],\"seconds\":1.5},{\"chord\":[\"space\"]},{\"chord\":[\"w\"],\"seconds\":1}]"});
+    let seconds = json!({"type":"number","minimum":0,"maximum":5,"description":"Only to hold the key down for this long, as games want it. Leave it out for a normal key press."});
+    let stay = json!({"type":"number","minimum":0,"maximum":5,"description":"How long to stay at the end with the button still down before letting go. For what follows the mouse only slowly, such as a robot arm in a game. Leave it out for a normal drag."});
     let block_note = if quick {
         format!(
             "Do 1 to {} steps in a row without waiting for you. This is the normal way to act whenever you know more than the next step. Use exactly one action per item. Example: make three choices in a form you can see, then press Next. A Submit button may be the last step of such a group. Never put a step that sends a message, pays, orders or deletes into a group. Plan ahead whenever you already know the next clicks: for a control that only appears after an earlier step, give only its visible label, {{\"name\":\"Next\"}}, without a point. Stop the group before anything you must read or decide first: only the picture after its last step reaches you, so what an earlier step opened is never seen. Do not guess a choice you cannot see yet. If a label is not found clearly, the group ends there and you get a new picture.",
@@ -275,8 +292,9 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         )
     } else {
         format!(
-            "When blocks are enabled, propose 1 to {} sequential steps. Use exactly one action per item. A review stops the sequence.",
-            ActionBlock::most()
+            "When blocks are enabled, propose 1 to {} sequential steps. Use exactly one action per item. A review stops the sequence. To fill in a form you can see, put up to {} steps into one group: click a field, type_text, click the next field, type_text, and at the end the button. For a drop-down list: click it, type_text the wanted entry, press_key Enter. Every step is checked, and the group stops when something unexpected happens.",
+            ActionBlock::most(),
+            ActionBlock::MANY
         )
     };
     let ring = if crate::desktop::mark::on() {
@@ -316,13 +334,13 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
             "click",
             &format!("Move the pointer to a target and click it (defaults to one left click; no separate move call needed). Icons on the desktop and files or folders in File Explorer open with a double click: give count 2. One click only selects them. In the list they are marked (double-click to open); there, leaving out count double-clicks, unless the task is to move or change files, and count 1 only selects. To rename, move, copy or delete one, only select it: count 1. To rename it, press F2, then Ctrl+A, then type the whole new name with its ending: F2 alone leaves the old ending in place. Everything else takes one click: links, buttons, menus, the taskbar and the Start menu. After clicking, inspect the updated screenshot: if the requested change is now visible (even if verification reports uncertain), finish by replying briefly with no tool calls instead of clicking again.{ring}"),
             json!({"target":clicked,
-            "button":{"type":"string","enum":["left","middle","right"]},"count":{"type":"integer","minimum":1,"maximum":u8::MAX}}),
+            "button":{"type":"string","enum":["left","middle","right"]},"count":{"type":"integer","minimum":1,"maximum":u8::MAX},"keys":keys,"in_zoom":in_zoom,"hold":hold,"then":then}),
             &["target"],
         ),
         function(
             "drag",
             "Drag from one target to another. After acting, inspect the updated screenshot before repeating.",
-            json!({"from":target,"to":target}),
+            json!({"from":target,"to":target,"seconds":stay}),
             &["from", "to"],
         ),
         function(
@@ -334,7 +352,7 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         function(
             "key",
             r#"Press a key chord. Supply separate key names, e.g. ["Ctrl","L"]."#,
-            json!({"chord":{"type":"array","items":string}}),
+            json!({"chord":{"type":"array","items":string},"seconds":seconds}),
             &["chord"],
         ),
         function("text", "Type text", json!({"text":string}), &["text"]),
@@ -404,15 +422,15 @@ pub(in crate::models) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         function(
             "action_block",
             &block_note,
-            json!({"steps":{"type":"array","minItems":1,"maxItems":ActionBlock::most(),
+            json!({"steps":{"type":"array","minItems":1,"maxItems":ActionBlock::MANY,
                 "items":{"type":"object","additionalProperties":false,"properties":{
                     "move":{"type":"object","properties":{"target":target},"required":["target"]},
                     "click":{"type":"object","properties":{"target":block_click,
                         "button":{"type":"string","enum":["left","middle","right"]},
-                        "count":{"type":"integer","minimum":1,"maximum":255}},
+                        "count":{"type":"integer","minimum":1,"maximum":255},"keys":keys,"in_zoom":in_zoom,"hold":hold},
                         "required":["target"]},
                     "type_text":{"type":"object","properties":{"text":string},"required":["text"]},
-                    "press_key":{"type":"object","properties":{"chord":{"type":"array","items":string,"minItems":1}},"required":["chord"]},
+                    "press_key":{"type":"object","properties":{"chord":{"type":"array","items":string,"minItems":1},"seconds":seconds},"required":["chord"]},
                     "scroll":{"type":"object","properties":{"target":target,"direction":{"type":"string","enum":["down","up"]},"delta":{"type":"integer","minimum":1,"maximum":20}},"required":["target","direction","delta"]},
                     "wait":{"type":"object","properties":{"ms":{"type":"integer","minimum":0}},"required":["ms"]}
                 }}
@@ -444,6 +462,103 @@ pub(in crate::models) fn read_page() -> Value {
             "required":["url"]
         }
     })
+}
+
+/// A close look at an exact area, for the model clients that can add a second picture.
+pub(in crate::models) fn zoom() -> Value {
+    let part = json!({"type":"number","minimum":0,"maximum":1});
+    json!({
+        "name":"zoom",
+        "description":"Look closely at one area of the screen: a second picture shows it sharp and enlarged. Use it before you click a tiny icon or tick box, or to read small text, not for what you can see well already. x and y are the top left corner, w and h the size, all as fractions of the screen from 0 to 1. The smaller the area, the larger you see it. Nothing is clicked. Afterwards you can click a place in it, with in_zoom.",
+        "parameters":{
+            "type":"object",
+            "properties":{"x":part,"y":part,"w":part,"h":part},
+            "required":["x","y","w","h"]
+        }
+    })
+}
+
+/// The area of a call to zoom, kept inside the screen: left, top, width, height.
+pub(in crate::models) fn area(args: &Value) -> Result<(f64, f64, f64, f64), ModelError> {
+    let read = |key: &str| {
+        args[key]
+            .as_f64()
+            .filter(|n| (0.0..=1.0).contains(n))
+            .ok_or_else(|| invalid(format!("{key} must be a number in [0,1]")))
+    };
+    let (x, y, w, h) = (read("x")?, read("y")?, read("w")?, read("h")?);
+    let (w, h) = (w.min(1.0 - x), h.min(1.0 - y));
+    if w <= 0.0 || h <= 0.0 {
+        return Err(invalid("The area to zoom into is empty. w and h must be more than 0"));
+    }
+    Ok((x, y, w, h))
+}
+
+/// What the enlarged second picture of the newest screen shows, if there is one.
+static ENLARGED: std::sync::Mutex<Option<(f64, f64, f64, f64)>> = std::sync::Mutex::new(None);
+
+/// With every new screen. The text tells the model what the second picture shows.
+pub(in crate::models) fn enlarged(area: Option<(f64, f64, f64, f64)>) -> Option<String> {
+    *ENLARGED.lock().unwrap_or_else(|broken| broken.into_inner()) = area;
+    let (x, y, w, h) = area?;
+    Some(format!(
+        "The enlarged second picture shows this part of the screen: x from {x:.3} to {:.3}, y from {y:.3} to {:.3}. To click something small in it exactly, give its place in the second picture, from 0 to 1, together with in_zoom: true.",
+        x + w,
+        y + h
+    ))
+}
+
+/// A click at a place of the enlarged picture becomes one on the screen.
+pub(in crate::models) fn from_zoom(name: &str, args: &Value) -> Result<Option<Value>, ModelError> {
+    if name == "action_block" {
+        let Some(steps) = args["steps"].as_array() else { return Ok(None) };
+        let mut read = args.clone();
+        let mut any = false;
+        for (at, step) in steps.iter().enumerate() {
+            if let Some(click) = step.get("click").map(|click| from_zoom("click", click)).transpose()?.flatten() {
+                read["steps"][at]["click"] = click;
+                any = true;
+            }
+        }
+        return Ok(any.then_some(read));
+    }
+    if name != "click" || args.get("in_zoom").is_none() {
+        return Ok(None);
+    }
+    let mut args = args.clone();
+    let wanted = args.as_object_mut().and_then(|args| args.remove("in_zoom")).is_some_and(|value| value == true);
+    let place = args["target"]["point"].clone();
+    if wanted && let (Some(u), Some(v)) = (place["x"].as_f64(), place["y"].as_f64()) {
+        let area = *ENLARGED.lock().unwrap_or_else(|broken| broken.into_inner());
+        let Some((x, y, w, h)) = area else {
+            return Err(invalid("in_zoom only goes right after a zoom, and there is no enlarged picture now. Give the point in the full picture, or zoom first"));
+        };
+        args["target"]["point"] = json!({"x": x + w * u.clamp(0.0, 1.0), "y": y + h * v.clamp(0.0, 1.0)});
+    }
+    Ok(Some(args))
+}
+
+/// The name of the action inside the engine.
+pub(crate) const WINDOWS: &str = "list_windows";
+
+/// Windows and programs without a picture of the taskbar.
+pub(in crate::models) fn windows() -> [Value; 3] {
+    let one = |name: &str, description: &str, field: &str, about: &str| {
+        json!({"name":name,"description":description,"parameters":{
+            "type":"object","properties":{field:{"type":"string","description":about}},"required":[field]
+        }})
+    };
+    [
+        json!({
+            "name":WINDOWS,
+            "description":"List the open windows with their titles, programs and ids, minimized ones too. Quicker and surer than looking for them on the taskbar.",
+            "parameters":{"type":"object","properties":{},"required":[]}
+        }),
+        one("bring_to_front", "Bring an open window to the front, also a minimized one. Use this instead of the taskbar or Alt+Tab.",
+            "window", "Its title, its program, or its id from list_windows."),
+        one("launch_app", "Start an installed program by its name. Use this instead of the Start menu.",
+            "app", "The name of the program, such as Notepad or Excel."),
+    ]
 }
 
 pub(in crate::models) fn allow_finish_on_success(tools: &mut [Value]) {
@@ -603,7 +718,7 @@ impl ActionBlock {
         let mut rest = line.trim();
         let mut steps = Vec::new();
         loop {
-            if steps.len() == Self::most() {
+            if steps.len() == Self::MANY {
                 return Err(invalid("Expected fewer steps"));
             }
             let (verb, arg) = rest.split_once(' ').ok_or_else(syntax)?;
@@ -690,7 +805,13 @@ fn check_mode(motor: super::MotorMode, name: &str, args: &Value) -> Result<(), T
 pub(super) fn schema(name: &str) -> Option<&'static Value> {
     // Top-level keys do not vary with motor mode.
     static SCHEMAS: LazyLock<Vec<Value>> =
-        LazyLock::new(|| declarations(super::MotorMode::Unspecified));
+        LazyLock::new(|| {
+            let mut all = declarations(super::MotorMode::Unspecified);
+            // Offered only at times, but known at all times.
+            all.extend([read_page(), zoom()]);
+            all.extend(windows());
+            all
+        });
     SCHEMAS.iter().find(|tool| tool["name"] == name)
 }
 
@@ -758,12 +879,19 @@ pub(in crate::models) fn checked(
             Some(Value::Bool(true)) => FinishOnSuccess::for_tool(name),
             Some(_) => return Err(invalid("finish_on_success must be a boolean").into()),
         };
-        let update = parse(name, args).and_then(validated)?;
+        let update = match with_keys(name, args)? {
+            Some(group) => parse("action_block", &held("action_block", &group)?).and_then(validated)?,
+            None => parse(name, &held(name, args)?).and_then(validated)?,
+        };
         check_fields(name, args, chat)?;
         Ok((update, finish))
     };
     let args = match numbered(name, &args, true).filter(|_| motor != super::MotorMode::Grounded) {
         Some(read) => read.inspect_err(|error| warn_rejected(name, &args, error))?,
+        None => args,
+    };
+    let args = match from_zoom(name, &args).inspect_err(|error| warn_rejected(name, &args, error))? {
+        Some(read) => read,
         None => args,
     };
     let mut result = validate(&args);
@@ -829,7 +957,7 @@ fn sanitized(args: &Value, schema: &Value) -> Value {
 
 /// Our own hints speak of open_url, so some models call a tool of that name. It is an intent of
 /// semantic_action, and there is only one way to read the call.
-const NATIVE: [&str; 4] = ["open_url", "launch_app", "focus_window", "clipboard_paste"];
+const NATIVE: [&str; 5] = ["open_url", "launch_app", "focus_window", "bring_to_front", "clipboard_paste"];
 
 fn native(name: &str, args: Value) -> (&str, Value) {
     if !NATIVE.contains(&name) {
@@ -840,11 +968,14 @@ fn native(name: &str, args: Value) -> (&str, Value) {
         return (name, args);
     };
     let effect = args["expected_effect"].as_str().unwrap_or("It is open");
-    let mut read = json!({"intent":name,"target":target,"expected_effect":effect});
+    let intent = if name == "bring_to_front" { "focus_window" } else { name };
+    let mut read = json!({"intent":intent,"target":target,"expected_effect":effect});
     if let Some(finish) = args.get("finish_on_success") {
         read["finish_on_success"] = finish.clone();
     }
-    crate::diary::note(format!("The AI called {name} as a tool of its own. Read it as semantic_action."));
+    if schema(name).is_none() {
+        crate::diary::note(format!("The AI called {name} as a tool of its own. Read it as semantic_action."));
+    }
     ("semantic_action", read)
 }
 
@@ -868,6 +999,116 @@ pub(in crate::models) fn update(name: &str, args: Value) -> Result<Update, Model
     checked(super::MotorMode::Unspecified, name, args, false)
         .map(|(update, _)| update)
         .map_err(|failure| failure.error)
+}
+
+/// How many keys a click can bring along.
+const THEN: usize = 6;
+
+/// A click on something that moves, with the keys that belong to it: one group, as nothing may
+/// wait for an answer in between.
+fn with_keys(name: &str, args: &Value) -> Result<Option<Value>, ModelError> {
+    let Some(keys) = args.get("then").filter(|then| name == "click" && !then.is_null()) else {
+        return Ok(None);
+    };
+    let keys = keys.as_array().filter(|keys| keys.len() <= THEN).ok_or_else(|| invalid("then must be a list of up to 6 keys"))?;
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    if args["hold"] != "follow" {
+        return Err(invalid("then only goes with hold: follow. For other keys, use the key tool"));
+    }
+    let mut click = args.clone();
+    if let Some(fields) = click.as_object_mut() {
+        fields.retain(|name, _| matches!(name.as_str(), "target" | "button" | "hold"));
+    }
+    let mut steps = vec![json!({"click":click})];
+    steps.extend(keys.iter().map(|key| json!({"press_key":key})));
+    Ok(Some(json!({"steps":steps})))
+}
+
+/// "hold" of a click and "seconds" of a key, in the form the rest of the program knows.
+fn held(name: &str, args: &Value) -> Result<Value, ModelError> {
+    use crate::control::{FOLLOW, HOLD, LET_GO, WITH_BOTH, hold_for};
+    let mut args = args.clone();
+    match name {
+        "click" => {
+            let way = args.as_object_mut().and_then(|args| args.remove("hold")).unwrap_or(Value::Null);
+            let keys = args.as_object_mut().and_then(|args| args.remove("keys")).unwrap_or(Value::Null);
+            let along = along(&keys)?;
+            if way.is_null() && let Some(count) = along {
+                args["count"] = json!(count);
+                return Ok(args);
+            }
+            match way.as_str() {
+                Some("press") => args["count"] = json!(HOLD),
+                Some("follow") => args["count"] = json!(FOLLOW),
+                Some("release") => args["count"] = json!(LET_GO),
+                None if way.is_null() => {
+                    if args["count"].as_u64().is_some_and(|count| (u64::from(WITH_BOTH)..=u64::from(HOLD)).contains(&count)) {
+                        return Err(invalid("count is too large. To hold the button down, give hold: press"));
+                    }
+                }
+                _ => return Err(invalid("hold must be press, follow or release")),
+            }
+        }
+        "key" | "press_key" => {
+            let time = args.as_object_mut().and_then(|args| args.remove("seconds")).unwrap_or(Value::Null);
+            if let Some(chord) = args.get_mut("chord").and_then(Value::as_array_mut) {
+                if chord.iter().any(|key| key.as_str().is_some_and(|key| crate::control::held_for(key).is_some())) {
+                    return Err(invalid("chord must contain key names only"));
+                }
+                if let [key] = &chord[..]
+                    && key.as_str().is_some_and(modifies)
+                    && time.as_f64().is_none_or(|time| time < 0.3)
+                {
+                    return Err(invalid("Ctrl or Shift alone does nothing, and it is up again before the next step. For a click with that key down, give the click itself keys, such as [\"Ctrl\"]. For a shortcut, put all its keys into one chord. To hold the key alone, give seconds from 0.3 on"));
+                }
+                if !time.is_null() {
+                    let seconds = time.as_f64().filter(|s| (0.0..=5.0).contains(s)).ok_or_else(|| invalid("seconds must be a number from 0 to 5"))?;
+                    if seconds > 0.0 && !chord.is_empty() {
+                        chord.push(json!(hold_for((seconds * 1000.0) as u64)));
+                    }
+                }
+            }
+        }
+        "action_block" => {
+            for step in args.get_mut("steps").and_then(Value::as_array_mut).into_iter().flatten() {
+                for name in ["click", "press_key"] {
+                    if let Some(own) = step.get(name) {
+                        step[name] = held(name, own)?;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(args)
+}
+
+fn modifies(key: &str) -> bool {
+    ["ctrl", "control", "shift"].iter().any(|one| key.trim().eq_ignore_ascii_case(one))
+}
+
+/// The count that stands for a click with these keys down.
+fn along(keys: &Value) -> Result<Option<u8>, ModelError> {
+    use crate::control::{WITH_BOTH, WITH_CTRL, WITH_SHIFT};
+    let named: Vec<&str> = match keys {
+        Value::Null => return Ok(None),
+        Value::String(key) => vec![key],
+        Value::Array(keys) => keys.iter().map(|key| key.as_str().unwrap_or("")).collect(),
+        _ => vec![""],
+    };
+    if !named.iter().all(|key| modifies(key)) {
+        return Err(invalid("keys of a click must be \"Ctrl\" or \"Shift\""));
+    }
+    let shift = named.iter().any(|key| key.trim().eq_ignore_ascii_case("shift"));
+    let ctrl = named.iter().any(|key| !key.trim().eq_ignore_ascii_case("shift"));
+    Ok(match (ctrl, shift) {
+        (true, true) => Some(WITH_BOTH),
+        (true, false) => Some(WITH_CTRL),
+        (false, true) => Some(WITH_SHIFT),
+        _ => None,
+    })
 }
 
 fn invalid(message: impl Into<String>) -> ModelError {
@@ -1076,12 +1317,30 @@ fn normalize_block_targets(steps: &mut Value, allow_strings: bool) -> Result<(),
     Ok(())
 }
 
+/// The steps of a group that is only too long. Its beginning is done, and the AI goes on from the
+/// next picture. Refusing it all brought the same answer again, until the task stood still.
+fn beginning(steps: &Value) -> Option<ActionBlock> {
+    let all = steps.as_array().filter(|all| all.len() > 1)?;
+    if all.iter().any(|step| serde_json::from_value::<ActionBlock>(json!([step])).is_err()) {
+        return None;
+    }
+    let (done, block) = (1..all.len().min(ActionBlock::MANY + 1))
+        .rev()
+        .find_map(|n| Some((n, serde_json::from_value::<ActionBlock>(json!(all[..n])).ok()?)))?;
+    crate::diary::note(format!("The AI gave {} steps at once. The first {done} are done.", all.len()));
+    crate::control::tell(format!(
+        "Your last group had {} steps. Only the first {done} were done. Look at the picture and go on from there.",
+        all.len()
+    ));
+    Some(block)
+}
+
 /// What is wrong with a group, so that the next try is better. Never repeats what the model wrote.
 fn wrong_step(steps: &Value) -> String {
     const NAMES: [&str; 6] = ["click", "move", "scroll", "type_text", "press_key", "wait"];
     let most = ActionBlock::most();
-    let Some(steps) = steps.as_array().filter(|steps| (1..=most).contains(&steps.len())) else {
-        return format!("Expected a few complete action steps, from 1 to {most}");
+    let Some(steps) = steps.as_array().filter(|steps| (1..=ActionBlock::MANY).contains(&steps.len())) else {
+        return format!("Expected a few complete action steps, from 1 to {most}, or up to {} to fill in a form", ActionBlock::MANY);
     };
     for (at, step) in steps.iter().enumerate() {
         let name = step.as_object().filter(|step| step.len() == 1).and_then(|step| step.keys().next());
@@ -1115,7 +1374,7 @@ fn parse(name: &str, args: &Value) -> Result<Update, ModelError> {
             normalize_block_targets(&mut steps, true)?;
             return match serde_json::from_value(steps.clone()) {
                 Ok(block) => Ok(Update::Block(block)),
-                Err(_) => Err(invalid(wrong_step(&steps))),
+                Err(_) => beginning(&steps).map(Update::Block).ok_or_else(|| invalid(wrong_step(&steps))),
             };
         }
         "annotate" => {
@@ -1151,6 +1410,20 @@ fn parse(name: &str, args: &Value) -> Result<Update, ModelError> {
                 expected_effect: "The text of the page.".into(),
             });
         }
+        WINDOWS => {
+            return Ok(Update::SemanticAction {
+                intent: WINDOWS.into(),
+                target: "the list of open windows".into(),
+                expected_effect: "The open windows.".into(),
+            });
+        }
+        // The model client cuts the area out of the picture that comes next.
+        "zoom" => {
+            let (x, y, w, h) = area(args)?;
+            Action::Inspect {
+                target: Some(Target::Point(NormPoint { x: x + w / 2.0, y: y + h / 2.0 })),
+            }
+        }
         "text" => Action::Text(string("text")?),
         "wait" => Action::Wait(Duration::from_millis(integer(
             &args["ms"],
@@ -1177,10 +1450,21 @@ fn parse(name: &str, args: &Value) -> Result<Update, ModelError> {
                 Some(n) => integer(n, "count must be an integer in [1,255]")?,
             },
         },
-        "drag" => Action::Drag {
-            from: target(&args["from"], "from")?,
-            to: target(&args["to"], "to")?,
-        },
+        "drag" => {
+            let (from, to) = (target(&args["from"], "from")?, target(&args["to"], "to")?);
+            let stay = match args.get("seconds") {
+                None | Some(Value::Null) => None,
+                Some(time) => Some(
+                    time.as_f64()
+                        .filter(|time| (0.0..=5.0).contains(time))
+                        .ok_or_else(|| invalid("seconds must be a number from 0 to 5"))?,
+                ),
+            };
+            if let Target::Point(point) = to {
+                crate::control::rest_at(point, stay.map(std::time::Duration::from_secs_f64));
+            }
+            Action::Drag { from, to }
+        }
         "scroll" => Action::Scroll {
             target: target(&args["target"], "target")?,
             delta: integer(&args["delta"], "delta must be a signed 32-bit integer")?,
@@ -1272,6 +1556,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_click_that_follows_brings_its_keys_along() {
+        use crate::control::{ActionBlockStep, FOLLOW, held_for};
+        let target = json!({"point":{"x":0.4,"y":0.5}});
+        let read = |args: Value| checked(super::super::MotorMode::Unspecified, "click", args, false).map(|(update, _)| update);
+        let then = json!([{"chord":["s"],"seconds":1.5},{"chord":["space"]}]);
+        let Ok(Update::Block(block)) = read(json!({"target":target,"hold":"follow","then":then})) else { panic!() };
+        let steps = block.steps();
+        assert_eq!(steps.len(), 3);
+        assert!(matches!(&steps[0], ActionBlockStep::Click { count: FOLLOW, .. }));
+        assert!(matches!(&steps[1], ActionBlockStep::PressKey { chord } if chord[0] == "s" && held_for(&chord[1]).is_some()));
+        assert!(matches!(&steps[2], ActionBlockStep::PressKey { chord } if chord.len() == 1));
+        // Without keys it stays one click, and other clicks have none.
+        for args in [json!({"target":target,"hold":"follow","then":[]}), json!({"target":target,"then":null})] {
+            assert!(matches!(read(args), Ok(Update::Ready(Action::Click { .. }))));
+        }
+        assert!(read(json!({"target":target,"then":then})).is_err());
+        assert!(read(json!({"target":target,"hold":"follow","then":[{"chord":["s"],"seconds":9}]})).is_err());
+    }
+
+    #[test]
     fn a_native_action_called_by_its_own_name_is_understood() {
         let read = |name: &str, args: Value| update(name, args);
         for args in [json!({"url":"https://example.org"}), json!({"target":"https://example.org","expected_effect":"The page"})] {
@@ -1290,6 +1594,7 @@ mod tests {
             bounds: Rect { x, y: 190, width: 40, height: 20 },
             text: false,
             opens: false,
+            tick: false,
         };
         let click = |args: Value| {
             checked(super::super::MotorMode::Unspecified, "click", args, false).map(|(update, _)| update)
@@ -1298,7 +1603,7 @@ mod tests {
             Update::Ready(Action::Click { target: Target::Point(p), .. }) => (p.x, p.y, aim::named(p)),
             other => panic!("{other:?}"),
         };
-        assert!(click(json!({"target":{"item":2}})).is_err(), "no list, no numbers");
+        assert!(click(json!({"target":{"item":102}})).is_err(), "no list, no numbers");
         listing::set_on(true);
         listing::asked();
         listing::read(&[control("EXPAND", 80), control("EXPAND", 580)], &[7, 9]);
@@ -1306,21 +1611,21 @@ mod tests {
         assert!(text.contains("2 EXPAND (0.60,0.20)"), "{text}");
         let second = (0.6, 0.2, Some("EXPAND".to_owned()));
         for args in [
-            json!({"target":{"item":2}}),
-            json!({"target":{"item":"2","name":"EXPAND"}}),
-            json!({"item":2}),
-            json!({"target":{"item":2,"point":{"x":0.1,"y":0.9},"name":"EXPAND"}}),
+            json!({"target":{"item":102}}),
+            json!({"target":{"item":"102","name":"EXPAND"}}),
+            json!({"item":102}),
+            json!({"target":{"item":102,"point":{"x":0.1,"y":0.9},"name":"EXPAND"}}),
         ] {
             let (x, y, name) = at(click(args.clone()).ok().unwrap());
             assert!((x - second.0).abs() < 0.002 && (y - second.1).abs() < 0.002, "{args} {x} {y}");
             assert_eq!(name, second.2);
         }
-        let steps = json!({"steps":[{"click":{"target":{"item":1}}},{"click":{"target":{"item":2}}}]});
+        let steps = json!({"steps":[{"click":{"target":{"item":101}}},{"click":{"target":{"item":102}}}]});
         let block = checked(super::super::MotorMode::Unspecified, "action_block", steps, false);
         assert!(matches!(block.ok().unwrap().0, Update::Block(_)));
-        let failure = click(json!({"target":{"item":9}})).err().unwrap();
+        let failure = click(json!({"target":{"item":109}})).err().unwrap();
         assert!(failure.error.to_string().contains("no control with this number"));
-        assert!(click(json!({"target":{"item":9,"point":{"x":0.1,"y":0.9}}})).is_ok());
+        assert!(click(json!({"target":{"item":109,"point":{"x":0.1,"y":0.9}}})).is_ok());
         let declared = declarations(super::super::MotorMode::Unspecified);
         assert!(declared[2]["parameters"]["properties"]["target"]["properties"]["item"].is_object());
         // Numbers from an older picture show by the name beside them.
@@ -1328,12 +1633,12 @@ mod tests {
         listing::read(&[control("Star News", 80), control("Archive News", 280), control("Star Key", 480), control("Save", 680)], &[1, 2, 3, 4]);
         listing::text(screen).await.unwrap();
         for (number, name, wanted) in [
-            (1, "Archive News", Some("Archive News")),
-            (4, "star key", Some("Star Key")),
-            (2, "archive", Some("Archive News")),
-            (4, "The disk symbol", Some("Save")),
-            (4, "", Some("Save")),
-            (4, "Star", None),
+            (101, "Archive News", Some("Archive News")),
+            (104, "star key", Some("Star Key")),
+            (102, "archive", Some("Archive News")),
+            (104, "The disk symbol", Some("Save")),
+            (104, "", Some("Save")),
+            (104, "Star", None),
         ] {
             let read = click(json!({"target":{"item":number,"name":name}}));
             assert_eq!(read.ok().and_then(|update| at(update).2).as_deref(), wanted, "{number} {name}");
@@ -1344,13 +1649,14 @@ mod tests {
             bounds: Rect { x: 10, y: 10, width: 80, height: 90 },
             text: false,
             opens: true,
+            tick: false,
         };
         listing::asked();
         listing::read(&[icon], &[3]);
         let list = listing::text(screen).await.unwrap();
-        assert!(list.contains("1 Google Chrome (double-click to open) ("), "{list}");
+        assert!(list.contains("101 Google Chrome (double-click to open) ("), "{list}");
         for (extra, wanted) in [(json!({}), 2), (json!({"count":null}), 2), (json!({"count":1}), 1), (json!({"count":2}), 2), (json!({"button":"right"}), 1)] {
-            for mut args in [json!({"target":{"item":1}}), json!({"item":1})] {
+            for mut args in [json!({"target":{"item":101}}), json!({"item":101})] {
                 args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
                 let read = checked(super::super::MotorMode::Unspecified, "click", args.clone(), false).unwrap_or_else(|_| panic!("{args}"));
                 assert!(format!("{read:?}").contains(&format!("count: {wanted}")), "{args} -> {read:?}");
@@ -1358,14 +1664,49 @@ mod tests {
         }
         // In a group it is selected for the steps that follow.
         for (steps, wanted) in [
-            (json!([{"click":{"target":{"item":1}}},{"press_key":{"chord":["F2"]}}]), 1),
-            (json!([{"press_key":{"chord":["Escape"]}},{"click":{"target":{"item":1}}},{"wait":{"ms":500}}]), 2),
+            (json!([{"click":{"target":{"item":101}}},{"press_key":{"chord":["F2"]}}]), 1),
+            (json!([{"press_key":{"chord":["Escape"]}},{"click":{"target":{"item":101}}},{"wait":{"ms":500}}]), 2),
         ] {
             let args = json!({"steps":steps});
             let read = checked(super::super::MotorMode::Unspecified, "action_block", args.clone(), false).unwrap_or_else(|_| panic!("{args}"));
             assert!(format!("{read:?}").contains(&format!("count: {wanted}")), "{args} -> {read:?}");
         }
         listing::set_on(false);
+    }
+
+    #[test]
+    fn a_place_in_the_enlarged_picture_is_found_on_the_screen() {
+        let _alone = crate::ledger::ALONE.lock().unwrap_or_else(|p| p.into_inner());
+        let ask = |name: &str, args: Value| checked(super::super::MotorMode::Unspecified, name, args, false).map(|(update, _)| update);
+        let click = json!({"target":{"point":{"x":0.5,"y":0.25}},"in_zoom":true});
+        assert!(enlarged(None).is_none() && ask("click", click.clone()).is_err());
+        assert!(enlarged(Some((0.2, 0.4, 0.1, 0.2))).unwrap().contains("x from 0.200 to 0.300, y from 0.400 to 0.600"));
+        let near = |target: &Target| matches!(target, Target::Point(p) if (p.x - 0.25).abs() < 1e-9 && (p.y - 0.45).abs() < 1e-9);
+        assert!(matches!(ask("click", click.clone()), Ok(Update::Ready(Action::Click { target, .. })) if near(&target)));
+        let Ok(Update::Block(block)) = ask("action_block", json!({"steps":[{"click":click},{"wait":{"ms":5}}]})) else { panic!() };
+        assert!(matches!(&block.steps()[0], crate::control::ActionBlockStep::Click { target, .. } if near(target)));
+        let plain = json!({"target":{"point":{"x":0.25,"y":0.45}},"in_zoom":false});
+        assert!(matches!(ask("click", plain), Ok(Update::Ready(Action::Click { target, .. })) if near(&target)));
+        enlarged(None);
+    }
+
+    #[test]
+    fn a_click_can_have_ctrl_or_shift_down() {
+        use crate::control::{WITH_BOTH, WITH_CTRL, WITH_SHIFT};
+        let ask = |name: &str, args: Value| checked(super::super::MotorMode::Unspecified, name, args, false).map(|(update, _)| update);
+        let at = json!({"point":{"x":0.5,"y":0.5}});
+        for (keys, wanted) in [(json!(["Ctrl"]), WITH_CTRL), (json!(["shift"]), WITH_SHIFT), (json!(["Ctrl","Shift"]), WITH_BOTH), (json!([]), 1), (json!("Ctrl"), WITH_CTRL)] {
+            let Ok(Update::Ready(Action::Click { count, .. })) = ask("click", json!({"target":at,"keys":keys})) else { panic!("{keys}") };
+            assert_eq!(count, wanted);
+            let Ok(Update::Block(block)) = ask("action_block", json!({"steps":[{"click":{"target":at,"keys":keys}},{"wait":{"ms":5}}]})) else { panic!("{keys}") };
+            assert!(matches!(&block.steps()[0], crate::control::ActionBlockStep::Click { count, .. } if *count == wanted));
+        }
+        assert!(ask("click", json!({"target":at,"keys":["Alt"]})).is_err());
+        assert!(ask("click", json!({"target":at,"count":252})).is_err());
+        // The key alone would be up again before the click.
+        assert!(ask("key", json!({"chord":["Ctrl"]})).is_err_and(|failure| failure.error.to_string().contains("keys")));
+        assert!(ask("key", json!({"chord":["Shift"],"seconds":2})).is_ok());
+        assert!(ask("key", json!({"chord":["Ctrl","C"]})).is_ok());
     }
 
     #[test]
@@ -1486,6 +1827,29 @@ mod tests {
         aim::name(p, "");
     }
 
+    /// Through the same door as a call of the model, which refuses what it does not know.
+    #[test]
+    fn tools_that_are_offered_at_times_are_understood() {
+        let read = |name: &str, args: Value| checked(super::super::MotorMode::Direct, name, args, true).map(|(update, _)| update).map_err(|e| e.error.to_string());
+        let intent = |name: &str, args: Value| match read(name, args) {
+            Ok(Update::SemanticAction { intent, target, .. }) => (intent, target),
+            other => panic!("{name}: {other:?}"),
+        };
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(intent("read_page", json!({"url":"https://x.example/"})), pair("read_page", "https://x.example/"));
+        assert_eq!(intent("bring_to_front", json!({"window":"0x1a2b"})), pair("focus_window", "0x1a2b"));
+        assert_eq!(intent("launch_app", json!({"app":"Notepad"})), pair("launch_app", "Notepad"));
+        assert_eq!(intent("list_windows", json!({})).0, WINDOWS);
+        let Ok(Update::Ready(Action::Inspect { target: Some(Target::Point(p)) })) = read("zoom", json!({"x":0.5,"y":0.25,"w":0.1,"h":0.5})) else {
+            panic!()
+        };
+        assert!((p.x - 0.55).abs() < 1e-9 && (p.y - 0.5).abs() < 1e-9);
+        for bad in [json!({"x":0.5,"y":0.5,"w":0,"h":0.1}), json!({"x":1,"y":0.5,"w":0.1,"h":0.1}), json!({"x":50,"y":0.5,"w":10,"h":10}), json!({"x":0.5})] {
+            assert!(read("zoom", bad.clone()).is_err(), "{bad}");
+        }
+        assert_eq!(area(&json!({"x":0.9,"y":0,"w":0.5,"h":1})).unwrap().0, 0.9);
+    }
+
     #[test]
     fn a_page_to_read_needs_an_address() {
         let args = json!({"url":"https://x.example/"});
@@ -1544,6 +1908,11 @@ mod tests {
             let said = wrong_step(&steps);
             assert!(said.contains(wanted) && !said.contains("secret") && !said.contains("open_url"), "{said}");
         }
+        // Eight right clicks into a form are only too many: the beginning is done.
+        let clicks: Vec<Value> = (1..9).map(|n| json!({"click":{"target":{"point":{"x":0.1 * f64::from(n),"y":0.5}}}})).collect();
+        let Ok(Update::Block(block)) = update("action_block", json!({"steps":clicks})) else { panic!() };
+        assert_eq!(block.steps().len(), ActionBlock::most().min(8));
+        assert!(update("action_block", json!({"steps":[wait, wait, wait, wait, {"open_url":{"url":"x"}}]})).is_err());
         assert!(update("action_block", json!({"steps":steps,"extra":1})).is_err());
         assert!(
             update(
@@ -1684,7 +2053,8 @@ mod tests {
             )
             .is_err()
         );
-        assert!(
+        // One step too many: the first three are done.
+        assert!(matches!(
             checked(
                 super::super::MotorMode::Grounded,
                 "action_block",
@@ -1695,8 +2065,8 @@ mod tests {
                     {"type_text":{"text":"4"}}
                 ]}),
                 true,
-            )
-            .is_err()
-        );
+            ),
+            Ok((Update::Block(block), _)) if block.steps().len() == ActionBlock::most()
+        ));
     }
 }

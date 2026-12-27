@@ -47,7 +47,19 @@ fn call_index(
     Err(invalid_response())
 }
 
+/// OpenRouter passes a model on to different companies, and the same model can behave differently.
+fn served_by(record: &Value) {
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let Some(name) = record["provider"].as_str() else { return };
+    let mut last = LAST.lock().unwrap_or_else(|broken| broken.into_inner());
+    if *last != name {
+        crate::diary::note(format!("The AI model is run by {}.", name.chars().take(40).collect::<String>()));
+        *last = name.into();
+    }
+}
+
 pub(super) fn absorb(reply: &mut Reply, record: &Value) -> Result<bool, ModelError> {
+    served_by(record);
     let choices = record["choices"].as_array().ok_or_else(invalid_response)?;
     let Some(choice) = choices.first() else {
         return Ok(false);
@@ -116,7 +128,7 @@ pub(super) fn absorb(reply: &mut Reply, record: &Value) -> Result<bool, ModelErr
 }
 
 pub(super) fn assistant(reply: &Reply) -> Value {
-    let mut message = json!({"role":"assistant","content":reply.text});
+    let mut message = json!({"role":"assistant","content":crate::ending::words_only(&reply.text)});
     if !reply.calls.is_empty() {
         message["tool_calls"] = Value::Array(
             reply

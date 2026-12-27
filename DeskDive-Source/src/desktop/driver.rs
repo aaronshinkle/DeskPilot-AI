@@ -11,7 +11,198 @@ use std::{
 };
 
 use super::*;
-use crate::control::ActionPacing;
+use crate::control::{ActionPacing, FOLLOW, LET_GO};
+
+/// A button that is held is let go when no step follows for this long.
+const FORGOTTEN: Duration = Duration::from_secs(15);
+
+/// Programs look at the mouse every so often, a simulation every 50 ms. A drag that is over sooner
+/// may be seen only where it began.
+const DRAGS: Duration = Duration::from_millis(140);
+const ARRIVED: Duration = Duration::from_millis(60);
+
+/// Between two looks at what is followed, and how long it may be out of sight.
+const FOLLOWS: Duration = Duration::from_millis(45);
+const HIDDEN: Duration = Duration::from_millis(2500);
+/// What has not moved for this long has stopped.
+const RESTS: Duration = Duration::from_millis(150);
+/// The mouse arrives this much later than the picture was judged.
+const AHEAD: Duration = Duration::from_millis(30);
+/// Its speed is what it did in this time.
+const LATELY: Duration = Duration::from_millis(1000);
+
+/// What the held mouse stays on.
+struct Followed {
+    look: Arc<super::track::Look>,
+    seen: VecDeque<(Instant, (i32, i32))>,
+    /// When it was last seen, or when the model put the mouse somewhere.
+    since: Instant,
+    /// The speed of something small, in pixels per second. It is easily hidden by what comes down on
+    /// it or mixed up with its like, so its speed is trusted more than a look.
+    steady: Option<(f64, f64)>,
+}
+
+impl Followed {
+    /// Where something small will be: on from where it was last seen for sure, at its speed. A look
+    /// only counts close to where it has to be. None: that was too long ago.
+    fn steady(&mut self, found: Option<(i32, i32)>, at: Instant, then: Instant) -> Option<(i32, i32)> {
+        /// Pixels between a look and where it has to be.
+        const NEAR: i32 = 12;
+        /// Two answers of the model and a held key.
+        const TRUSTED: Duration = Duration::from_secs(6);
+        let (x, y) = self.steady?;
+        let (last, place) = *self.seen.back()?;
+        let on = |from: Instant, place: (i32, i32), then: Instant| {
+            let time = then.saturating_duration_since(from).as_secs_f64();
+            (place.0 + (x * time).round() as i32, place.1 + (y * time).round() as i32)
+        };
+        let must = on(last, place, at);
+        if let Some(found) = found.filter(|found| (found.0 - must.0).abs().max((found.1 - must.1).abs()) <= NEAR) {
+            self.seen = [(at, ((found.0 + must.0) / 2, (found.1 + must.1) / 2))].into();
+        } else if at.saturating_duration_since(last) >= TRUSTED {
+            return None;
+        }
+        let (last, place) = *self.seen.back()?;
+        Some(on(last, place, then))
+    }
+
+    fn saw(&mut self, at: Instant, place: (i32, i32)) {
+        self.since = at;
+        self.seen.push_back((at, place));
+        while self.seen.front().is_some_and(|(then, _)| at.duration_since(*then) > LATELY) {
+            self.seen.pop_front();
+        }
+    }
+
+    /// Where it will be then. None while its speed is not known.
+    fn at(&self, then: Instant, rests: Duration) -> Option<(i32, i32)> {
+        let ((first, from), (last, to)) = (*self.seen.front()?, *self.seen.back()?);
+        let time = last.duration_since(first).as_secs_f64();
+        if time < 0.12 {
+            return None;
+        }
+        // It has stopped. Something slow is at the same dot in two looks as well, so two are not enough.
+        let before = self.seen.iter().rev().find(|(at, _)| last.duration_since(*at) >= rests);
+        if before.is_some_and(|(_, before)| *before == to) {
+            return Some(to);
+        }
+        let on = then.saturating_duration_since(last).as_secs_f64() / time;
+        let go = |from: i32, to: i32| to + (f64::from(to - from) * on).round() as i32;
+        Some((go(from.0, to.0), go(from.1, to.1)))
+    }
+}
+
+/// What is around a point now, and where that picture begins.
+fn around(driver: &impl Driver, (x, y): (i32, i32), more: i32) -> Option<(RgbaImage, (i32, i32))> {
+    let monitors = driver.monitors().ok()?;
+    let screen = monitors.iter().find(|monitor| monitor.bounds.contains(x, y))?.bounds;
+    let (w, h) = (super::track::HALF.0 + more, super::track::HALF.1 + more);
+    let (left, top) = ((x - w).max(screen.x), (y - h).max(screen.y));
+    let (right, bottom) = ((x + w).min(screen.x + screen.width as i32), (y + h).min(screen.y + screen.height as i32));
+    let size = |n: i32| u32::try_from(n).ok().filter(|n| *n > 0);
+    let bounds = Rect { x: left, y: top, width: size(right - left)?, height: size(bottom - top)? };
+    Some((driver.capture(bounds).ok()?, (left, top)))
+}
+
+/// Remembers what is at a point, before anything is pressed or drawn there.
+async fn remember(driver: &impl Driver, point: (i32, i32)) {
+    let moves = super::track::hinted();
+    let look = if driver.core().follows.load(Ordering::Relaxed) {
+        let driver = driver.clone();
+        tokio::task::spawn_blocking(move || {
+            let (picture, from) = around(&driver, point, 0)?;
+            let at = (point.0 - from.0, point.1 - from.1);
+            if moves.is_some_and(|moves| moves.small) {
+                super::track::Look::close(&picture, at)
+            } else {
+                super::track::Look::at(&picture, at)
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    let since = Instant::now();
+    *driver.core().followed.lock().unwrap() =
+        look.map(|look| {
+            let mut seen = VecDeque::from([(since, point)]);
+            // It may be covered before its speed can be seen.
+            const PAST: Duration = Duration::from_millis(400);
+            if let Some(super::track::Moves { speed, .. }) = moves
+                && let Some(past) = since.checked_sub(PAST)
+            {
+                let back = |to: i32, speed: f64| to - (speed * PAST.as_secs_f64()).round() as i32;
+                seen.push_front((past, (back(point.0, speed.0), back(point.1, speed.1))));
+            }
+            let steady = moves.filter(|moves| moves.small).map(|moves| moves.speed);
+            Followed { look: Arc::new(look), seen, since, steady }
+        });
+}
+
+/// Looks once where the thing is and takes the mouse there. False: it is no longer followed.
+async fn stay(driver: &impl Driver, interrupted: &CancellationToken, token: &CancellationToken) -> bool {
+    let Some((x, y, ..)) = driver.pointer().ok().flatten() else { return false };
+    let looking = driver.clone();
+    let found = tokio::task::spawn_blocking(move || {
+        let (picture, from) = around(&looking, (x, y), super::track::REACH)?;
+        let at = Instant::now();
+        let look = looking.core().followed.lock().unwrap().as_ref()?.look.clone();
+        Some((look.find(&picture, (x - from.0, y - from.1)).map(|(x, y)| (x + from.0, y + from.1)), at))
+    })
+    .await;
+    let Ok(Some((found, at))) = found else { return false };
+    if interrupted.is_cancelled() || token.is_cancelled() || driver.core().taken().is_none() {
+        return false;
+    }
+    let to = {
+        let mut followed = driver.core().followed.lock().unwrap();
+        let Some(thing) = followed.as_mut() else { return false };
+        if thing.steady.is_some() {
+            let Some(to) = thing.steady(found, at, Instant::now() + AHEAD) else { return false };
+            to
+        } else {
+        if let Some(found) = found {
+            thing.saw(at, found);
+        } else if thing.since.elapsed() >= HIDDEN {
+            return false;
+        }
+        // A little ahead of it, as it goes on while the mouse moves. Out of sight, for example under
+        // what came down on it, it is taken to go on as before.
+        // The screen may only have been late just before.
+        let rests = if found.is_some() { RESTS } else { RESTS * 3 };
+        match thing.at(Instant::now() + AHEAD, rests).or(found) {
+            Some(to) => to,
+            None => return true,
+        }
+        }
+    };
+    let on_screen = driver.monitors().is_ok_and(|all| all.iter().any(|one| one.bounds.contains(to.0, to.1)));
+    on_screen && (to == (x, y) || driver.move_to(to.0, to.1).is_ok())
+}
+
+/// Keeps the mouse on it until the next step, or until the button is let go.
+async fn stay_on(driver: impl Driver, step: u64, interrupted: CancellationToken, token: CancellationToken) {
+    let mut looks = 0;
+    loop {
+        tokio::select! {
+            () = interrupted.cancelled() => break,
+            () = token.cancelled() => break,
+            () = tokio::time::sleep(FOLLOWS) => {}
+        }
+        let core = driver.core();
+        // The next step has the mouse to itself.
+        let Ok(_serial) = core.actions.try_lock() else { break };
+        if core.steps.load(Ordering::Relaxed) != step || core.taken().is_none() || !stay(&driver, &interrupted, &token).await {
+            break;
+        }
+        looks += 1;
+    }
+    if looks > 0 {
+        crate::diary::note(&format!("The mouse stayed on what it holds, for {looks} looks."));
+    }
+}
 
 // Scope the observer to this action future, including its intermediate glide samples.
 tokio::task_local! {
@@ -92,6 +283,15 @@ pub(super) trait Driver: Clone + Send + Sync + 'static {
     fn in_front_at(&self, _point: (i32, i32)) -> bool {
         true
     }
+    /// Presses the control of that name at that pixel through Windows, without the mouse button.
+    /// False: it was certainly not pressed.
+    fn press(&self, _point: (i32, i32), _name: String) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+    /// What can be clicked at that pixel at this moment.
+    fn under(&self, point: (i32, i32)) -> impl Future<Output = Option<super::aim::Control>> + Send {
+        std::future::ready(super::aim::on_top(point, &self.controls()).cloned())
+    }
     fn capture_backend(&self) -> Option<&'static str> {
         None
     }
@@ -104,6 +304,9 @@ pub(super) trait Driver: Clone + Send + Sync + 'static {
         &self,
         _id: &str,
     ) -> impl Future<Output = Result<bool, DesktopError>> + Send {
+        async { Ok(false) }
+    }
+    fn media(&self, _media: super::Media, _only_ask: bool) -> impl Future<Output = Result<bool, DesktopError>> + Send {
         async { Ok(false) }
     }
     fn record(&self, _primitive: Primitive) {}
@@ -128,6 +331,13 @@ pub(super) struct DesktopCore {
     interrupt: Mutex<CancellationToken>,
     held: Mutex<Vec<Held>>,
     scroll: AtomicI32,
+    /// Counts the steps, to notice that none follows while the button is held.
+    steps: AtomicU64,
+    /// Where the mouse was when the button went down.
+    taken: Mutex<Option<(i32, i32)>>,
+    /// The mouse is to stay on what it holds, and what that looks like.
+    follows: std::sync::atomic::AtomicBool,
+    followed: Mutex<Option<Followed>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -182,7 +392,14 @@ impl DesktopCore {
         self.held.lock().unwrap().clone()
     }
 
+    /// Where the button that is held went down.
+    pub(super) fn taken(&self) -> Option<(i32, i32)> {
+        let held = self.held.lock().unwrap().iter().any(|input| matches!(input, Held::Button(_)));
+        if held { *self.taken.lock().unwrap() } else { None }
+    }
+
     fn release(&self, driver: &impl Driver) -> Result<(), DesktopError> {
+        super::guard::retreat_now(driver);
         let mut held = self.held.lock().unwrap();
         let mut error = None;
         // Release in reverse press order. A failed release must not strand the
@@ -196,6 +413,9 @@ impl DesktopCore {
             }
         }
         driver.click_count(0);
+        if held.is_empty() {
+            super::HOLDING.store(false, Ordering::Relaxed);
+        }
         error.map_or(Ok(()), Err)
     }
 
@@ -349,6 +569,10 @@ impl<D: Driver> Action<'_, D> {
             if held.contains(&input) {
                 return Err(DesktopError::InvalidInput(format!("duplicate {input:?}")));
             }
+            if matches!(input, Held::Button(_)) {
+                let at = self.driver.pointer().ok().flatten().map(|(x, y, ..)| (x, y));
+                *self.driver.core().taken.lock().unwrap() = at;
+            }
             let result = input.send(self.driver, true);
             if result.is_ok()
                 || matches!(&input, Held::Key(key) if self.driver.key_needs_release(key))
@@ -359,6 +583,32 @@ impl<D: Driver> Action<'_, D> {
         } else {
             input.send(self.driver, false)?;
             held.retain(|v| v != &input);
+        }
+        Ok(())
+    }
+
+    /// Lets go of the mouse before a step that needs it free.
+    async fn free(&self) -> Result<(), DesktopError> {
+        super::guard::retreat(self.driver).await;
+        self.let_go()
+    }
+
+    /// Lets go here, or where it was taken if this is no place for it.
+    async fn drop_at(&self, point: (i32, i32)) -> Result<(), DesktopError> {
+        let checked = super::guard::check(self.driver, point).await;
+        if checked.is_err() {
+            super::guard::back(self.driver).await;
+        }
+        self.let_go()?;
+        checked
+    }
+
+    fn let_go(&self) -> Result<(), DesktopError> {
+        super::HOLDING.store(false, Ordering::Relaxed);
+        for input in self.driver.core().held() {
+            if matches!(input, Held::Button(_)) {
+                self.set(input, false)?;
+            }
         }
         Ok(())
     }
@@ -401,7 +651,7 @@ impl<D: Driver> Action<'_, D> {
         if dx.hypot(dy) <= 3.0 {
             return self.motion(target);
         }
-        self.travel(id, (x, y), target, monitors).await
+        self.travel(id, (x, y), target, monitors, Duration::ZERO).await
     }
 
     async fn travel(
@@ -410,6 +660,7 @@ impl<D: Driver> Action<'_, D> {
         from: (i32, i32),
         to: (i32, i32),
         monitors: &[MonitorInfo],
+        least: Duration,
     ) -> Result<(), DesktopError> {
         if from == to {
             return Ok(());
@@ -423,7 +674,8 @@ impl<D: Driver> Action<'_, D> {
             // Slow enough to follow with the eyes.
             ActionPacing::Standard => duration_ms * 2 / 3,
             ActionPacing::Fast => duration_ms / 3,
-        };
+        }
+        .max(least.as_millis() as u64);
         let steps = (duration_ms * 60).div_ceil(1000).max(1);
         let started = Instant::now();
         let mut last = from;
@@ -480,6 +732,9 @@ impl<D: Driver> Action<'_, D> {
         match p {
             Primitive::Move { point } => {
                 let target = target_pixel(*point)?;
+                if self.driver.core().taken().is_some() {
+                    remember(self.driver, target).await;
+                }
                 if sampled {
                     self.motion(target)?;
                 } else {
@@ -487,7 +742,10 @@ impl<D: Driver> Action<'_, D> {
                 }
             }
             Primitive::Press { button } => self.set(Held::Button(*button), true)?,
-            Primitive::Release { button } => self.set(Held::Button(*button), false)?,
+            Primitive::Release { .. } => match self.driver.pointer()? {
+                Some((x, y, ..)) if self.driver.core().taken().is_some() => self.drop_at((x, y)).await?,
+                _ => self.let_go()?,
+            },
             Primitive::Click {
                 point,
                 button,
@@ -497,6 +755,26 @@ impl<D: Driver> Action<'_, D> {
                     return Err(DesktopError::InvalidInput("count=0".into()));
                 }
                 let target = target_pixel(*point)?;
+                if *count >= FOLLOW {
+                    let input = Held::Button(*button);
+                    self.glide_to(id, target, &monitors).await?;
+                    self.resolve_current(id)?;
+                    if *count == LET_GO {
+                        if self.driver.core().taken().is_some() {
+                            self.drop_at(target).await?;
+                        }
+                        self.let_go()?;
+                    } else if !self.driver.core().held().contains(&input) {
+                        self.free().await?;
+                        super::guard::check(self.driver, target).await?;
+                        self.driver.core().follows.store(*count == FOLLOW, Ordering::Relaxed);
+                        remember(self.driver, target).await;
+                        self.set(input, true)?;
+                        super::HOLDING.store(true, Ordering::Relaxed);
+                    }
+                    return self.check();
+                }
+                self.free().await?;
                 self.glide_to(id, target, &monitors).await?;
                 tokio::task::yield_now().await;
                 let (hover, hold) = match self.pacing {
@@ -504,8 +782,30 @@ impl<D: Driver> Action<'_, D> {
                     ActionPacing::Standard => (10, 16),
                     ActionPacing::Fast => (4, 4),
                 };
+                if *button == MouseButton::Left
+                    && *count == 1
+                    && super::guard::is_again()
+                    && let Some(control) = self.driver.under(target).await.filter(|control| !control.text)
+                {
+                    self.resolve_current(id)?;
+                    super::guard::check(self.driver, target).await?;
+                    self.check()?;
+                    if self.driver.press(target, control.name).await {
+                        crate::diary::note("The mouse click did nothing before, so the control was pressed through Windows.");
+                        return self.check();
+                    }
+                }
                 let mut next_press = Instant::now() + Duration::from_millis(hover);
-                for i in 1..=*count {
+                let along = crate::control::along(*count);
+                if !along.is_empty() {
+                    self.wait_until(next_press).await?;
+                    self.resolve_current(id)?;
+                }
+                for key in along {
+                    self.set(Held::Key((*key).into()), true)?;
+                    self.wait_until(Instant::now() + Duration::from_millis(20)).await?;
+                }
+                for i in 1..=crate::control::clicks(*count) {
                     self.wait_until(next_press).await?;
                     self.resolve_current(id)?;
                     if self.pacing == ActionPacing::Calm
@@ -516,6 +816,10 @@ impl<D: Driver> Action<'_, D> {
                     {
                         return Err(DesktopError::Cancelled);
                     }
+                    if *button == MouseButton::Left {
+                        super::guard::check(self.driver, target).await?;
+                        self.check()?;
+                    }
                     self.driver.click_count(i);
                     self.set(Held::Button(*button), true)?;
                     let pressed = Instant::now();
@@ -524,15 +828,21 @@ impl<D: Driver> Action<'_, D> {
                         .await?;
                     self.set(Held::Button(*button), false)?;
                 }
+                for key in along.iter().rev() {
+                    self.wait_until(Instant::now() + Duration::from_millis(20)).await?;
+                    self.set(Held::Key((*key).into()), false)?;
+                }
                 self.driver.click_count(0);
             }
             Primitive::Drag { from, to, button } => {
                 let from = target_pixel(*from)?;
                 let to = target_pixel(*to)?;
+                self.free().await?;
                 self.glide_to(id, from, &monitors).await?;
                 self.set(Held::Button(*button), true)?;
-                self.travel(id, from, to, &monitors).await?;
-                self.set(Held::Button(*button), false)?;
+                self.travel(id, from, to, &monitors, DRAGS).await?;
+                self.wait_until(Instant::now() + ARRIVED.max(crate::control::rests(to, bounds))).await?;
+                self.drop_at(to).await?;
             }
             Primitive::Scroll { target, delta } => {
                 let target = target_pixel(*target)?;
@@ -554,6 +864,8 @@ impl<D: Driver> Action<'_, D> {
                 }
             }
             Primitive::Key { chord } => {
+                let hold = chord.last().and_then(|last| crate::control::held_for(last));
+                let chord = &chord[..chord.len() - usize::from(hold.is_some())];
                 if chord.is_empty() || chord.iter().any(String::is_empty) {
                     return Err(DesktopError::InvalidInput("chord".into()));
                 }
@@ -564,6 +876,23 @@ impl<D: Driver> Action<'_, D> {
                         .await?;
                     self.set(Held::Key(key.clone()), true)?;
                     tokio::task::yield_now().await;
+                }
+                if let Some(ms) = hold {
+                    // What the mouse holds is followed meanwhile: a key does not need the mouse.
+                    let follow = async {
+                        while self.driver.core().taken().is_some()
+                            && self.driver.core().followed.lock().unwrap().is_some()
+                            && stay(self.driver, &self.interrupted, &self.token).await
+                        {
+                            tokio::time::sleep(FOLLOWS).await;
+                        }
+                        std::future::pending::<()>().await;
+                    };
+                    tokio::select! {
+                        biased;
+                        done = self.wait_until(Instant::now() + Duration::from_millis(ms)) => done?,
+                        () = follow => {}
+                    }
                 }
                 for key in chord.iter().rev() {
                     self.set(Held::Key(key.clone()), false)?;
@@ -625,6 +954,13 @@ impl<D: Driver> DesktopBackend for D {
         Box::pin(async move {
             let _serial = core.actions.lock().await;
             let started_at = Instant::now();
+            // The model moves the mouse itself: how the thing went before says nothing about there.
+            if !matches!(primitive, Primitive::Key { .. } | Primitive::Text(_))
+                && let Some(thing) = core.followed.lock().unwrap().as_mut()
+            {
+                thing.seen.clear();
+                thing.since = started_at;
+            }
             let mut action = Action {
                 driver: self,
                 token,
@@ -637,6 +973,24 @@ impl<D: Driver> DesktopBackend for D {
             if let Err(e) = result {
                 core.release(self)?;
                 return Err(e);
+            }
+            let step = core.steps.fetch_add(1, Ordering::Relaxed) + 1;
+            // Every step starts the time anew, also a key that is pressed meanwhile.
+            if core.taken().is_some() {
+                if core.followed.lock().unwrap().is_some() {
+                    tokio::spawn(stay_on(self.clone(), step, action.interrupted.clone(), action.token.clone()));
+                }
+                let driver = self.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(FORGOTTEN).await;
+                    let core = driver.core();
+                    let _serial = core.actions.lock().await;
+                    if core.steps.load(Ordering::Relaxed) == step && !core.held().is_empty() {
+                        super::guard::retreat(&driver).await;
+                        crate::diary::note("The mouse button was held and no step followed. It was let go.");
+                        let _ = core.release(&driver);
+                    }
+                });
             }
             self.record(primitive);
             Ok(Receipt {
@@ -703,6 +1057,10 @@ impl<D: Driver> DesktopBackend for D {
         Driver::in_front_at(self, point)
     }
 
+    fn under(&self, point: (i32, i32)) -> BoxFuture<'_, Option<super::aim::Control>> {
+        Box::pin(Driver::under(self, point))
+    }
+
     fn paste_chord(&self) -> Vec<String> {
         Driver::paste_chord(self)
     }
@@ -715,6 +1073,10 @@ impl<D: Driver> DesktopBackend for D {
         Box::pin(Driver::list_windows(self))
     }
 
+    fn media(&self, media: super::Media, only_ask: bool) -> BoxFuture<'_, Result<bool, DesktopError>> {
+        Box::pin(Driver::media(self, media, only_ask))
+    }
+
     fn focus_window_by_id(&self, id: &str) -> BoxFuture<'_, Result<bool, DesktopError>> {
         let id = id.to_owned();
         Box::pin(async move { Driver::focus_window_by_id(self, &id).await })
@@ -725,6 +1087,325 @@ impl<D: Driver> DesktopBackend for D {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn something_slow_is_still_known_to_move() {
+        let began = Instant::now();
+        let picture = image::RgbaImage::from_fn(200, 200, |x, y| image::Rgba([(x * 37 % 251) as u8, (y * 91 % 241) as u8, 9, 255]));
+        let look = std::sync::Arc::new(super::super::track::Look::at(&picture, (100, 100)).unwrap());
+        let mut thing = Followed { look: look.clone(), seen: VecDeque::new(), since: began, steady: None };
+        let after = |ms| began + Duration::from_millis(ms);
+        // 25 pixels per second, looked at every 20 ms: the same dot in most looks.
+        for ms in (0..=800).step_by(20) {
+            thing.saw(after(ms), (100 + (ms / 40) as i32, 50));
+        }
+        let (x, _) = thing.at(after(1800), RESTS).unwrap();
+        assert!((x - 145).abs() <= 3, "{x}");
+        for ms in (820..=1000).step_by(20) {
+            thing.saw(after(ms), (120, 50));
+        }
+        assert_eq!(thing.at(after(1800), RESTS), Some((120, 50)));
+        // Out of sight, a short halt does not count.
+        assert!(thing.at(after(1800), RESTS * 3).unwrap().0 > 120);
+        // Something small goes on at its speed. Its like further on does not draw the mouse away.
+        let mut small = Followed { look, seen: [(began, (300, 50))].into(), since: began, steady: Some((20.0, 0.0)) };
+        assert_eq!(small.steady(Some((324, 50)), after(1000), after(1000)), Some((322, 50)));
+        assert_eq!(small.steady(Some((440, 50)), after(2000), after(2000)), Some((342, 50)));
+        assert_eq!(small.steady(None, after(4000), after(4500)), Some((392, 50)));
+        assert_eq!(small.steady(None, after(7100), after(7100)), None);
+    }
+
+    use crate::control::HOLD;
+
+    fn at(x: f64, count: u8) -> Primitive {
+        Primitive::Click { point: NormPoint { x, y: 0.5 }, button: MouseButton::Left, count }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ctrl_and_shift_are_down_only_during_their_click() {
+        use crate::control::{WITH_BOTH, WITH_CTRL, WITH_SHIFT};
+        for (count, keys) in [(WITH_CTRL, 1), (WITH_SHIFT, 1), (WITH_BOTH, 2)] {
+            let desktop = FakeDesktop::default();
+            let id = DesktopBackend::observe(&desktop, CaptureRequest::default()).await.unwrap().observation_id;
+            desktop.apply(id, at(0.3, count), CancellationToken::new()).await.unwrap();
+            assert_eq!(desktop.presses().len(), 2, "one click");
+            assert_eq!(crate::control::along(count).len(), keys);
+            assert!(desktop.core().held.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_button_is_held_between_steps_and_always_let_go() {
+        let desktop = FakeDesktop::default();
+        let id = DesktopBackend::observe(&desktop, CaptureRequest::default()).await.unwrap().observation_id;
+        let run = |step: Primitive| desktop.apply(id, step, CancellationToken::new());
+        let down = || desktop.held_buttons() == [MouseButton::Left];
+        run(at(0.2, HOLD)).await.unwrap();
+        run(Primitive::Move { point: NormPoint { x: 0.6, y: 0.5 } }).await.unwrap();
+        run(at(0.7, HOLD)).await.unwrap();
+        assert!(down());
+        run(at(0.8, LET_GO)).await.unwrap();
+        assert!(!down());
+        // A normal click, Stop, and nothing at all for a while end it too.
+        run(at(0.2, HOLD)).await.unwrap();
+        run(at(0.5, 1)).await.unwrap();
+        assert!(!down());
+        run(at(0.2, HOLD)).await.unwrap();
+        desktop.release_all_inputs().await.unwrap();
+        assert!(!down());
+        run(at(0.2, HOLD)).await.unwrap();
+        run(Primitive::Key { chord: vec!["a".into()] }).await.unwrap();
+        tokio::time::sleep(FORGOTTEN - Duration::from_secs(1)).await;
+        assert!(down());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!down());
+        let from = Instant::now();
+        run(Primitive::Key { chord: vec!["s".into(), crate::control::hold_for(800)] }).await.unwrap();
+        assert!(from.elapsed() >= Duration::from_millis(800) && desktop.held_keys().is_empty());
+    }
+
+    fn button_at(x: i32, name: &str) -> crate::desktop::aim::Control {
+        crate::desktop::aim::Control {
+            name: name.into(),
+            bounds: Rect { x, y: 340, width: 100, height: 40 },
+            text: false,
+            opens: false,
+            tick: false,
+        }
+    }
+
+    /// The buttons went down and up at these places.
+    fn presses(desktop: &FakeDesktop) -> Vec<(bool, i32)> {
+        desktop.presses()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_needs_the_user_is_not_pressed_when_it_comes_at_the_last_moment() {
+        let desktop = FakeDesktop::default();
+        let id = DesktopBackend::observe(&desktop, CaptureRequest::default()).await.unwrap().observation_id;
+        let run = |step: Primitive| desktop.apply(id, step, CancellationToken::new());
+        // 640 of 1280 is inside.
+        desktop.set_controls(vec![button_at(600, "Next")]);
+        run(at(0.5, 1)).await.unwrap();
+        assert_eq!(presses(&desktop).len(), 2);
+        for count in [1, 2, HOLD] {
+            // The hover brings it up. No list knew it before.
+            desktop.set_hover(Some("Pay $20.00"));
+            let refused = run(at(0.5, count)).await;
+            assert!(matches!(&refused, Err(DesktopError::Withheld(name)) if name == "Pay $20.00"), "{count}: {refused:?}");
+            assert_eq!(presses(&desktop).len(), 2, "{count}");
+            assert!(crate::desktop::guard::refused((640, 360)) && !crate::desktop::guard::refused((100, 360)));
+        }
+        // The user said yes to this one, and to no other.
+        let asked = |name: &str| crate::desktop::guard::step(Some(Some(name.to_owned())), run(at(0.5, 1)));
+        assert!(asked("Delete").await.is_err());
+        assert_eq!(presses(&desktop).len(), 2);
+        asked("Pay $20.00").await.unwrap();
+        assert_eq!(presses(&desktop).len(), 4);
+        crate::desktop::guard::forget();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_dropped_on_delete_without_the_user() {
+        for size in [(1920, 1080), (3840, 2160)] {
+            let bounds = Rect { x: 0, y: 0, width: size.0, height: size.1 };
+            let main = MonitorInfo { id: "main".into(), bounds, scale_factor: 1., primary: true, work_area: None };
+            let desktop = FakeDesktop::with_monitors(vec![main]).unwrap();
+            let id = DesktopBackend::observe(&desktop, CaptureRequest::default()).await.unwrap().observation_id;
+            let run = |step: Primitive| desktop.apply(id, step, CancellationToken::new());
+            let point = |x: i32| NormPoint::from_pixel(bounds, x, 360).unwrap();
+            let click = |x: i32, count| Primitive::Click { point: point(x), button: MouseButton::Left, count };
+            desktop.set_controls(vec![button_at(600, "Delete")]);
+            let last = || *presses(&desktop).last().unwrap();
+            // Five pixels outside it, then let go inside.
+            run(click(200, HOLD)).await.unwrap();
+            run(Primitive::Move { point: point(595) }).await.unwrap();
+            assert!(matches!(run(click(603, LET_GO)).await, Err(DesktopError::Withheld(_))));
+            assert_eq!(last(), (false, 200), "back where it was taken");
+            // A drag in one step.
+            let drag = |to| Primitive::Drag { from: point(200), to: point(to), button: MouseButton::Left };
+            assert!(run(drag(650)).await.is_err());
+            assert_eq!(last(), (false, 200));
+            run(drag(500)).await.unwrap();
+            assert_eq!(last(), (false, 500), "a harmless place");
+            crate::desktop::guard::step(Some(Some("Delete".into())), run(drag(650))).await.unwrap();
+            assert_eq!(last(), (false, 650), "the user said yes");
+            // Another click, no step at all, and Stop, while it is held over Delete.
+            for end in 0..3 {
+                run(click(200, HOLD)).await.unwrap();
+                run(Primitive::Move { point: point(650) }).await.unwrap();
+                match end {
+                    0 => run(click(900, 1)).await.map(|_| ()).unwrap(),
+                    1 => tokio::time::sleep(FORGOTTEN + Duration::from_secs(1)).await,
+                    _ => desktop.release_all_inputs().await.unwrap(),
+                }
+                let up = presses(&desktop).into_iter().rev().find(|(down, x)| !down && *x != 900).unwrap();
+                assert_eq!(up, (false, 200), "end {end}");
+                assert!(desktop.held_buttons().is_empty());
+            }
+        }
+        }
+
+    #[tokio::test]
+    async fn a_control_that_ignores_the_mouse_is_pressed_through_windows() {
+        use crate::desktop::guard;
+        let desktop = FakeDesktop::default();
+        let bounds = desktop.monitors().unwrap()[0].bounds;
+        let control = |name: &str, x, text| crate::desktop::aim::Control {
+            opens: false,
+            tick: false,
+            text,
+            name: name.into(),
+            bounds: crate::desktop::Rect { x, y: 300, width: 100, height: 40 },
+        };
+        desktop.set_controls(vec![control("Next", 200, false), control("Delete", 400, false), control("Name", 600, true)]);
+        let click = async |x, count, again| {
+            let id = DesktopBackend::observe(&desktop, CaptureRequest::default()).await.unwrap().observation_id;
+            let step = Primitive::Click { point: NormPoint::from_pixel(bounds, x, 320).unwrap(), button: MouseButton::Left, count };
+            guard::again(again, desktop.apply(id, step, CancellationToken::new())).await
+        };
+        click(250, 1, false).await.unwrap();
+        assert!(desktop.asked().is_empty() && desktop.presses().len() == 2, "the mouse comes first");
+        click(250, 1, true).await.unwrap();
+        assert_eq!(desktop.asked(), ["Next"]);
+        assert_eq!(desktop.presses().len(), 2, "never both");
+        // What needs the user needs the user here too.
+        assert!(matches!(click(450, 1, true).await, Err(DesktopError::Withheld(_))));
+        // A double click and a text field are for the mouse.
+        click(250, 2, true).await.unwrap();
+        click(650, 1, true).await.unwrap();
+        assert_eq!(desktop.asked(), ["Next"]);
+        guard::forget();
+    }
+
+    /// A striped card on a dark ground.
+    fn card(desktop: &FakeDesktop, (cx, cy): (i32, i32)) {
+        let bounds = desktop.monitors().unwrap()[0].bounds;
+        let frame = RgbaImage::from_fn(bounds.width, bounds.height, |x, y| {
+            let (dx, dy) = (x as i32 - cx, y as i32 - cy);
+            let v = match (dx.abs() < 110 && dy.abs() < 45, dy.abs() < 12 && (dx + 200) * (dx + 211) / 97 % 5 < 2) {
+                (true, true) => 30,
+                (true, false) => 215,
+                _ => 40 + ((x / 40 + y / 40) % 2) as u8 * 12,
+            };
+            image::Rgba([v, v, v, 255])
+        });
+        desktop.set_frame(frame).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_mouse_stays_on_a_moving_thing_until_it_is_let_go() {
+        let desktop = FakeDesktop::default();
+        let bounds = desktop.monitors().unwrap()[0].bounds;
+        let token = CancellationToken::new();
+        let press = async |at: (i32, i32), count| {
+            let id = DesktopBackend::observe(&desktop, CaptureRequest::default()).await.unwrap().observation_id;
+            let point = NormPoint::from_pixel(bounds, at.0, at.1).unwrap();
+            let step = Primitive::Click { point, button: MouseButton::Left, count };
+            DesktopBackend::apply(&desktop, id, step, token.clone()).await.unwrap();
+        };
+        let mouse = || desktop.pointer().unwrap().map(|(x, y, down, _)| (x, y, down)).unwrap();
+        for follows in [true, false] {
+            card(&desktop, (300, 300));
+            press((300, 300), if follows { FOLLOW } else { HOLD }).await;
+            for i in 1..=8 {
+                card(&desktop, (300 + i * 40, 300));
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+            // It takes a few looks to know that this was the last jump.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let (x, y, down) = mouse();
+            assert!(down);
+            if follows {
+                assert!((x - 620).abs() <= 6 && (y - 300).abs() <= 6, "{x} {y}");
+            } else {
+                assert_eq!((x, y), (300, 300), "only when it is wanted");
+            }
+            press((x, y), crate::control::LET_GO).await;
+            let there = mouse();
+            card(&desktop, (500, 300));
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(mouse(), there);
+            assert!(!there.2);
+        }
+        // A key that is held meanwhile does not end it, and neither does something that comes down on it.
+        card(&desktop, (300, 300));
+        press((300, 300), FOLLOW).await;
+        let began = Instant::now();
+        let place = || 300 + (began.elapsed().as_secs_f64() * 90.0) as i32;
+        let id = DesktopBackend::observe(&desktop, CaptureRequest::default()).await.unwrap().observation_id;
+        let key = Primitive::Key { chord: vec!["s".into(), crate::control::hold_for(1600)] };
+        let holding = DesktopBackend::apply(&desktop, id, key, token.clone());
+        let going = async {
+            // Drawing takes a while in a test build: what counts is what can be seen.
+            let mut shown = 300;
+            while began.elapsed() < Duration::from_millis(1000) {
+                let next = place();
+                card(&desktop, (next, 300));
+                shown = next;
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+            assert!((shown - 12..=place() + 12).contains(&mouse().0), "{} {shown} {}", mouse().0, place());
+            card(&desktop, (-900, -900));
+        };
+        let (done, ()) = tokio::join!(holding, going);
+        done.unwrap();
+        assert!((mouse().0 - place()).abs() <= 25 && mouse().2, "{} {}", mouse().0, place());
+        // It is not taken to go on for ever.
+        tokio::time::sleep(HIDDEN + Duration::from_millis(400)).await;
+        let there = mouse();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(mouse(), there);
+        press((there.0, there.1), crate::control::LET_GO).await;
+        // Stop ends it as well.
+        card(&desktop, (300, 300));
+        press((300, 300), FOLLOW).await;
+        token.cancel();
+        DesktopBackend::release_all_inputs(&desktop).await.unwrap();
+        let there = mouse();
+        card(&desktop, (360, 300));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(mouse() == there && !there.2);
+    }
+
+    /// A program that looks at the mouse every 50 ms, whenever that begins, must see where a drag ends.
+    #[tokio::test(start_paused = true)]
+    async fn a_program_that_looks_now_and_then_sees_the_end_of_a_drag() {
+        let desktop = FakeDesktop::default();
+        let id = DesktopBackend::observe(&desktop, CaptureRequest::default()).await.unwrap().observation_id;
+        let point = |x: i32| NormPoint::from_pixel(desktop.monitors().unwrap()[0].bounds, x, 360).unwrap();
+        // How often it saw the end with the button down.
+        let drag = async |to: i32, pacing, offset: u64| {
+            let step = Primitive::Drag { from: point(100), to: point(to), button: MouseButton::Left };
+            let moving = DesktopBackend::apply_paced(&desktop, id, step, pacing, CancellationToken::new());
+            let looking = async {
+                let mut seen = 0;
+                tokio::time::sleep(Duration::from_millis(offset)).await;
+                loop {
+                    if desktop.pointer().unwrap().is_some_and(|(x, _, down, _)| down && x == to) {
+                        seen += 1;
+                    }
+                    SEEN.store(seen, Ordering::Relaxed);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            };
+            tokio::select! { done = moving => { done.unwrap(); } () = looking => {} }
+            SEEN.load(Ordering::Relaxed)
+        };
+        static SEEN: AtomicU64 = AtomicU64::new(0);
+        for pacing in [ActionPacing::Fast, ActionPacing::Standard, ActionPacing::Calm] {
+            for to in [110, 200, 1100] {
+                for offset in (0..50).step_by(7) {
+                    assert!(drag(to, pacing, offset).await >= 1, "{pacing:?} to {to}, first look after {offset} ms");
+                }
+            }
+        }
+        // Something slow is followed for as long as the model says, and only by that drag.
+        crate::control::rest_at(point(700), Some(Duration::from_millis(1500)));
+        assert!(drag(700, ActionPacing::Standard, 0).await >= 29);
+        assert!(drag(800, ActionPacing::Standard, 0).await <= 3);
+        crate::control::rest_at(point(700), None);
+    }
 
     #[derive(Clone, Default)]
     struct PartialPress {

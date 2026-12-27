@@ -13,12 +13,13 @@ use std::{
 pub(super) const PASSED_OVER: &str = "Not acted on, as it was not a clear instruction:";
 
 /// These begin something in whatever way they go on.
-const STRONG: [&str; 47] = [
+const STRONG: [&str; 51] = [
     "open", "launch", "click", "scroll", "type", "press", "paste", "copy", "select", "drag", "minimize",
     "maximize", "navigate", "visit", "search", "google", "write", "draw", "read", "switch", "save", "close",
     "delete", "download", "refresh", "reload", "zoom", "undo", "redo", "summarize", "summarise", "translate",
     "explain", "compare", "calculate", "submit", "continue", "resume", "fill",
     "browse", "x", "uncheck", "untick", "unselect", "deselect", "unmute", "expand",
+    "pause", "unpause", "mute", "rewind",
 ];
 /// Everyday words too. "Play the next video" is meant, "play nice" and "move it" may not be.
 const WEAK: [&str; 30] = [
@@ -98,6 +99,10 @@ fn instruction(text: &str) -> bool {
     if *verb == "turn" {
         return rest.iter().any(|word| matches!(*word, "volume" | "sound" | "brightness" | "wifi" | "bluetooth" | "computer" | "screen"));
     }
+    // "Use Chrome." Not "use your head".
+    if *verb == "use" {
+        return (1..=3).contains(&rest.len()) && !POINTS.contains(&rest[0]) && !matches!(rest[0], "your" | "my" | "his" | "their");
+    }
     STRONG.contains(verb)
         || (WEAK.contains(verb)
             && rest.first().is_some_and(|word| !POINTS.contains(word) || (*word == "me" || *word == "this") && rest.len() > 1))
@@ -107,24 +112,11 @@ fn instruction(text: &str) -> bool {
 /// screen and talks to it, often with the reason first: "You've got Salt Lake City already in
 /// there, so X that out and just search for poodles."
 pub(super) fn steers(text: &str) -> bool {
-    /// "You don't have to close every pop-up." The word after it says what is meant.
-    const NOT: [&str; 8] = [
-        "you don t have to", "you don t need to", "you do not have to", "you do not need to", "don t", "do not",
-        "you didn t need to", "quit",
-    ];
     let clear = |part: &str| {
         let words = words(part);
         let first = words.split(' ').next().unwrap_or("");
         // An everyday word further on in a sentence says too little.
         instruction(part) && !WEAK.contains(&first)
-    };
-    let not = |part: &str| {
-        let words = words(part);
-        NOT.iter().find_map(|start| after(&words, start)).is_some_and(|rest| {
-            let verb = rest.split(' ').next().unwrap_or("");
-            let end = rest.rsplit(' ').next().unwrap_or("");
-            rest.contains(' ') && STRONG.contains(&verb.trim_end_matches("ing")) && !HOME.contains(&end)
-        })
     };
     if instruction(text) || super::instant::known(text) || not(text) {
         return true;
@@ -133,11 +125,98 @@ pub(super) fn steers(text: &str) -> bool {
     text.split(['.', ',', ';', '!', '?']).any(|part| clear(part) || not(part))
 }
 
+/// "Don't sign in", "actually, don't hit Continue". The word after it says what is meant.
+fn not(part: &str) -> bool {
+    /// "You don't have to close every pop-up."
+    const NOT: [&str; 8] = [
+        "you don t have to", "you don t need to", "you do not have to", "you do not need to", "don t", "do not",
+        "you didn t need to", "quit",
+    ];
+    /// Of the everyday words those that belong to a screen.
+    const ALSO: [&str; 14] = [
+        "hit", "sign", "log", "send", "play", "enter", "install", "remove", "choose", "pick", "answer", "add", "start", "use",
+    ];
+    let whole = words(part);
+    let mut words = whole.as_str();
+    while let Some(rest) = ["actually", "no", "wait", "okay", "ok", "please", "just"].iter().find_map(|start| after(words, start)) {
+        words = rest;
+    }
+    NOT.iter().find_map(|start| after(words, start)).is_some_and(|rest| {
+        let mut all = rest.split(' ');
+        let verb = all.next().unwrap_or("").trim_end_matches("ing");
+        let next = all.next().unwrap_or("");
+        let end = rest.rsplit(' ').next().unwrap_or("");
+        !next.is_empty()
+            && !HOME.contains(&end)
+            && (STRONG.contains(&verb) || ALSO.contains(&verb) && !matches!(next, "him" | "her" | "them" | "me" | "your" | "his" | "with"))
+    })
+}
+
 /// What was said last and acted on.
 static TAKEN: Mutex<String> = Mutex::new(String::new());
+static TAKEN_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 pub(super) fn taken(text: &str) {
     text.clone_into(&mut TAKEN.lock().unwrap_or_else(|broken| broken.into_inner()));
+    *TAKEN_AT.lock().unwrap_or_else(|broken| broken.into_inner()) = Some(Instant::now());
+}
+
+/// Just after something was done, "Don't sign in" is about that.
+fn just_done() -> bool {
+    const LATELY: Duration = Duration::from_secs(45);
+    TAKEN_AT.lock().unwrap_or_else(|broken| broken.into_inner()).is_some_and(|at| at.elapsed() <= LATELY)
+}
+
+/// Whether someone is just taking something back. The rest of the sentence is still to come, and
+/// a click made now could be the very one that is not wanted.
+pub(super) fn objects(text: &str) -> bool {
+    const TAKES_BACK: [&str; 11] = [
+        "don t", "do not", "wait", "hold on", "hang on", "actually", "never mind", "no no", "no don t", "no wait", "not that",
+    ];
+    text.split(['.', ',', ';', '!', '?']).any(|part| {
+        let part = words(part);
+        TAKES_BACK.iter().any(|start| after(&part, start).is_some())
+    })
+}
+
+/// No click and no key before this moment.
+static HELD: Mutex<Option<Instant>> = Mutex::new(None);
+/// Long enough for the rest of a sentence and for judging it.
+const HOLD: Duration = Duration::from_millis(2500);
+
+fn held() -> std::sync::MutexGuard<'static, Option<Instant>> {
+    HELD.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
+pub fn hold() {
+    let mut held = held();
+    if held.is_none_or(|until| until <= Instant::now()) {
+        crate::diary::note("Holding the next step until you have finished your sentence.");
+    }
+    *held = Some(Instant::now() + HOLD);
+}
+
+/// Somebody goes on talking.
+pub(super) fn hold_on() {
+    let mut held = held();
+    if held.is_some_and(|until| until > Instant::now()) {
+        *held = Some(Instant::now() + HOLD);
+    }
+}
+
+pub(super) fn release() {
+    *held() = None;
+}
+
+/// Before every click, key and text of a spoken session. New instructions end the step while it waits.
+pub(super) async fn until_released() {
+    loop {
+        match *held() {
+            Some(until) if until > Instant::now() => {}
+            _ => return,
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
 }
 
 /// Whether that was one small thing, such as "Close the pop-up." It is over when the model says so.
@@ -200,7 +279,7 @@ pub fn forget() {
 /// Whether to act on this while there is nothing to do.
 pub(super) fn begins(text: &str) -> bool {
     let mut asked = asked();
-    if instruction(text) || super::instant::known(text) {
+    if instruction(text) || super::instant::known(text) || not(text) && just_done() {
         *asked = None;
         return true;
     }
@@ -258,13 +337,16 @@ mod tests {
             "It will already search for Salt Lake City. So just take that off the filter on the clear all, take off Salt Lake City, and just type in poodle.",
             "You don't have to close every pop-up.", "You don't have to close every pop-up. Just scroll down.", "Don't click on that ad",
             "Take off Salt Lake City", "Clear the search box", "Get rid of the filter", "Go back",
+            "Actually, don't hit continuous, Robin. Just", "Actually don't hit continuous Robin. Just close out the pop-up.",
+            "Don't sign in.", "Pause this.", "Use Chrome.", "No, don't send it", "Mute the video",
         ] {
             assert!(steers(text), "{text}");
         }
         for text in [
             "Yes, both.", "So my presentation I never", "You've got", "It will already search for Salt Lake City.", "I think so.",
             "Did you see that?", "We went home and I read a book.", "Don't open the door", "Take off your shoes", "He was tired so he slept.",
-            "Clear the table", "Take that off", "",
+            "Clear the table", "Take that off", "", "Don't hit your brother", "Don't start with me", "Use your head", "Use it",
+            "Don't do that", "I don't know",
         ] {
             assert!(!steers(text), "{text}");
         }
@@ -273,6 +355,16 @@ mod tests {
         }
         for text in ["Did you understand that?", "What are you doing there?", "Take that off", "Take the dog out now", "Clear the table"] {
             assert!(!instruction(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn whoever_takes_something_back_is_heard_at_once() {
+        for text in ["Actually, don't hit", "Don't", "Wait", "No, wait a second", "Close the pop-up. Actually", "Hold on.", "Never mind"] {
+            assert!(objects(text), "{text}");
+        }
+        for text in ["Scroll down", "Click on the waiting list", "I was actually there", "Notepad", "No", ""] {
+            assert!(!objects(text), "{text}");
         }
     }
 

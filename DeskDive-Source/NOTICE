@@ -20,6 +20,13 @@ Copyright (c) 2026 Freefall contributors
 https://github.com/walidboulanouar/freefall
 Streaming actions and separate verification. MIT.
 
+OpenClaw
+Copyright (c) 2026 OpenClaw Foundation
+https://github.com/openclaw/openclaw
+Ideas only, no code: marks around text from outside and taking out chat tokens (src/reader.rs),
+another model when the chosen one does not answer (src/models/brain/chat.rs), and skills as
+SKILL.md files. MIT.
+
 NVIDIA-Labs Open Computer Agent (NOCA)
 Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES
 https://github.com/NVIDIA/NOCA
@@ -48,6 +55,11 @@ OPENDIVE
 https://github.com/the-ternellius/OPENDIVE
 Planning and motor separation. Apache-2.0 portions only.
 The GPL-licensed asr/ helper is excluded.
+
+MiniSkydive
+https://github.com/MiG-NJU/MiniSkydive
+Pictures of movement between two steps, recent pictures kept in the conversation, and a slower
+second look in the background. Apache-2.0. Rewritten in Rust.
 
 Steelman-Labs/dexter
 https://github.com/Steelman-Labs/dexter
@@ -132,7 +144,7 @@ SIL Open Font License 1.1.
 License texts
 -------------
 THIRD_PARTY_LICENSES/Apache-2.0.txt applies to opendyv, open-skydive,
-OPENDIVE, Steelman-Labs/dexter, self_cell and r-efi as indicated above.
+OPENDIVE, MiniSkydive, Steelman-Labs/dexter, self_cell and r-efi as indicated above.
 THIRD_PARTY_LICENSES/OFL-1.1.txt applies to JetBrains Mono, Plus Jakarta Sans,
 and Space Grotesk under site/assets/fonts/.
 THIRD_PARTY_LICENSES/open-skydive-MIT.txt

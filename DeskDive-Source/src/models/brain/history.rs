@@ -19,7 +19,7 @@ use serde_json::Value;
 pub(in crate::models) fn guide_tool(name: &str) -> bool {
     matches!(
         name,
-        "inspect" | "circle" | "box" | "arrow" | "label" | "annotate" | "clear"
+        "inspect" | "zoom" | "circle" | "box" | "arrow" | "label" | "annotate" | "clear"
     )
 }
 
@@ -54,6 +54,9 @@ pub(in crate::models) fn declarations_for_mode(
     if crate::reader::allowed() {
         declarations.push(tools::read_page());
     }
+    if cfg!(windows) {
+        declarations.extend(tools::windows());
+    }
     // In a window that runs whole tasks. One action needs no notes.
     if !crate::ending::one_action_may_end_it() {
         tools::may_note(&mut declarations);
@@ -63,6 +66,14 @@ pub(in crate::models) fn declarations_for_mode(
             .as_str()
             .is_some_and(|name| tool_allowed(name, mode, blocks, still))
     });
+    // The keys of a click are a group of steps too.
+    if !blocks {
+        for tool in declarations.iter_mut().filter(|tool| tool["name"] == "click") {
+            if let Some(fields) = tool["parameters"]["properties"].as_object_mut() {
+                fields.remove("then");
+            }
+        }
+    }
     declarations
 }
 

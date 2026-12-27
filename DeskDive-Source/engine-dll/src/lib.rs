@@ -138,6 +138,8 @@ pub unsafe extern "C" fn dp_start(
  deskdive::diary::keep_warnings();
  let result=catch_unwind(AssertUnwindSafe(||{
  let _mode=meter::ModeLease::acquire(r.voice).ok_or("busy")?;
+ #[cfg(feature="test-typing")]
+ r.emit(json!({"event":"log","text":"TEST BUILD: short texts are typed without asking. Never for a release."}));
  let rt=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|_|"runtime")?;
  rt.block_on(session(&r,path.into(),text,notes,rx,stop))
  }));
@@ -290,6 +292,9 @@ async fn session(
         motor::quick::set_on(false);
         r.emit(json!({"event":"quick","text":"No Google Gemini key is saved, so quick clicks are off for this task."}));
     }
+    let hears = !cfg!(feature = "fixture") && std::env::var("DESKPILOT_PCSOUND").is_ok_and(|on| on == "1");
+    audio::played::set_on(hears);
+    desktop::motion::forget();
     if online {
         speech::HUSH.store(false, Ordering::Release);
         models.speech = Arc::new(speech::Online {
@@ -343,6 +348,7 @@ async fn session(
     let settings = ControlConfig {
         review_timeout: Duration::from_secs(60),
         settle: true,
+        chances: 5,
         // The window sets this to its own file while "remember how tasks were done" is on.
         learned: std::env::var_os("DESKPILOT_LEARNED")
             .filter(|file| !file.is_empty())
@@ -350,6 +356,17 @@ async fn session(
         notes: pace::notes(&notes, app.control.action_block_enabled),
         ..ControlConfig::from(&app)
     };
+    // Always understood on this PC: what a film or a call says is not sent anywhere as sound.
+    #[cfg(windows)]
+    if hears && let Some(run) = lookup(r.id) {
+        let ear = deskdive::models::speech::build(&speech::played(), None).map_err(|e| format!("PC sound: {e}"))?;
+        tokio::spawn(audio::played::listen(
+            ear,
+            settings.clone(),
+            || speech::HUSH.load(Ordering::Acquire),
+            move |text| run.emit(json!({"event":"log","text":format!("The PC played: \"{text}\"")})),
+        ));
+    }
     let ctl = ControlHandle::start_with_runtime(settings, desk.clone(), view, mic, models, runtime)
         .await
         .map_err(|_| "control startup")?;
@@ -412,6 +429,8 @@ async fn session(
     let mut running = false;
     let mut outcome = "stopped";
     let mut quick = false;
+    // A check that waits for what may still come, such as the next level.
+    let mut later = deskdive::ending::Later::default();
     if typed && !*stop.borrow() {
         // "scroll down", "next tab" and the like need no model, but only in their exact words.
         quick = deskdive::control::instant_command(&text);
@@ -429,7 +448,16 @@ async fn session(
         }{
         SessionEvent::State(state)=>{
         let pause=if state==SessionState::Paused{ctl.status().await.ok().and_then(|s|s.pause_cause).map(|s|format!("{s:?}"))}else{None};
+        // The user spoke before the check was made. The task before is over as it is, and nothing of it
+        // may count for the new one.
+        if state==SessionState::Running && later.cancel(){
+        show_held(r,&mut held);
+        r.emit(json!({"event":"turn","result":"completed"}));
+        answer.clear();typed=false;ending=Ending::default();mark::forget();
+        }
         r.emit(json!({"event":"state","state":state,"pause":pause}));
+        if matches!(state,SessionState::Paused|SessionState::Editing){later.pause(typed && !r.voice);}
+        else if !matches!(state,SessionState::Ready|SessionState::Listening){later.cancel();}
         match state{
         // A retry after an error starts clean.
         SessionState::Running=>{running=true;outcome="stopped";}
@@ -445,23 +473,29 @@ async fn session(
         SessionState::Terminated=>break,
         // Told to stop: the task is over, whatever is left of it, and nobody asks the AI about that.
         SessionState::Ready|SessionState::Listening if running && deskdive::ending::halted()=>{
+        later.cancel();
         while let Some(step)=deskdive::steps::take(){r.emit(json!({"event":"step","step":step}));}
         held=None;
         r.emit(json!({"event":"answer","text":"\nStopped, as you said. I am still listening."}));
         r.emit(json!({"event":"turn","result":"completed"}));
         running=false;answer.clear();typed=false;ending=Ending::default();mark::forget();
         }
-        SessionState::Ready|SessionState::Listening if running=>{
+        SessionState::Ready|SessionState::Listening if later.resume()=>{running=true;held=Some(String::new());}
+        SessionState::Ready|SessionState::Listening if running && !later.waiting()=>{
         // Steps come on their own channel and may still be waiting there.
         while let Some(step)=deskdive::steps::take(){ending.step();r.emit(json!({"event":"step","step":step}));}
         let acted=ending.acted();
+        ending.lively=deskdive::control::lively();
         let more=if (typed||r.voice) && whole && !quick && outcome!="failed"{ending.next(&answer,!typed)}else{None};
         // "Close the pop-up" is one thing. Asked whether all of it is done, the AI finds more to close.
         let more=more.filter(|more|typed || *more!=More::Check || !deskdive::control::heard::small());
+        if let Some(text)=&held && !acted && text.contains("TASK_COMPLETE"){r.emit(json!({"event":"log","text":format!("The answer to the check: {}",text.chars().take(400).collect::<String>())}));}
         if let Some(text)=held.take() && (acted || !text.contains("TASK_COMPLETE")){r.emit(json!({"event":"answer","text":format!("\n{text}")}));}
         // When it cannot be asked, for example because the user just began to speak, the task is over.
-        if let Some(more)=more && ctl.command(more.text().into()).await.is_ok(){
-        r.emit(json!({"event":"log","text":if more==More::Check{"The AI stopped. Asking it once whether everything is done."}else{"The AI wants another turn. The task goes on."}}));
+        let waits=more==Some(More::Check) && ending.lively;
+        if waits{later.wait();}
+        if let Some(more)=more && (waits || ctl.command(more.text().into()).await.is_ok()){
+        r.emit(json!({"event":"log","text":match more{More::Check=>"The AI stopped. Asking it once whether everything is done.",More::Act=>"The AI wrote its action as text, so nothing was done. Asking for it again.",More::GoOn=>"The AI wants another turn. The task goes on."}}));
         // The person has the answer already, so the window can say what is still going on.
         if more==More::Check && answer.contains("TASK_COMPLETE"){r.emit(json!({"event":"checking"}));}
         answer.clear();held=Some(String::new());
@@ -480,7 +514,7 @@ async fn session(
         }
         SessionEvent::Text(delta)=>{answer.push_str(&delta);match &mut held{Some(text)=>text.push_str(&delta),None=>r.emit(json!({"event":"answer","text":delta}))}}
         SessionEvent::Learned{fresh}=>r.emit(json!({"event":"learned","fresh":fresh})),
-        SessionEvent::Error(text)=>{show_held(r,&mut held);r.emit(json!({"event":"error","reason":text.chars().take(600).collect::<String>()}));outcome="failed";}
+        SessionEvent::Error(text)=>{show_held(r,&mut held);r.emit(json!({"event":"error","reason":text.chars().take(600).collect::<String>()}));outcome="failed";later.hurry();}
         },
         Some((op,s))=inbox.recv()=>{
         let result=match op{
@@ -488,8 +522,14 @@ async fn session(
             if ctl.status().await.is_ok_and(|state|state.state==SessionState::Editing) && ctl.resume().await.is_err(){
                 r.emit(json!({"event":"rejected","op":op}));continue
             }
-            // "Resume" for a spoken task: nobody asked that one for the closing words.
-            answer.clear();ending=Ending::of(&s);held=None;typed= !(r.voice&&pace::carries_on(&s));quick=false;mark::forget();ctl.command(pace::task(&s,app.control.continuous_mode!=Some(false))).await
+            mark::forget();
+            let sent=ctl.command(pace::task(&s,app.control.continuous_mode!=Some(false))).await;
+            // When it was not taken, the task before goes on, with its own answer and its own check.
+            if sent.is_ok(){
+                // "Resume" for a spoken task: nobody asked that one for the closing words.
+                later.cancel();answer.clear();ending=Ending::of(&s);held=None;typed= !(r.voice&&pace::carries_on(&s));quick=false;
+            }
+            sent
         },
         2=>ctl.pause().await,3=>ctl.resume().await,
         4|5 if r.voice=>ctl.set_muted(op==4).await,
@@ -513,6 +553,20 @@ async fn session(
         ending.step();
         if let Some(text)=held.take(){r.emit(json!({"event":"answer","text":format!("\n{text}")}));}
         r.emit(json!({"event":"step","step":step}));
+        },
+        _=later.due(),if later.waiting()=>{
+        later.cancel();
+        let ask=format!("{}{}",More::Check.text(),deskdive::ending::NEXT_LEVEL);
+        // Stop must not wait for this.
+        let sent=tokio::select!{biased;_=stop.changed()=>break,sent=ctl.command(ask)=>sent};
+        if sent.is_err(){
+        show_held(r,&mut held);
+        r.emit(json!({"event":"log","text":"The last check could not be made, so the task ends with what the AI said."}));
+        let result=if outcome=="failed"{"failed"}else{"completed"};
+        r.emit(json!({"event":"turn","result":result}));
+        if !r.voice || text_only{outcome=result;break}
+        running=false;answer.clear();typed=false;ending=Ending::default();mark::forget();
+        }
         },
         text=motor::quick::next_report()=>r.emit(json!({"event":"quick","text":text})),
         text=deskdive::reader::next_report()=>r.emit(json!({"event":"read","text":text})),

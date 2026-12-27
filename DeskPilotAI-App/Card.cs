@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
@@ -13,7 +14,31 @@ internal sealed partial class Program {
  readonly DispatcherTimer cardTimer=new DispatcherTimer();
  string cardError="";
  bool cardAbove;
+ enum Turn{None,Yours,Soon,Ignored}
+ // Heard and not acted on. "Do it" on the card sends it after all.
+ string ignored="";
+ void DoIgnored(){
+    var words=ignored;ignored="";HideCard();if(words.Length==0||!active||!voice)return;
+    Send(Engine.Op.Command,words);Line("TASK","New instruction: "+words,"CMD");
+ }
+ // What the AI wanted from the person, and for which task.
+ string turnTask="",turnSaid="",handover="",nextHandover="";
+ internal static string Handover(string said,bool done){
+    return "\n(You already worked on this task and then stopped with this message: \""+said+"\" "+(done?
+        "The person has done their part now. Look at the screen and go on from there. If it is still not done, say NEEDS_INPUT again.":
+        "The person wants you to leave that part out. Go on with the rest without it, and say at the end what was left out.")+
+        " What you did before counts as done: do not begin again and do not repeat it.)";
+ }
+ void TakeTurn(bool done){
+    if(active||turnTask.Length==0||teach!=TeachState.Off)return;
+    HideCard();var said=turnSaid.Length>600?turnSaid.Substring(0,600):turnSaid;nextHandover=Handover(said,done);
+    Line("TASK",done?"You did your part. Going on.":"Going on without that part.","OK");var text=turnTask;turnTask="";Run(text);
+ }
  void SetupCard(){
+    Btn(pill,"CardDo").Click+=(s,e)=>DoIgnored();
+    Btn(pill,"CardReady").Click+=(s,e)=>TakeTurn(true);
+    Btn(pill,"CardSkip").Click+=(s,e)=>{if(soon!=null)SkipSoon();else TakeTurn(false);};
+    Btn(pill,"CardStop").Click+=(s,e)=>{HideCard();if(turnTask.Length>0)Line("TASK","Left as it is.");turnTask="";};
     Btn(pill,"CardClose").Click+=(s,e)=>HideCard();
     Btn(pill,"CardOpen").Click+=(s,e)=>{HideCard();ComeForward();};
     Btn(pill,"CardResume").Click+=(s,e)=>{HideCard();if(paused){continuing=true;Send(Engine.Op.Resume);}};
@@ -21,12 +46,13 @@ internal sealed partial class Program {
     ((CheckBox)main.FindName("ChkCard")).Click+=(s,e)=>{if(!Check("ChkCard"))HideCard();};
  }
  // seconds 0: stays until something happens or it is closed.
- void ShowCard(string title,string text,string tone,bool resume,int seconds){
+ void ShowCard(string title,string text,string tone,bool resume,int seconds,Turn turn=Turn.None){
     text=Hide((text??"").Trim());if(!Check("ChkCard")||text.Length==0||!pill.IsVisible)return;
     if(text.Length>320)text=text.Substring(0,char.IsHighSurrogate(text[318])?318:319).TrimEnd()+"\u2026";
     var t=(TextBlock)pill.FindName("CardTitle");t.Text=title;t.Foreground=Paint(tone);((TextBlock)pill.FindName("CardText")).Text=text;
     ((ScrollViewer)pill.FindName("CardScroll")).ScrollToTop();
-    Show(pill,"CardResume",resume);
+    Show(pill,"CardResume",resume);Show(pill,"CardReady",turn==Turn.Yours);Show(pill,"CardStop",turn==Turn.Yours);Show(pill,"CardSkip",turn==Turn.Yours||turn==Turn.Soon);Show(pill,"CardDo",turn==Turn.Ignored);if(turn!=Turn.Ignored)ignored="";
+    Btn(pill,"CardSkip").ToolTip=turn==Turn.Soon?"Do not do it today":"Go on with the task without this part";
     // Near the lower edge of the screen it opens upwards. The pill itself stays where it is.
     var grip=(FrameworkElement)pill.FindName("Grip");double y=pill.Top+(cardAbove?pill.Height-grip.Height:0);
     bool above=y+pill.Height>SystemParameters.WorkArea.Bottom&&y-pill.Height>=SystemParameters.WorkArea.Top;
@@ -38,7 +64,7 @@ internal sealed partial class Program {
     Show(pill,"Card",true);cardTimer.Stop();if(seconds>0){cardTimer.Interval=TimeSpan.FromSeconds(seconds);cardTimer.Start();}
     pill.UpdateLayout();Publish();
  }
- void HideCard(){cardTimer.Stop();Show(pill,"Card",false);}
+ void HideCard(){ignored="";cardTimer.Stop();Show(pill,"Card",false);}
  // The connection to the AI has trouble. The engine keeps trying by itself for up to five minutes.
  void Offline(bool waiting){
     if(!active||state!="running")return;
@@ -53,7 +79,7 @@ internal sealed partial class Program {
  }
  void ReplyCard(string result,string said){
     if(result=="failed")ShowCard("COULD NOT GO ON",Friendly(cardError.Length>0?cardError:"DeskPilot stopped because of a problem. The console says more."),"#F87171",false,0);
-    else if(result=="needs_input")ShowCard("NEEDS YOU",Plain(said),"#FBBF24",false,0);
+    else if(result=="needs_input"){turnTask=voice?"":prompt;turnSaid=Plain(said);ShowCard("YOUR TURN",turnSaid.Length>0?turnSaid:"DeskPilot needs you to go on.","#FBBF24",false,0,voice?Turn.None:Turn.Yours);}
     else if(result=="completed"&&rounds==0)ShowCard("REPLY",Plain(said),"#34D399",false,14);
  }
  // The engine's messages are for the log. This is what a person can do about it.
@@ -77,7 +103,7 @@ internal sealed partial class Program {
     case "move":return "Moved the mouse"+(named.Length>0?" to"+named:"");
     case "drag":return "Dragged"+(named.Length>0?" to"+named:"");
     case "scroll":return "Scrolled "+label;
-    case "key":return "Pressed "+(label.Length>0?label:"a key");
+    case "key":if(label=="what is playing")return "Paused or resumed what was playing";if(label.StartsWith("volume "))return "Changed the volume";return "Pressed "+(label.Length>0?label:"a key");
     case "text":return label.Length>0?"Typed "+label+(label=="1"?" character":" characters"):"Pasted text";
     case "wait":return "Waited "+label+" s";
     case "inspect":return label.Length>0?"Read "+label:"Looked closer";
@@ -120,6 +146,13 @@ internal sealed partial class Program {
     const string start="Not acted on, as it was not a clear instruction: ";if(!note.StartsWith(start))return;
     var s="Ignored: "+Hide(note.Substring(start.Length))+". Start with what to do, like \"click\", \"search for\" or \"take off\".";
     if(heard!=null){heard.Text=s;heard.Foreground=Paint("#FBBF24");heard=null;}else ActivityRow("#FBBF24",s,"#FBBF24");
+    // The main window is often behind the browser, so it is said at the pill too. A single word is
+    // mostly talk in the room. A card that waits for the person stays.
+    var words=note.Substring(start.Length).Trim().Trim('"').Trim();
+    bool waits=((UIElement)pill.FindName("Card")).IsVisible&&(offline>1||new[]{"CardReady","CardSkip","CardResume"}.Any(x=>((UIElement)pill.FindName(x)).IsVisible));
+    if(words.IndexOf(' ')<0||waits)return;
+    ShowCard("HEARD, BUT NOT DONE","\u201C"+words+"\u201D did not sound like an instruction. Click Do it, or say it again and start with what to do, like \"click\" or \"search for\".","#FBBF24",false,8,Turn.Ignored);
+    ignored=words;
  }
  // The console lines a person cares about: the task, what the AI says, what was heard, and every problem.
  void ActivityLine(string tag,string s,string kind){

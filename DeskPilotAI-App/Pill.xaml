@@ -27,6 +27,6 @@
 <StackPanel>
 <DockPanel LastChildFill="True"><Button Name="CardClose" DockPanel.Dock="Right" Content="&#xE711;" FontSize="10" ToolTip="Close" AutomationProperties.Name="Close the card"/><TextBlock Name="CardTitle" FontSize="10.5" FontWeight="Bold" VerticalAlignment="Center"/></DockPanel>
 <ScrollViewer Name="CardScroll" MaxHeight="103" VerticalScrollBarVisibility="Hidden" Focusable="False"><TextBlock Name="CardText" Foreground="#E4E4E7" FontSize="12.5" TextWrapping="Wrap" Margin="0,1,6,0"/></ScrollViewer>
-<StackPanel Orientation="Horizontal" Margin="0,8,0,0"><Button Name="CardResume" Style="{StaticResource Words}" Content="Resume" Margin="0,0,8,0"/><Button Name="CardOpen" Style="{StaticResource Words}" Content="Open window"/></StackPanel>
+<StackPanel Orientation="Horizontal" Margin="0,8,0,0"><Button Name="CardDo" Style="{StaticResource Words}" Content="Do it" ToolTip="Take these words as an instruction" Margin="0,0,8,0" Visibility="Collapsed"/><Button Name="CardReady" Style="{StaticResource Words}" Content="Ready" ToolTip="I did my part, go on with the task" Margin="0,0,8,0"/><Button Name="CardSkip" Style="{StaticResource Words}" Content="Skip" Margin="0,0,8,0"/><Button Name="CardStop" Style="{StaticResource Words}" Content="Stop" ToolTip="Leave the task as it is" Margin="0,0,8,0"/><Button Name="CardResume" Style="{StaticResource Words}" Content="Resume" Margin="0,0,8,0"/><Button Name="CardOpen" Style="{StaticResource Words}" Content="Open window"/></StackPanel>
 </StackPanel></Border>
 </StackPanel></Window>

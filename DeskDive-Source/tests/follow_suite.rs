@@ -16,6 +16,9 @@ use tokio::time::{Instant, timeout};
 
 const SIZE: (u32, u32) = (1000, 800);
 
+/// What is known about the screen, such as that a film plays, is there once per program.
+static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn soon(what: &str, done: impl Fn() -> bool) {
     timeout(Duration::from_secs(8), async {
         while !done() {
@@ -115,6 +118,7 @@ async fn told(io: &Harness, what: &str) {
 
 #[tokio::test]
 async fn a_click_goes_where_the_button_slid_to() {
+    let _alone = ALONE.lock().await;
     let (io, control) = start().await;
     show(&io, -250);
     send(&io, &control, Update::Ready(click())).await;
@@ -124,8 +128,86 @@ async fn a_click_goes_where_the_button_slid_to() {
     control.stop().await.unwrap();
 }
 
+/// The model's answer takes a second. What moves by itself is somewhere else by then.
+#[tokio::test]
+async fn what_moves_is_held_where_it_is_now_and_a_drag_goes_ahead_of_it() {
+    let _alone = ALONE.lock().await;
+    let hold = |count| Action::Click { target: Target::Point(BUTTON), button: MouseButton::Left, count };
+    for (sent, slid, wanted) in [(HOLD, -60, FOLLOW), (FOLLOW, -60, FOLLOW), (HOLD, 0, HOLD)] {
+        let (io, control) = start().await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        show(&io, slid);
+        send(&io, &control, Update::Ready(hold(sent))).await;
+        soon("pressed", || clicks(&io).len() == 1).await;
+        let there = clicks(&io)[0];
+        let place = BUTTON.y + f64::from(slid) / 800.0;
+        assert!((there.x - BUTTON.x).abs() < 0.003 && (there.y - place).abs() < 0.004, "{there:?}");
+        let count = io.applied.lock().unwrap().iter().find_map(|(_, p)| match p {
+            Primitive::Click { count, .. } => Some(*count),
+            _ => None,
+        });
+        assert_eq!(count, Some(wanted));
+        control.stop().await.unwrap();
+    }
+    for slid in [0, -60] {
+        let (io, control) = start().await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        show(&io, slid);
+        let from = Target::Point(NormPoint { x: 0.8, y: 0.9 });
+        send(&io, &control, Update::Ready(Action::Drag { from, to: Target::Point(BUTTON) })).await;
+        let drops = || io.applied.lock().unwrap().iter().find_map(|(_, p)| match p {
+            Primitive::Drag { to, .. } => Some(*to),
+            _ => None,
+        });
+        soon("dragged", || drops().is_some()).await;
+        let (to, now) = (drops().unwrap(), BUTTON.y + f64::from(slid) / 800.0);
+        // A page that was scrolled rests by now. It is a normal drag.
+        if slid == 0 {
+            assert_eq!(to, BUTTON);
+        } else {
+            assert!((to.y - now).abs() < 0.004, "{to:?}");
+        }
+        control.stop().await.unwrap();
+    }
+}
+
+/// Let go there, the mouse would be behind it again at once.
+#[tokio::test]
+async fn a_drag_to_what_keeps_moving_holds_on_to_it() {
+    let _alone = ALONE.lock().await;
+    let (io, control) = start().await;
+    let moving = io.clone();
+    let began = Instant::now();
+    let belt = tokio::spawn(async move {
+        loop {
+            show(&moving, -(began.elapsed().as_millis() as i32 / 25));
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let from = NormPoint { x: 0.8, y: 0.9 };
+    let picture = io.brain_inputs.lock().unwrap().len();
+    assert!(picture >= 2);
+    let to = Target::Point(BUTTON);
+    send(&io, &control, Update::Ready(Action::Drag { from: Target::Point(from), to })).await;
+    let steps = || -> Vec<Primitive> {
+        let applied = io.applied.lock().unwrap();
+        applied.iter().map(|(_, step)| step.clone()).filter(|step| !matches!(step, Primitive::Scroll { .. })).collect()
+    };
+    soon("holds on", || steps().iter().any(|step| matches!(step, Primitive::Move { point } if (point.x - BUTTON.x).abs() < 0.01))).await;
+    let down = began.elapsed().as_millis() as f64 / 25.0;
+    let steps = steps();
+    assert!(matches!(steps[0], Primitive::Click { point, count: FOLLOW, .. } if point == from), "{steps:?}");
+    let Some(Primitive::Move { point }) = steps.last() else { panic!("{steps:?}") };
+    assert!((point.y - (BUTTON.y - down / 800.0)).abs() < 0.03, "{point:?} {down}");
+    assert!(!steps.iter().any(|step| matches!(step, Primitive::Drag { .. })));
+    belt.abort();
+    control.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_page_that_rests_is_clicked_as_planned() {
+    let _alone = ALONE.lock().await;
     let (io, control) = start().await;
     send(&io, &control, Update::Ready(click())).await;
     soon("clicked", || clicks(&io).len() == 1).await;
@@ -135,6 +217,7 @@ async fn a_page_that_rests_is_clicked_as_planned() {
 
 #[tokio::test]
 async fn a_button_that_left_the_screen_is_not_clicked() {
+    let _alone = ALONE.lock().await;
     let (io, control) = start().await;
     show(&io, -480);
     send(&io, &control, Update::Ready(click())).await;
@@ -145,6 +228,7 @@ async fn a_button_that_left_the_screen_is_not_clicked() {
 
 #[tokio::test]
 async fn a_group_follows_the_picture_it_was_planned_from() {
+    let _alone = ALONE.lock().await;
     let (io, control) = start().await;
     let step = || ActionBlockStep::Click {
         target: Target::Point(BUTTON),
@@ -161,8 +245,35 @@ async fn a_group_follows_the_picture_it_was_planned_from() {
     control.stop().await.unwrap();
 }
 
+/// A message box that pops up while a form is filled in must not get the rest of the text.
+#[tokio::test]
+async fn a_group_stops_when_another_window_comes_to_the_front() {
+    let _alone = ALONE.lock().await;
+    for (app, typed) in [("Mail", 1), ("SearchHost.exe", 2)] {
+        let (io, control) = start().await;
+        let text = |text: &str| ActionBlockStep::TypeText { text: text.into() };
+        let wait = ActionBlockStep::Wait { ms: 400 };
+        let texts = || io.applied.lock().unwrap().iter().filter(|(_, p)| matches!(p, Primitive::Text(_))).count();
+        let mut second = page(-30);
+        second.active_window.as_mut().unwrap().id = "2".into();
+        second.active_window.as_mut().unwrap().app = Some(app.into());
+        send(&io, &control, Update::Block(ActionBlock::new(vec![text("Robin"), wait, text("secret")]).unwrap())).await;
+        soon("first text", || texts() >= 1).await;
+        *io.page.lock().unwrap() = Some(second);
+        if typed == 1 {
+            told(&io, "Another window came to the front").await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        } else {
+            soon("second text", || texts() == 2).await;
+        }
+        assert_eq!(texts(), typed, "{app}");
+        control.stop().await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_scroll_without_effect_means_the_page_has_ended() {
+    let _alone = ALONE.lock().await;
     let (io, control) = start().await;
     io.no_effect.store(true, std::sync::atomic::Ordering::Relaxed);
     send(&io, &control, Update::Ready(Action::Scroll {
@@ -176,6 +287,7 @@ async fn a_scroll_without_effect_means_the_page_has_ended() {
 
 #[tokio::test]
 async fn a_page_that_slides_while_the_mouse_travels_is_followed_too() {
+    let _alone = ALONE.lock().await;
     let (io, control) = start().await;
     *io.page_after_move.lock().unwrap() = Some(page(-250));
     send(&io, &control, Update::Ready(click())).await;
@@ -189,12 +301,14 @@ async fn a_page_that_slides_while_the_mouse_travels_is_followed_too() {
 /// with old places.
 #[tokio::test]
 async fn a_control_chosen_from_the_list_is_clicked_where_it_is_now() {
+    let _alone = ALONE.lock().await;
     let (io, control) = start().await;
     let button = |y: i32| Control {
         name: "EXPAND".into(),
         bounds: Rect { x: 600, y, width: 80, height: 20 },
         text: false,
         opens: false,
+        tick: false,
     };
     listing::set_on(true);
     listing::asked();
@@ -234,6 +348,7 @@ async fn a_control_chosen_from_the_list_is_clicked_where_it_is_now() {
 /// The middle of a long answer is clicked and its dot appears far to the left.
 #[tokio::test]
 async fn a_dot_far_from_the_click_counts_as_an_effect() {
+    let _alone = ALONE.lock().await;
     for (dot, noticed) in [(true, true), (false, false)] {
         let (io, control) = start().await;
         io.no_effect.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -256,6 +371,7 @@ async fn a_dot_far_from_the_click_counts_as_an_effect() {
 /// Next at the bottom of a form: the button stays where it is, and everything above it is new.
 #[tokio::test]
 async fn a_page_that_turned_counts_as_an_effect_and_a_film_does_not() {
+    let _alone = ALONE.lock().await;
     let (io, control) = start().await;
     io.no_effect.store(true, std::sync::atomic::Ordering::Relaxed);
     *io.page_after_click.lock().unwrap() = Some(page(-250));
@@ -271,9 +387,10 @@ async fn a_page_that_turned_counts_as_an_effect_and_a_film_does_not() {
     let film = tokio::spawn({
         let io = io.clone();
         async move {
-            for down in [-250, 0].into_iter().cycle() {
+            // Not every second picture the same: looked at in step with it, such a film would seem to rest.
+            for down in [-250, 0, -140, -330, -70, -200, -390].into_iter().cycle() {
                 show(&io, down);
-                tokio::time::sleep(Duration::from_millis(110)).await;
+                tokio::time::sleep(Duration::from_millis(70)).await;
             }
         }
     });
@@ -282,9 +399,39 @@ async fn a_page_that_turned_counts_as_an_effect_and_a_film_does_not() {
     control.stop().await.unwrap();
 }
 
+/// A slow animation rests for longer than a page that has come to rest is looked at. It began
+/// with some quick pictures, so it is known that more may come. The screen is looked at every 80 ms:
+/// of only two pictures one could be missed, and a single change does look like a new page. Until 0.7.0.63 it was often taken
+/// for a new page.
+#[tokio::test]
+async fn a_slow_animation_is_no_new_page() {
+    let _alone = ALONE.lock().await;
+    let (io, control) = start().await;
+    io.no_effect.store(true, std::sync::atomic::Ordering::Relaxed);
+    send(&io, &control, Update::Ready(click())).await;
+    soon("clicked", || clicks(&io).len() == 1).await;
+    let slides = tokio::spawn({
+        let io = io.clone();
+        async move {
+            for down in [-140, -330, -70, -200, -390] {
+                show(&io, down);
+                tokio::time::sleep(Duration::from_millis(60)).await;
+            }
+            for down in [-250, 0, -140, -330, -70, -200, -390].into_iter().cycle() {
+                show(&io, down);
+                tokio::time::sleep(Duration::from_millis(180)).await;
+            }
+        }
+    });
+    told(&io, "No visible change").await;
+    slides.abort();
+    control.stop().await.unwrap();
+}
+
 /// Resting on a wrong control can open its menu, so the check comes before the mouse sets out.
 #[tokio::test]
 async fn a_click_that_is_held_back_does_not_move_the_mouse_either() {
+    let _alone = ALONE.lock().await;
     let (io, control) = start().await;
     let (x, y) = BUTTON.to_pixel(page(0).bounds).unwrap();
     let named = |name: &str, x: i32, y: i32| Control {
@@ -292,6 +439,7 @@ async fn a_click_that_is_held_back_does_not_move_the_mouse_either() {
         bounds: Rect { x: x - 40, y: y - 10, width: 80, height: 20 },
         text: false,
         opens: false,
+        tick: false,
     };
     *io.controls.lock().unwrap() = vec![named("Delete", x, y), named("Archive", x, y + 200)];
     let point = NormPoint { x: BUTTON.x + 0.001, y: BUTTON.y };
@@ -308,6 +456,7 @@ async fn a_click_that_is_held_back_does_not_move_the_mouse_either() {
 /// Clicks by number or place went without a card until 0.7.0.45, whatever they pressed.
 #[tokio::test]
 async fn a_click_that_buys_or_deletes_waits_for_the_user() {
+    let _alone = ALONE.lock().await;
     // What the model calls it, and what Windows calls it.
     for (said, real, asks) in [("Place order", "", true), ("", "Delete", true), ("Next", "Next", false)] {
         let (io, control) = start().await;
@@ -319,6 +468,7 @@ async fn a_click_that_buys_or_deletes_waits_for_the_user() {
             bounds: Rect { x: x - 40, y: y - 10, width: 80, height: 20 },
             text: false,
             opens: false,
+            tick: false,
         }];
         aim::name(point, said);
         let action = Action::Click { target: Target::Point(point), button: MouseButton::Left, count: 1 };
@@ -343,6 +493,7 @@ async fn a_click_that_buys_or_deletes_waits_for_the_user() {
 /// A tick is the whole effect of the click, so the rest of the wait is saved.
 #[tokio::test]
 async fn a_tick_ends_the_wait_early() {
+    let _alone = ALONE.lock().await;
     let (io, control) = start().await;
     io.no_effect.store(true, std::sync::atomic::Ordering::Relaxed);
     let mut after = page(0);

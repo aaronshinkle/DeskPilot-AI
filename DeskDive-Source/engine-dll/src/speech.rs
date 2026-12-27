@@ -20,6 +20,16 @@ credential_name = "openrouter"
 transcription_language = "en"
 "#;
 
+/// The window's relay knows by the address that these are not words of the user.
+pub fn played() -> deskdive::models::ProfileConfig {
+    serde_json::from_value(json!({
+        "adapter": "openai-transcribe",
+        "endpoint": "http://127.0.0.1:18767/pc/v1",
+        "model": "whisper-1",
+    }))
+    .expect("a fixed profile")
+}
+
 pub struct Online {
     pub inner: Arc<dyn Speech>,
     pub run: u64,
@@ -77,6 +87,10 @@ mod tests {
         for text in ["Go to you", "stop", "Thank you, now open Notepad", "drudgereport.com"] {
             assert!(!super::noise(text), "{text}");
         }
+    }
+    #[test]
+    fn the_profile_for_the_sound_of_the_pc_is_valid() {
+        assert!(deskdive::models::speech::build(&super::played(), None).is_ok());
     }
     #[test]
     fn the_online_provider_is_valid_beside_existing_settings() {

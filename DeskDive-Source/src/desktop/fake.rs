@@ -22,6 +22,10 @@ struct State {
     pointer: (i32, i32),
     buttons: [bool; 2],
     recorded: Vec<Primitive>,
+    controls: Vec<aim::Control>,
+    hover: Option<String>,
+    presses: Vec<(bool, i32)>,
+    asked: Vec<String>,
 }
 
 impl Default for FakeDesktop {
@@ -60,6 +64,10 @@ impl FakeDesktop {
                 pointer: (desktop.x, desktop.y),
                 buttons: [false; 2],
                 recorded: Vec::new(),
+                controls: Vec::new(),
+                hover: None,
+                presses: Vec::new(),
+                asked: Vec::new(),
             })),
             events: broadcast::channel(256).0,
         })
@@ -115,6 +123,25 @@ impl FakeDesktop {
 
     pub fn recorded(&self) -> Vec<Primitive> {
         self.state.lock().unwrap().recorded.clone()
+    }
+
+    pub fn set_controls(&self, controls: Vec<aim::Control>) {
+        self.state.lock().unwrap().controls = controls;
+    }
+
+    /// What appears under the mouse although no list knows it.
+    pub fn set_hover(&self, name: Option<&str>) {
+        self.state.lock().unwrap().hover = name.map(str::to_owned);
+    }
+
+    /// Whether a button went down or up, and how far from the left the mouse was then.
+    pub fn presses(&self) -> Vec<(bool, i32)> {
+        self.state.lock().unwrap().presses.clone()
+    }
+
+    /// What was pressed through Windows instead of with the mouse.
+    pub fn asked(&self) -> Vec<String> {
+        self.state.lock().unwrap().asked.clone()
     }
 
     pub fn held_buttons(&self) -> Vec<MouseButton> {
@@ -182,7 +209,11 @@ impl Driver for FakeDesktop {
         }
         let x = bounds.x.abs_diff(s.desktop.x);
         let y = bounds.y.abs_diff(s.desktop.y);
-        if !s.monitors.iter().any(|m| m.bounds == bounds) {
+        let inside = bounds.x >= s.desktop.x
+            && bounds.y >= s.desktop.y
+            && x + bounds.width <= s.desktop.width
+            && y + bounds.height <= s.desktop.height;
+        if !inside {
             return Err(DesktopError::Backend("capture geometry".into()));
         }
         Ok(image::imageops::crop_imm(&s.frame, x, y, bounds.width, bounds.height).to_image())
@@ -207,6 +238,11 @@ impl Driver for FakeDesktop {
     }
 
     fn button(&self, button: MouseButton, pressed: bool) -> Result<(), DesktopError> {
+        {
+            let mut state = self.state.lock().unwrap();
+            let x = state.pointer.0;
+            state.presses.push((pressed, x));
+        }
         match button {
             MouseButton::Left => self.state.lock().unwrap().buttons[0] = pressed,
             MouseButton::Right => self.state.lock().unwrap().buttons[1] = pressed,
@@ -267,6 +303,24 @@ impl Driver for FakeDesktop {
                 relinquishment_bound: std::time::Duration::from_millis(50),
             }),
         }
+    }
+
+    fn controls(&self) -> Vec<aim::Control> {
+        self.state.lock().unwrap().controls.clone()
+    }
+
+    async fn press(&self, _point: (i32, i32), name: String) -> bool {
+        self.state.lock().unwrap().asked.push(name);
+        true
+    }
+
+    async fn under(&self, point: (i32, i32)) -> Option<aim::Control> {
+        let hover = self.state.lock().unwrap().hover.clone();
+        let mut control = aim::on_top(point, &Driver::controls(self)).cloned()?;
+        if let Some(name) = hover {
+            control.name = name;
+        }
+        Some(control)
     }
 
     fn record(&self, primitive: Primitive) {

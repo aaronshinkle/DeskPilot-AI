@@ -21,7 +21,12 @@ use windows_sys::Win32::{
 use windows_sys::core::w;
 
 /// Shorter text is typed.
-pub(super) const FROM: usize = 60;
+const FROM: usize = 60;
+
+/// Long text, and tables: a spreadsheet puts them into its cells in one go.
+pub(super) fn worth(text: &str) -> bool {
+    text.contains('\t') || text.chars().count() >= FROM
+}
 /// Time for the program to fetch the text before the old content returns.
 const RETURN_AFTER: Duration = Duration::from_millis(1500);
 const MAX_KEPT: usize = 16 << 20;
@@ -234,6 +239,13 @@ pub(super) fn through_clipboard<E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_goes_in_as_one_piece() {
+        assert!(worth("Name\tAge\nAnn\t41"));
+        assert!(!worth("Ann"));
+        assert!(worth(&"a".repeat(60)));
+    }
 
     #[test]
     fn consoles_and_remote_screens_get_typed_text() {
